@@ -65,6 +65,7 @@ Pocket runs on Apple silicon (arm64) with macOS 26.0 or later. The app bundles F
 To build, install Blood (`blood toolchain install 0.0.22`), Xcode Command Line Tools and Python 3.9+. The first build downloads checksum-pinned FFmpeg and libgpod sources and Homebrew `arm64_tahoe` bottles for the device libraries. Keep the `audio/.build` and `device/.build` caches for subsequent builds.
 
 ```sh
+(cd ui && blood pkg fetch)
 ./build.sh
 open build/Pocket.app
 ```

@@ -28,6 +28,9 @@ jobs:
           mkdir toolchain
           tar -xzf blood.tgz -C toolchain
           echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+      - name: Fetch locked UI dependencies
+        working-directory: ui
+        run: blood pkg fetch
       - name: Build and verify Pocket
         run: |
           blood --version
