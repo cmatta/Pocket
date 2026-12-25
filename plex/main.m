@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <os/log.h>
 #include <libproc.h>
 #include <signal.h>
 #include <termios.h>
@@ -305,6 +306,16 @@ static NSData *fixture(NSString *url, NSString *token, BOOL post,
         check(getchar() != EOF, @"Test interrupted.");
     }
     id result = fixtureReply(url, token, post, a);
+    if ([result isKindOfClass:NSDictionary.class] && result[@"firstStatus"]) {
+        static BOOL injected[2];
+        @synchronized (Transport.class) {
+            if (!injected[a != nil]) {
+                injected[a != nil] = YES;
+                *status = [result[@"firstStatus"] integerValue];
+                return nil;
+            }
+        }
+    }
     if (a.streaming && [result isKindOfClass:NSDictionary.class] && result[@"silentStream"]) {
         NSString *root = NSProcessInfo.processInfo.environment[@"MOCK_DIR"];
         NSString *path = [root stringByAppendingPathComponent:@"stream.wav"];
@@ -410,6 +421,9 @@ static NSURLSessionTask *startTransfer(NSString *url, NSString *token, BOOL post
     } else if (a) {
         callback = ^(NSURL *temp, NSURLResponse *r, NSError *err) {
             NSHTTPURLResponse *response = (NSHTTPURLResponse *)r;
+            if (response.statusCode >= 500)
+                os_log_error(OS_LOG_DEFAULT, "Pocket Plex %{public}s HTTP %ld",
+                    a.streaming ? "stream range" : "audio file", (long)response.statusCode);
             NSFileManager *fm = NSFileManager.defaultManager;
             uint64_t received = temp ? [fm attributesOfItemAtPath:temp.path error:nil].fileSize : 0;
             a.etag = [response valueForHTTPHeaderField:@"ETag"];
@@ -621,6 +635,8 @@ void plex_route_send(uint64_t handle, uint64_t index, double timeout, bool resiz
     NSString *url = [io->origin stringByAppendingString:resize ? io->resize : io->path];
     if (!io->dest) {
         io->body = transfer(url, io->token, NO, NO, timeout, &io->status);
+        if (io->audioStart && io->status >= 500)
+            os_log_error(OS_LOG_DEFAULT, "Pocket Plex track lookup HTTP %ld", (long)io->status);
         return;
     }
     AudioAttempt *attempt = io->attempt = [AudioAttempt new];

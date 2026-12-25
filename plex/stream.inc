@@ -45,7 +45,11 @@
                 (self.total && self.total != a.total) ||
                 (self.validator && ![self.validator isEqual:tag])) {
                 if (left && (status <= 0 || status >= 500)) {
-                    [self load:request width:MAX(16384, width/2) retries:left-1];
+                    int delay = status >= 500 ? (left == 2 ? 250 : 750) : 0;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay*NSEC_PER_MSEC),
+                        dispatch_get_main_queue(), ^{
+                            [self load:request width:MAX(16384, width/2) retries:left-1];
+                        });
                     return;
                 }
                 [request finishLoadingWithError:[NSError errorWithDomain:NSURLErrorDomain

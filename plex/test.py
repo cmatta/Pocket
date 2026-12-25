@@ -571,8 +571,9 @@ def worker_test(first, album):
                 wav.writeframes(bytes(44100 * 4 * 60))
             path = part.replace(".flac", ".wav")
             stale = dict(track, Media=[dict(Part=[dict(key=path, size=123)])])
-            fixtures({f"GET {server}/library/metadata/12 access": dict(MediaContainer=dict(Metadata=[stale])),
-                      f"GET {server}{path} access": dict(silentStream=True)})
+            # Both the initial track lookup and first byte request fail once.
+            fixtures({f"GET {server}/library/metadata/12 access": dict(firstStatus=500, MediaContainer=dict(Metadata=[stale])),
+                      f"GET {server}{path} access": dict(firstStatus=500, silentStream=True)})
             start = time.monotonic()
             send(18, ["stream", first["id"]])
             clock = receive(18)

@@ -1,5 +1,10 @@
 namespace plexcatalog
 
+test "only transient server errors repeat a track lookup on the same address" {
+    for code in [500i64,502i64,503i64,504i64] { assert transient_server(code) }
+    for code in [401i64,403i64,404i64,501i64] { assert !transient_server(code) }
+}
+
 test "discovery tries one of each kind then preserves interface order within groups" {
     let flags = [3u8, 0u8, 0u8, 1u8, 2u8, 1u8, 1u8]
     let order = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]

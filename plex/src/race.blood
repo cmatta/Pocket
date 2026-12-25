@@ -133,6 +133,11 @@ fn audio_request(handle: u64, count: u64) -> i64 needs { Routes } {
                 }
                 continue
             }
+            if !probing && !range && !retried && transient_server(status) {
+                retried = true
+                Routes.pause(0.25)
+                continue
+            }
             if status == -2 || (status == 0 && !probing) {
                 interrupted = true
                 if status == -2 { probing = false }
@@ -176,6 +181,7 @@ pub fn server_request(handle: u64, count: u64, options: RouteOptions) {
         }
         let deadline = Routes.now() + 10.0
         let resize = thumbnail
+        let retry_lookup = audio
         let index = 0u64
         let status = 0i64
         while index < count {
@@ -198,6 +204,13 @@ pub fn server_request(handle: u64, count: u64, options: RouteOptions) {
             status = Routes.status(handle)
             let body = Routes.body(handle)
             if body && (!thumbnail || Routes.decode(handle)) { return }
+            // A cold Plex server may fail the first metadata lookup before
+            // AVPlayer has a URL. Stay inside the original lookup deadline.
+            if retry_lookup && index == 0 && transient_server(status) && Routes.elapsed(handle) < 4.5 {
+                retry_lookup = false
+                Routes.pause(0.25)
+                continue
+            }
             // Retry the same origin once, then keep using the original on
             // alternate origins under the same thumbnail deadline.
             if resize && original_art(status, body) {
