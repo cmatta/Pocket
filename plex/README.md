@@ -124,8 +124,9 @@ Failures are remembered for the worker lifetime to avoid repeated prompts.
 
 Send one UTF-8 JSON object per line to stdin. Use a unique nonnegative integer
 `id` per outstanding request. `args` contains the CLI command followed by its
-arguments, all strings. Only `browse`, `members`, `thumbnail`, `cover` and
-`audio` are accepted. Use a separate destination for each concurrent transfer.
+arguments, all strings. Supported read commands are `scope`, `browse`,
+`members`, `thumbnail`, `cover`, `stream`, `listen` and `audio`.
+Use a separate destination for each concurrent file transfer.
 
 ```json
 {"id":1,"args":["browse","albums","","0","48",""]}
@@ -133,9 +134,9 @@ arguments, all strings. Only `browse`, `members`, `thumbnail`, `cover` and
 {"cancel":1}
 ```
 
-Drain stdout continuously. The worker flushes one line per request; replies
+Drain stdout continuously. The worker flushes one line per event; replies
 may arrive out of order. `data` is the usual browse object, members array or
-`null` for a successful file write. Progress output is disabled. Examples:
+`null` for a successful file write. Examples:
 
 ```json
 {"id":2,"ok":true,"data":null}
