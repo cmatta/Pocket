@@ -43,7 +43,12 @@ fn collection_changed(mut d:Desktop) {
 // is only a launch hint; the silent worker must still validate the session.
 fn saved_preview(home:str) -> bool needs { std.sys.Fs } {
     if home.is_empty() { return false }
-    let path = "$home/Library/Application Support/PlexIPodSync/preview/lock"
+    let dir = "$home/Library/Application Support/PlexIPodSync/preview"
+    let signed_out = try { std.sys.Fs.exists("$dir/signed-out")? } catch {
+        std.sys.IoError { .. } => return false
+    }
+    if signed_out { return false }
+    let path = "$dir/lock"
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path,8)? } catch {
         std.sys.IoError { .. } => return false
     }

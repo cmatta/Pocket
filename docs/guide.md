@@ -46,6 +46,8 @@ If browsing stalls on a home network, check Pocket’s access under **System Set
 
 ### Keychain prompts
 
+Choose **Sign Out of Plex…** in the sidebar to stop playback and remove Pocket’s saved Plex login from this Mac. Finish or cancel any iPod copy first. Your Collection stays on this Mac, and signing out of Pocket leaves your browser session unchanged.
+
 Pocket stores the Plex session in the macOS login keychain. One helper tries to read it silently at startup and shares the session across browsing, artwork, playback and sync downloads. If macOS requires approval, click **Allow Plex Access** in the sidebar.
 
 This development build uses ad-hoc signing. macOS can treat a rebuilt `plex` helper as a different program. **Allow** authorizes a single access; **Always Allow** can remember approval for this build. Only approve a prompt if you recognize the requesting helper and expected the action. The macOS prompt uses your login keychain password, separate from a Plex Home PIN. Pocket never needs you to type your Mac password into its own window.

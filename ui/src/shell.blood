@@ -177,6 +177,9 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
                 v.button_box("connect",label,.Fill,.Fixed(34.0),active,.Action("connect",""))
                 v.button_box("login","Sign In to Plex…",.Fill,.Fixed(34.0),idle,.Action("login",""))
             }
+            if !d.signin.active && (d.session.live || d.session.needsApproval) && d.copy_status.is_empty() {
+                v.button_box("logout","Sign Out of Plex…",.Fill,.Fixed(34.0),idle,.Action("logout",""))
+            }
             v.text("user",if d.session.live { "Plex  ·  Connected" } else { "Sample Library" },small)
         }
         }
@@ -253,6 +256,10 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     d.session.viewport_dirty = true
+    if d.signin.stage is .ConfirmLogout || d.signin.stage is .Logout || action == "logout" {
+        if !d.pod.active { signin_action(mut d,action,arg) }
+        return
+    }
     if action == "demo" && !d.copy_status.is_empty() { return }
     if !d.pod.active && !d.signin.active && search_action(mut d,action,arg) { return }
     if action == "listAll" { list_all(mut d); return }
@@ -559,6 +566,14 @@ fn run_desktop(config:Launch) -> u8
         }
         if d.signin.active || task.is_some() {
             let before = d.signin.stage
+            if before is .Logout && task.is_none() {
+                cancel_decoder(mut decoder)
+                stop_playback(mut d)
+                if link.take() is .Some(worker) { close_worker(move worker) }
+                d.session.live = false
+                d.session.connect = false
+                d.session.pending.clear()
+            }
             if signin_step(mut d,mut task,helper) { d.session.connect = true }
             if !d.signin.active || d.signin.stage != before { scene.invalidate() }
         }

@@ -4,7 +4,7 @@ namespace pocket
 struct HomeProfile { id:str, title:str, protected:bool }
 
 @derive(Copy,Eq)
-enum SignInStage { Confirm, Login, Profiles, Pin, Profile, Libraries, Library }
+enum SignInStage { Confirm, Login, Profiles, Pin, Profile, Libraries, Library, ConfirmLogout, Logout }
 
 struct SignIn {
     active:bool = false, stage:SignInStage = .Confirm,
@@ -17,10 +17,26 @@ struct SignIn {
 fn signin_action(mut d:Desktop, action:str, arg:str) {
     if !d.signin.active {
         if action == "login" { d.signin = SignIn { active:true } }
+        if action == "logout" && (d.session.live || d.session.needsApproval) {
+            if !d.copy_status.is_empty() || d.transfer.total != 0 {
+                d.session.message = "Finish or cancel the copy before signing out."
+            } else if d.session.dirty || d.remote.members != 0 || d.batch.job != 0 {
+                d.session.message = "Wait for the Collection to finish saving."
+            } else {
+                d.signin = SignIn { active:true,stage:.ConfirmLogout }
+            }
+        }
         return
     }
     let stage = d.signin.stage
-    if stage is .Library || d.signin.cancel { return }
+    if stage is .Library || stage is .Logout || d.signin.cancel { return }
+    if stage is .ConfirmLogout {
+        if action == "signinCancel" { d.signin = SignIn {} }
+        if action == "logoutConfirm" && !d.session.dirty && d.copy_status.is_empty() && d.transfer.total == 0 {
+            d.signin.stage = .Logout
+        }
+        return
+    }
     if action == "signinCancel" {
         if stage is .Confirm { d.signin = SignIn {} }
         else { d.signin.cancel = true; d.signin.pin = "" }
@@ -79,6 +95,13 @@ fn signin_choices(mut s:SignIn) -> bool {
 }
 
 fn signin_result(mut d:Desktop, ok:bool) -> bool {
+    if d.signin.stage is .Logout {
+        d.signin = SignIn {}
+        d.session.disconnect = true
+        d.session.needsApproval = !ok
+        d.session.message = if ok { "Signed out of Plex." } else { "Couldn’t sign out. Check Keychain and retry." }
+        return false
+    }
     let success = ok && d.signin.stage is .Library
     d.status = if success { "Connecting to Plex…" }
         else if d.signin.cancel { "Sign-in canceled." }
@@ -130,7 +153,7 @@ fn signin_poll(mut s:SignIn, mut child:std.sys.IoChild) -> Option<bool> {
         if s.output.len() > 1048576 { return .Some(false) }
         if n == 0 {
             let exit = try { child.try_wait()? } catch { std.sys.IoError { .. } => return .Some(false) }
-            if exit is .Some(code) { return .Some(s.stage is .Library && code == .Code { code:0 }) }
+            if exit is .Some(code) { return .Some((s.stage is .Library || s.stage is .Logout) && code == .Code { code:0 }) }
             return .None
         }
         let end = std.bytes.find_byte(s.output.view_of(),start,s.output.len(),10)
@@ -151,16 +174,17 @@ fn signin_step(mut d:Desktop, mut task:Option<std.sys.IoChild>, helper:str) -> b
         if d.signin.cancel { return signin_result(mut d,false) }
         return false
     }
-    if d.signin.stage is .Confirm { return false }
+    if d.signin.stage is .Confirm || d.signin.stage is .ConfirmLogout { return false }
     let child = match task.take() {
         .Some(running) => move running,
         .None => {
-            if !(d.signin.stage is .Login) { return signin_result(mut d,false) }
+            if !(d.signin.stage is .Login || d.signin.stage is .Logout) { return signin_result(mut d,false) }
             let cmd = std.sys.command(helper)
-            cmd.args.push("signin")
+            cmd.args.push(if d.signin.stage is .Logout { "logout" } else { "signin" })
             try { std.sys.spawn_io(cmd,std.sys.SpawnOptions {
                 stdin:.Pipe,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true
             })? } catch { std.sys.IoError { .. } => {
+                if d.signin.stage is .Logout { return signin_result(mut d,false) }
                 d.signin = SignIn {}
                 d.status = "Could not start the Plex helper."
                 return false
@@ -196,17 +220,23 @@ fn draw_signin(d:Desktop, mut v:ui.View<UiMsg>, width:f32, height:f32) {
         .Profile => "Finding music libraries…",
         .Libraries => "Choose a music library",
         .Library => "Connecting to your library…",
+        .ConfirmLogout => "Sign out of Plex?",
+        .Logout => "Signing out of Plex…",
     }
     v.col("signin",ui.Box { w:.Fixed(width),h:.Fixed(height),align:.Center,justify:.Center,gap:10.0 }) { mut v =>
         canvas_label(mut v,"title",title,width,36.0,22.0,ui.FACE_SEMIBOLD,0x202024,.Center)
-        if s.stage is .Confirm {
+        if s.stage is .ConfirmLogout {
+            canvas_label(mut v,"scope","This stops playback and removes the saved Plex login from this Mac.",width,22.0,14.0,ui.FACE_MEDIUM,0x202024,.Center)
+            canvas_label(mut v,"keep","Your Collection stays on this Mac. Your browser stays signed in.",width,22.0,14.0,ui.FACE_REGULAR,0x64646c,.Center)
+            signin_button(mut v,"logout","Sign Out",ButtonAction { name:"logoutConfirm" },140.0,true)
+        } else if s.stage is .Confirm {
             canvas_label(mut v,"shared","Sign in through your browser, then choose a profile and library.",width,22.0,15.0,ui.FACE_MEDIUM,0x202024,.Center)
-            canvas_label(mut v,"warning","This preview uses its own Plex session. Your legacy Pocket session stays unchanged.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
+            canvas_label(mut v,"warning","Pocket saves your Plex login in this Mac’s Keychain.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
             signin_button(mut v,"confirm","Continue in browser",ButtonAction { name:"signinConfirm" },200.0,true)
         } else if s.stage is .Profiles || s.stage is .Libraries {
             let profiles = s.stage is .Profiles
             if !profiles {
-                canvas_label(mut v,"replace","Choosing a library saves this preview’s Plex session in Keychain.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
+                canvas_label(mut v,"replace","Your Collection is saved separately for each Plex library.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
             }
             let count = if profiles { s.profiles.len() } else { s.libraries.len() }
             let end = if count < s.first + 5 { count } else { s.first + 5 }
@@ -237,6 +267,6 @@ fn draw_signin(d:Desktop, mut v:ui.View<UiMsg>, width:f32, height:f32) {
             signin_button(mut v,"clear","Clear",ButtonAction { name:"signinClear" },110.0)
             if s.pin.len() == 4 { signin_button(mut v,"submit","Continue",ButtonAction { name:"signinSubmit" },140.0,true) }
         }
-        if !(s.stage is .Library) { signin_button(mut v,"cancel","Cancel",ButtonAction { name:"signinCancel" },110.0) }
+        if !(s.stage is .Library || s.stage is .Logout) { signin_button(mut v,"cancel","Cancel",ButtonAction { name:"signinCancel" },110.0) }
     }
 }

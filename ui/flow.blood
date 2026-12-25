@@ -223,13 +223,19 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
             assert d.model.rows[0].title == "Test"
             return true
         }
-        assert d.core.chosen.len() == 0
+        if std.sys.Env.var_non_empty("LOGOUT_TEST").is_some() { assert d.core.chosen.len() == 1 }
+        else { assert d.core.chosen.len() == 0 }
         desktop_action(mut d,"open","0")
     } else if stage == 3 {
         if !d.model.detail || d.covers.entries.is_empty() { return false }
         assert !d.covers.entries[0].texture.image.is_none()
         assert d.model.rows[0].title == "Test"
         assert album_date(d.model) == "March 7, 2022" && d.model.copyright == "℗ 2022 Test"
+        if std.sys.Env.var_non_empty("LOGOUT_TEST").is_some() {
+            desktop_action(mut d,"play","0")
+            stage = 11
+            return false
+        }
         desktop_action(mut d,"track","0")
         desktop_action(mut d,"section","Collection")
         assert d.model.total == 1
@@ -240,6 +246,15 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         desktop_action(mut d,"section","Albums")
         assert d.model.header.title == "Record"
         desktop_action(mut d,"play","0")
+    } else if stage == 11 {
+        if d.deck.elapsed == 0 { return false }
+        desktop_action(mut d,"logout","")
+        assert d.signin.stage is .ConfirmLogout
+        desktop_action(mut d,"logoutConfirm","")
+    } else if stage == 12 {
+        if d.signin.active || d.session.live { return false }
+        assert d.session.message == "Signed out of Plex." && !d.deck.playing
+        return true
     } else if stage == 4 {
         if d.playback.media.loading != 0 || d.playback.reset { return false }
         if std.sys.Env.var_non_empty("DECODE_TEST").is_some() {

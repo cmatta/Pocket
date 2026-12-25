@@ -205,6 +205,10 @@ static void commit(Operation op, BOOL logout) {
     check(pwrite(sessionFD, &generation, sizeof generation, 0) == sizeof generation,
           @"Cannot update session generation.");
     store(op);
+    // Keep the generation lock intact so outstanding clients stay invalid.
+    // This marker only suppresses automatic reconnection after explicit logout.
+    if (logout) close(openLock(@"signed-out"));
+    else if (op == Save) unlink([sessionDirectory() stringByAppendingPathComponent:@"signed-out"].fileSystemRepresentation);
     flock(sessionFD, LOCK_UN);
 }
 

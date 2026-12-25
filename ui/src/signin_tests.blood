@@ -1,5 +1,37 @@
 namespace pocket
 
+test "sign out requires confirmation and protects unfinished work" {
+    let d = preview_state()
+    d.session.live = true
+    d.copy_status = "Copying"
+    desktop_action(mut d,"logout","")
+    assert !d.signin.active
+    d.copy_status = ""
+    d.session.dirty = true
+    desktop_action(mut d,"logout","")
+    assert !d.signin.active
+    d.session.dirty = false
+    desktop_action(mut d,"logout","")
+    assert d.signin.stage is .ConfirmLogout
+    desktop_action(mut d,"signinCancel","")
+    assert d.session.live && !d.signin.active && !d.session.disconnect
+    desktop_action(mut d,"logout","")
+    desktop_action(mut d,"logoutConfirm","")
+    assert d.signin.stage is .Logout
+    assert !signin_result(mut d,false) && d.session.needsApproval && d.session.disconnect
+}
+
+test "explicit sign out prevents an automatic reconnect with the old lock" {
+    provide { std.sys.MemFs } {
+        let dir = "/home/Library/Application Support/PlexIPodSync/preview"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/lock","12345678")?
+        assert saved_preview("/home")
+        std.sys.Fs.write_atomic("$dir/signed-out","")?
+        assert !saved_preview("/home")
+    }
+}
+
 fn signin_probe(d:Desktop, mut v:ui.View<UiMsg>) {
     draw_signin(d,mut v,695.0,430.0)
 }

@@ -249,9 +249,15 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
     assert state.read_bytes() == saved and not (tmp / "state").exists()
 
     collection, = (tmp / "Library/Application Support/Pocket Blood").glob("*.json")
+    before_logout = collection.read_bytes()
+    (tmp / "routes").write_text(json.dumps(routes()))
+    subprocess.run([binary], env={**env, "LOGOUT_TEST":"1"}, check=True, timeout=30)
+    assert not state.exists() and (tmp / "preview/signed-out").exists()
+    assert collection.read_bytes() == before_logout
     original = collection.rename(tmp / "saved.json")
     (tmp / "routes").write_text(json.dumps(routes("silence.ogg")))
     subprocess.run([binary], env={**env, "DECODE_TEST":"1"}, check=True, timeout=30)
+    assert state.exists() and not (tmp / "preview/signed-out").exists()
     collection.unlink()
     collection.symlink_to(original)
     denied = {**env, "UNSAFE_COLLECTION":"1"}
