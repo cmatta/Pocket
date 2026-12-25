@@ -1,0 +1,281 @@
+namespace pocket
+
+struct SearchBucket {
+    section:str, rows:Vec<Row> = [], total:u64 = 0, job:u64 = 0, failed:bool = false,
+    nodes:Vec<Node> = [], local:Vec<u64> = []
+}
+
+struct LibrarySearch {
+    query:str = "", waiting:bool = false, changed:u64 = 0, y:f32 = 0.0,
+    buckets:Vec<SearchBucket> = [], songs:Vec<u64> = [],
+    header:Row = Row { title:"All matching songs",subtitle:"",art:"",time:"",mark:0,index:0 },
+    exploring:bool = false, direct:bool = false,
+    origin:Option<Location> = .None, snapshot:Option<RemoteSection> = .None,
+    original_selection:str = "", result_selection:str = ""
+}
+
+fn showing_results(f:LibrarySearch) -> bool { !f.query.is_empty() && !f.exploring }
+
+fn search_back(d:Desktop) -> bool {
+    d.find.exploring && (!d.model.detail || (d.find.direct &&
+        (if d.session.live { d.remote.history.len() == 1 }
+         else { d.place.artist.is_none() || d.place.group.is_none() })))
+}
+
+fn library_search_field(mut v:ui.View<UiMsg>,query:str,base:ui.Style,muted:ui.Color) {
+    let field = v.style(base.with_radius(8.0).with_bg(canvas_rgb(0xe5e5ea)).with_pad_xy(8.0,5.0))
+    v.row("librarySearch",ui.Box { h:.Fixed(32.0),style:field,align:.Center,gap:4.0 }) { mut v =>
+        v.system_symbol("icon","magnifyingglass",16.0,13.0,1u8,.Color { color:muted })
+        let input = v.style(base.with_bg(ui.Color.clear()).with_font(ui.Font.sized(13.0,ui.FACE_REGULAR)))
+        v.field("query","Search Library",query,ui.FieldSpec { h:.Fixed(22.0),style:input },
+            |move q| .Action("find",move q))
+        if !query.is_empty() {
+            v.stack("clear",ui.Box { w:.Fixed(20.0),h:.Fixed(22.0) }) { mut v =>
+                v.system_symbol("icon","xmark.circle.fill",20.0,14.0,1u8,.Color { color:muted })
+                let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()) })
+                v.button_box("hit","Clear library search",.Fill,.Fill,hit,.Action("find",""))
+            }
+        }
+    }
+}
+
+fn search_groups(lib:Library,section:str) -> view Vec<Group> {
+    if section == "Artists" { lib.artists }
+    else if section == "Albums" { lib.albums }
+    else if section == "Genres" { lib.genres }
+    else { lib.lists }
+}
+
+fn local_bucket(mut d:Desktop,mut b:SearchBucket,q:str) {
+    if b.section == "Songs" {
+        for i in 0..d.core.lib.tracks.len() {
+            let t = d.core.lib.tracks[i]
+            if preview_matches(t.title,q) || preview_matches(t.artist,q) || preview_matches(t.album,q) {
+                d.find.songs.push(i)
+            }
+        }
+        b.total = d.find.songs.len()
+        return
+    }
+    let list = search_groups(d.core.lib,b.section)
+    for i in 0..list.len() {
+        let g = list[i]
+        if !preview_matches(g.title,q) && !preview_matches(g.subtitle,q) { continue }
+        b.rows.push(Row { title:g.title.clone(),subtitle:g.subtitle.clone(),art:g.art.clone(),
+            time:"",mark:0,index:b.rows.len() })
+        b.local.push(i)
+    }
+    b.total = b.rows.len()
+}
+
+fn search_marks(mut d:Desktop) {
+    if d.find.query.is_empty() { return }
+    for b in mut d.find.buckets {
+        if b.section != "Songs" { continue }
+        b.rows.clear()
+        for i in 0..std.num.min(100u64,d.find.songs.len()) {
+            let row = song(d.core,d.find.songs[i])
+            row.index = i
+            b.rows.push(move row)
+        }
+        let mark = membership(d.core.lib,d.core.chosen,d.find.songs)
+        if b.total > d.find.songs.len() {
+            if d.batch.query == d.find.query && d.batch.total == b.total && d.batch.offset == b.total {
+                mark = membership(d.core.lib,d.core.chosen,d.batch.indices)
+            } else if mark == 1 { mark = 2 }
+        }
+        d.find.header.mark = if d.batch.job != 0 { 2 } else { mark }
+    }
+}
+
+fn search_tick(mut d:Desktop,now:u64) -> bool {
+    if !d.find.waiting { return false }
+    if d.find.changed == 0 { d.find.changed = now }
+    if d.session.live && now < d.find.changed+240 { return false }
+    d.find.waiting = false
+    let q = std.text.ascii_lower_str(d.find.query.trim()).replace("é","e")
+    for section in ["Artists","Albums","Songs","Playlists","Genres"] {
+        let b = SearchBucket { section:section.clone() }
+        if d.session.live {
+            let args = remote_args(section,d.find.query.trim(),Node {},0,0)
+            b.job = request(mut d,move args)
+            b.failed = b.job == 0
+        } else { local_bucket(mut d,mut b,q) }
+        d.find.buckets.push(move b)
+    }
+    search_marks(mut d)
+    d.session.viewport_dirty = true
+    true
+}
+
+fn search_reply(mut d:Desktop,id:u64,line:str) -> bool {
+    for i in 0..d.find.buckets.len() {
+        if d.find.buckets[i].job != id { continue }
+        d.find.buckets[i].job = 0
+        let reply = try { std.json.decode<RemotePageReply>(line)? } catch {
+            std.json.Bad { .. } => { d.find.buckets[i].failed = true; return true }
+        }
+        if !reply.ok { d.find.buckets[i].failed = true; return true }
+        d.find.buckets[i].total = reply.data.total
+        if d.find.buckets[i].section == "Songs" {
+            d.find.songs = remember(mut d.core,move reply.data.tracks)
+            search_marks(mut d)
+        } else {
+            for node in move reply.data.rows {
+                let row = Row { title:node.title.clone(),subtitle:node.subtitle.clone(),art:node.art.clone(),
+                    time:"",mark:0,index:d.find.buckets[i].rows.len() }
+                d.find.buckets[i].rows.push(move row)
+                d.find.buckets[i].nodes.push(move node)
+            }
+        }
+        return true
+    }
+    false
+}
+
+// Preserve the section's existing detail stack and scroll offset while a
+// result is open. Tracks remain in the shared library for playback.
+fn search_return(mut d:Desktop) {
+    if !d.find.exploring { return }
+    d.find.exploring = false
+    if d.session.live {
+        remote_stop_page(mut d)
+        if d.find.snapshot.take() is .Some(saved) {
+            d.remote.history = move saved.history
+            remote_restore(mut d,move saved.current)
+        }
+    } else if d.find.origin.take() is .Some(place) {
+        d.place = move place
+        d.model = preview_screen(mut d.core,d.place)
+        list_header(mut d)
+    }
+    d.selected = d.find.result_selection.clone()
+    search_marks(mut d)
+}
+
+fn search_change(mut d:Desktop,query:str) {
+    if d.batch.job != 0 { batch_stop(mut d,"") }
+    search_return(mut d)
+    let old = std.mem.replace(mut d.find,LibrarySearch {})
+    for b in old.buckets { if b.job != 0 { cancel(mut d,b.job) } }
+    d.menu = .None
+    d.session.query = .None
+    if !old.query.is_empty() { d.selected = old.original_selection.clone() }
+    if query.trim().is_empty() { return }
+    if d.session.live && d.remote.loading != 0 && d.core.loaded {
+        remote_stop_page(mut d)
+        d.status = ""
+    }
+    d.find.original_selection = std.mem.take(mut d.selected)
+    d.find.query = query.clone()
+    d.find.waiting = true
+    if !d.session.live { let _ = search_tick(mut d,1) }
+}
+
+fn search_open(mut d:Desktop,section:str,index:Option<u64>) {
+    if d.batch.job != 0 { batch_stop(mut d,"") }
+    for b in d.find.buckets {
+        if b.section != section || b.rows.is_empty() { continue }
+        if index is .Some(i) && (i >= b.rows.len() || section == "Songs") { return }
+        let query = d.find.query.trim().clone()
+        d.menu = .None
+        d.find.result_selection = std.mem.take(mut d.selected)
+        d.find.direct = index.is_some()
+        d.find.exploring = true
+        if d.session.live {
+            remote_stop_page(mut d)
+            if d.core.remote.take() is .Some(page) {
+                let view = RemoteView { page:move page,indices:std.mem.take(mut d.core.results),
+                    offsets:std.mem.take(mut d.remote.offsets),y:d.place.y }
+                d.find.snapshot = .Some(RemoteSection { current:move view,history:std.mem.take(mut d.remote.history) })
+            }
+            let tracks:Vec<Track> = []
+            if section == "Songs" {
+                for j in d.find.songs { tracks.push(d.core.lib.tracks[j].clone()) }
+            }
+            let chunk = RemoteChunk { total:b.total,nextOffset:b.rows.len(),rows:b.nodes.clone(),tracks:move tracks }
+            remote_install(mut d,Destination { section:section.clone(),query:move query },move chunk)
+            if index is .Some(i) { remote_action(mut d,"open","$i") }
+        } else {
+            let local = if index is .Some(i) { b.local[i] } else { 0u64 }
+            d.find.origin = .Some(d.place.clone())
+            d.place = Location { section:section.clone(),query:move query }
+            d.core.page = 0
+            d.model = preview_screen(mut d.core,d.place)
+            list_header(mut d)
+            if index.is_some() { preview_action(mut d,"open","$local") }
+        }
+        return
+    }
+}
+
+fn search_toggle(mut d:Desktop,indices:Vec<u64>) {
+    if d.session.live { remote_toggle(mut d,indices) }
+    else {
+        toggle(d.core.lib,mut d.core.chosen,indices)
+        d.model = preview_screen(mut d.core,d.place)
+        list_header(mut d)
+    }
+    search_marks(mut d)
+}
+
+fn search_action(mut d:Desktop,action:str,arg:str) -> bool {
+    if action == "find" { search_change(mut d,arg); return true }
+    if d.find.query.is_empty() { return false }
+    if action == "findBack" || (action == "back" && search_back(d)) {
+        search_return(mut d)
+        return true
+    }
+    if action == "section" || action == "search" || action == "login" || action == "demo" {
+        if action == "search" && d.find.exploring {
+            let old = std.mem.replace(mut d.find,LibrarySearch {})
+            for b in old.buckets { if b.job != 0 { cancel(mut d,b.job) } }
+        } else { search_change(mut d,"") }
+        return false
+    }
+    if !showing_results(d.find) { return false }
+    if action == "back" { search_change(mut d,""); return true }
+    if action == "findAll" { search_open(mut d,arg,.None); return true }
+    if action.starts_with("findOpen") {
+        let i = try { number(arg)? } catch { std.json.Bad { .. } => return true }
+        for b in d.find.buckets {
+            if action == "findOpen${b.section}" {
+                let section = b.section.clone()
+                search_open(mut d,section,.Some(i))
+                break
+            }
+        }
+        return true
+    }
+    if action == "listAll" {
+        if d.batch.job != 0 { batch_stop(mut d,"Selection unchanged."); return true }
+        if d.remote.members != 0 || d.find.songs.is_empty() { return true }
+        for b in d.find.buckets {
+            if b.section == "Songs" && b.total > d.find.songs.len() {
+                d.batch = SongBatch { query:d.find.query.clone(),total:b.total }
+                batch_next(mut d)
+                return true
+            }
+        }
+        let indices = d.find.songs.clone()
+        search_toggle(mut d,indices)
+        return true
+    }
+    if action != "track" && action != "select" && action != "play" && action != "more" &&
+        action != "info" && action != "enqueue" && action != "playNext" { return false }
+    let i = try { number(arg)? } catch { std.json.Bad { .. } => return true }
+    if i >= d.find.songs.len() { return true }
+    d.menu = .None
+    if action == "more" || action == "info" { d.menu = .Some(i); d.info = action == "info" }
+    else if action == "track" {
+        if d.batch.job != 0 { batch_stop(mut d,"") }
+        let track = d.find.songs[i]
+        search_toggle(mut d,[track])
+    } else if action == "select" { d.selected = arg.clone() }
+    else if d.session.live {
+        if action == "play" { d.selected = arg.clone() }
+        let indices = d.find.songs.clone()
+        play_indices(mut d,move indices,action,i)
+    }
+    true
+}

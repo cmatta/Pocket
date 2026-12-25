@@ -1,0 +1,167 @@
+namespace pocket
+
+@derive(std.Json)
+pub struct Row {
+    title: str, subtitle: str, art: str, time: str, mark: u64, index: u64,
+    artist: str = "", album: str = "", slot: u64 = 0, number:u64 = 0,
+    device:bool = false, read_only:bool = false
+}
+
+@derive(std.Json)
+pub struct Screen {
+    restore_all:bool = false, loading_all:bool = false,
+    section: str, query: str, grid: bool, detail: bool, header: Row,
+    rows: Vec<Row>, total: u64, page: u64, pages: u64, summary: str, back: str,
+    continuous: bool = false, release:str = "", copyright:str = "", runtime:u64 = 0, year:u64 = 0
+}
+
+// AppKit persists selection edits synchronously. A missing file at startup
+// and a failed write have different consequences for device review.
+@derive(Copy, Eq)
+enum Persistence { Missing, Saved, SaveFailed }
+
+pub struct State {
+    remote: Option<Browse> = .None, known: Map<str,Vec<u64>>,
+    lib: Library, chosen: Chosen = Chosen {}, section: str = "Albums", query: str = "",
+    page: u64 = 0, previous: u64 = 0, group: Option<u64> = .None,
+    artist: Option<u64> = .None, artist_page: u64 = 0,
+    results: Vec<u64>, queue: Vec<u64>, position: u64 = 0,
+    loaded: bool = false, persistence: Persistence = .Missing, repeat: str = "off"
+}
+
+fn initial() -> State {
+    State { lib: organize(Catalog { tracks: [], playlists: [] }), results: [], queue: [], known: Map.new() }
+}
+
+fn grouped(section: str) -> bool { section != "Songs" && section != "Collection" }
+
+fn groups(s: State) -> view Vec<Group> {
+    if s.artist.is_some() { s.lib.albums }
+    else if s.section == "Artists" { s.lib.artists }
+    else if s.section == "Playlists" { s.lib.lists }
+    else if s.section == "Genres" { s.lib.genres }
+    else { s.lib.albums }
+}
+
+fn grid(s: State) -> bool {
+    if s.remote is .Some(p) { return p.grid }
+    grouped(s.section) && s.group.is_none()
+}
+
+fn matches(value: str, query: str) -> bool needs { Mac } {
+    query.is_empty() || Mac.matches(value, query) != 0
+}
+
+fn search(s: State) -> Vec<u64> needs { Mac } {
+    let result: Vec<u64> = []
+    if s.group is .Some(i) { return groups(s)[i].tracks.clone() }
+    if grid(s) {
+        let list = groups(s)
+        for i in 0..list.len() {
+            if s.artist is .Some(a) {
+                if list[i].subtitle == s.lib.artists[a].title { result.push(i) }
+                continue
+            }
+            if matches(list[i].title, s.query) || matches(list[i].subtitle, s.query) {
+                result.push(i)
+            }
+        }
+    } else {
+        for i in 0..s.lib.tracks.len() {
+            let t = s.lib.tracks[i]
+            if s.section == "Collection" && !s.chosen.contains(t.id) { continue }
+            if matches(t.title, s.query) || matches(t.artist, s.query) || matches(t.album, s.query) {
+                result.push(i)
+            }
+        }
+    }
+    result
+}
+
+fn card(s: State, i: u64) -> Row {
+    let g = groups(s)[i]
+    let sub = if g.subtitle.is_empty() { "${g.tracks.len()} songs" } else { g.subtitle.clone() }
+    Row { index: i, title: g.title.clone(), subtitle: move sub, art: g.art.clone(),
+        time: "", mark: membership(s.lib, s.chosen, g.tracks) }
+}
+
+fn song(s: State, i: u64) -> Row {
+    let t = s.lib.tracks[i]
+    Row { index: i, number:t.number, title: t.title.clone(), subtitle: "${t.artist}  ·  ${t.album}",
+        artist:t.artist.clone(), album:t.album.clone(), art: t.art.clone(), time: duration(t.duration),
+        mark: if s.chosen.contains(t.id) { 1 } else { 0 } }
+}
+
+fn page_size(s: State) -> u64 { if grid(s) { 48 } else { 100 } }
+
+fn album_info(mut model:Screen,s:State,node:Node) {
+    model.release = node.release.clone()
+    model.copyright = node.copyright.clone()
+    model.year = node.year
+    model.runtime = node.duration
+    if s.results.is_empty() { return }
+    let first = s.lib.tracks[s.results[0]]
+    if model.header.art.is_empty() { model.header.art = first.art.clone() }
+    if model.header.subtitle.is_empty() { model.header.subtitle = album_artist(first) }
+    if model.year == 0 { model.year = first.year }
+    // Never label a partial page or a sum with missing durations as an album total.
+    if s.results.len() != model.total { return }
+    let ms = 0u64
+    for i in s.results {
+        let n = s.lib.tracks[i].duration
+        if n == 0 || n > std.i32.MAX.to_u64() { return }
+        ms = ms+n
+    }
+    model.runtime = ms
+}
+
+fn screen(s: State) -> Screen {
+    if s.chosen.totals is .Some(totals) { return screen_with_totals(s,totals) }
+    screen_with_totals(s,selection_totals(s.lib,s.chosen.ids))
+}
+
+priv fn screen_with_totals(s: State, totals: SelectionTotals) -> Screen {
+    if s.remote is .Some(p) { return remote_screen(s,p,totals) }
+    let total = s.results.len()
+    let step = page_size(s)
+    let pages = if total == 0 { 1u64 } else { (total + step - 1) / step }
+    let page = std.num.min(s.page, pages - 1)
+    let rows: Vec<Row> = []
+    for j in (page * step)..std.num.min(total, (page + 1) * step) {
+        let i = s.results[j]
+        if grid(s) { rows.push(card(s, i)) }
+        else {
+            let row = song(s, i)
+            row.index = j
+            rows.push(move row)
+        }
+    }
+    let header = if s.group is .Some(i) { card(s, i) }
+        else if s.artist is .Some(a) {
+            let artist = s.lib.artists[a]
+            Row { index: a, title: artist.title.clone(), subtitle: "Artist", art: artist.art.clone(),
+                time: "", mark: membership(s.lib,s.chosen,artist.tracks) }
+        }
+        else { Row { index: 0, title: s.section.clone(), subtitle: "", art: "", time: "", mark: 0 } }
+    let model = Screen { section: s.section.clone(), query: s.query.clone(), grid: grid(s),
+        detail: s.group.is_some() || s.artist.is_some(), header: move header, rows: move rows, total, page, pages,
+        back: if s.artist.is_some() && s.group.is_some() { "Albums" } else { s.section.clone() },
+        summary: selection_summary(s.chosen.len(),totals.bytes) }
+    if s.group.is_some() && (s.section == "Albums" || s.section == "Artists") {
+        album_info(mut model,s,Node {})
+    }
+    move model
+}
+
+fn show(mut s: State) needs { Mac } {
+    if s.remote.is_none() || s.section == "Collection" { s.results = search(s) }
+    render(mut s)
+}
+
+fn render(mut s: State) needs { Mac } {
+    let model = screen(s)
+    s.page = model.page
+    let layout = compose(model,s.loaded,Mac.width())
+    Mac.send("layout",std.json.encode(layout))
+    Mac.send("render", std.json.encode(model))
+}

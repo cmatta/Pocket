@@ -1,0 +1,15 @@
+.blood/
+build/
+.DS_Store
+__pycache__/
+*.pyc
+.env
+.env.*
+*.p12
+*.p8
+*.key
+*.app/
+*.dSYM/
+audio/convert
+plex/plex
+device/ipod

@@ -1,0 +1,265 @@
+"""Exercise the Blood window with a real worker, mocked Plex and silent audio."""
+import base64
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(root / "plex/test.py"))
+
+
+def media(path):
+    return {"base64": base64.b64encode((root / "audio/fixtures" / path).read_bytes()).decode()}
+
+
+def routes(sample="silence.flac"):
+    table = fixtures["routes"].copy()
+    server = fixtures["server"]
+    album = dict(type="album", ratingKey=10, title="Record", parentTitle="Band", thumb=fixtures["art"],
+                 originallyAvailableAt="2022-03-07", copyright="℗ 2022 Test", year=2022)
+    for path, limit, rows in (
+        ("/library/sections/7/all?type=9", 48, [album]),
+        ("/library/sections/7/all?type=8&title=Test", 48, [dict(type="artist", ratingKey=8, title="Test Artist")]),
+        ("/library/sections/7/all?type=9&title=Test", 48, [dict(album, title="Test Record")]),
+        ("/library/sections/7/all?type=10&title=Test", 100, [fixtures["track"]]),
+        ("/playlists?playlistType=audio&title=Test", 48, [dict(playlistType="audio", ratingKey=6, title="Test Mix")]),
+        ("/library/sections/7/genre?type=10", 500, [dict(key=9, title="Test Genre"), dict(key=5, title="Other")]),
+        ("/library/metadata/10/children", 100, [fixtures["track"]]),
+    ):
+        sep = "&" if "?" in path else "?"
+        url = f"{server}{path}{sep}X-Plex-Container-Start=0&X-Plex-Container-Size={limit}"
+        table[f"GET {url} access"] = dict(MediaContainer=dict(Metadata=rows, totalSize=len(rows), offset=0))
+    part = fixtures["part"].replace(".flac", Path(sample).suffix)
+    row = dict(fixtures["track"], Media=[dict(Part=[dict(key=part)])])
+    table[f"GET {server}/library/metadata/12 access"] = dict(MediaContainer=dict(Metadata=[row]))
+    table[f"GET {server}{part} access"] = media(sample)
+    table[f"GET {server}{fixtures['art']} access"] = media("art.jpg")
+    table[f"GET {server}/photo/:/transcode?width=400&height=400&minSize=0&upscale=0"
+          "&url=%2Flibrary%2Fmetadata%2F9%2Fthumb%2F123 access"] = media("art.jpg")
+    return table
+
+
+with tempfile.TemporaryDirectory() as folder:
+    tmp = Path(folder)
+    env = dict(os.environ, MOCK_DIR=folder, MOCK_COUNT_LOADS="1", HOME=folder, TMPDIR=folder)
+    (tmp / "routes").write_text(json.dumps(routes()))
+    shutil.copytree(root / "plex", tmp / "plex", ignore=shutil.ignore_patterns(".blood", "plex", "plex-mock"))
+    # Reject an entire worker request once, after the first two stalled songs
+    # have been restored. Recovery must happen without another UI action.
+    mock = tmp / "plex/main.m"
+    signature = "static void audio(NSString *key, NSString *dest) {"
+    assert mock.read_text().count(signature) == 1
+    mock.write_text(mock.read_text().replace(signature, signature + """
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    if (env[@"DENIED_COPY"] && [dest.lastPathComponent isEqual:@"audio-0"]) requestFailed(403);
+    if (env[@"RESUME_COPY"] && [dest.lastPathComponent isEqual:@"audio-0"]) {
+        NSString *marker = [env[@"MOCK_DIR"] stringByAppendingPathComponent:@"audio-failed-once"];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:marker]) {
+            [NSData.data writeToFile:marker atomically:YES];
+            requestFailed(-2);
+        }
+    }
+"""))
+    subprocess.run(["sh", "build.sh", "--preview-mock"], cwd=tmp / "plex", check=True)
+    package = tmp / "desktop"
+    shutil.copytree(root / "ui/src", package / "src")
+    for source in (root / "src").glob("*.blood"):
+        if not source.name.endswith("_tests.blood"):
+            shutil.copy(source, package / "src")
+    for name in ("package.blood", "package.lock"):
+        shutil.copy(root / "ui" / name, package)
+    # Link test-only automation into the isolated executable, never into Pocket.
+    manifest = package / "package.blood"
+    caps = manifest.read_text()
+    assert caps.count("caps: [") == 1
+    manifest.write_text(caps.replace("caps: [", "caps: [.Stdio, "))
+    shell = package / "src/shell.blood"
+    source = shell.read_text()
+    for before, after in (
+        ("needs { ui.WindowHost, std.sys.Process,", "needs { std.sys.Env, std.sys.Stdio, ui.WindowHost, std.sys.Process,"),
+        ("let result = 0u8", "let result = 0u8\n    let stage = 0u64"),
+        ("if !host.poll_inputs_with(", """let pause_test = std.sys.Env.var_non_empty("PAUSE_COPY").is_some() &&
+            stage == 5 && background is .Some(copy) && pod_preparing(copy.pod) &&
+            copy.pod.prep.staged+2 == copy.pod.additions.len() && copy.pod.prep.ready.is_empty()
+        let finish_test = std.sys.Env.var_non_empty("RESUME_COPY").is_some() && d.transfer.finalizing && !finishing
+        let denied = std.sys.Env.var_non_empty("DENIED_COPY").is_some() && stage == 5 &&
+            d.transfer.retry && d.transfer.counts.moved >= 2
+        if pause_test || finish_test || denied || !host.poll_inputs_with("""),
+        ("let frame = scene.step_host_with", """if flow(mut d,mut stage) { break }
+        scene.invalidate()
+        let frame = scene.step_host_with"""),
+        ('let home = std.sys.home_dir() ?? ""', 'let home = std.sys.Env.var_non_empty("MOCK_DIR") ?? ""'),
+    ):
+        assert source.count(before) == 1
+        source = source.replace(before, after)
+    shell.write_text(source)
+    shutil.copy(root / "ui/flow.blood", package / "src")
+    binary = package / "Pocket"
+    helper = package / "plex"
+    # Device monitoring is independent of the mock Plex worker and never
+    # enumerates the host's drives during automated window tests.
+    monitor = package / "volumes"
+    monitor.write_text("""#!/bin/sh
+if [ "$1" = eject ]; then
+    test "$2" = "/mock/iPod" && test "$3" = fixture || exit 1
+    echo '{"ok":true}'
+    exit
+fi
+echo '[{"name":"Fixture iPod","database":true,"pending":false,"available":4000000000,"capacity":30000000000,"mount":"/mock/iPod","identity":"fixture"}]'
+exec /bin/cat
+""")
+    monitor.chmod(0o700)
+    ipod = package / "ipod"
+    ipod.write_text("""#!/bin/sh
+set -eu
+test "$2" = "/mock/iPod"
+case "$1" in
+library) cat "$MOCK_DIR/fixture.json"; echo ;;
+audio) test "$3" = 22; cp "$MOCK_DIR/silent" "$4" ;;
+art) test "$3" = 22; cp "$MOCK_DIR/cover" "$4" ;;
+manage) cp "$3" "$MOCK_DIR/review";;
+*) exit 1;;
+esac
+""")
+    ipod.chmod(0o700)
+    shutil.copy(root / "audio/fixtures/silence.flac",tmp / "silent")
+    shutil.copy(root / "audio/fixtures/art.jpg",tmp / "cover")
+    track = dict(uid="22",id="",title="On Device",artist="Band",albumArtist="Band",
+                 album="Local",duration=500,number=1,disc=1,genre="Jazz",year=2001,size=9000,artwork=1)
+    (tmp / "fixture.json").write_text(json.dumps(dict(name="Test",model="iPod Video",token="original",
+        writable=True,tracks=[track],playlists=[dict(title="Favorites",ids=["22","22"])])))
+    shutil.copy(tmp / "plex/plex-mock", helper)
+    if not (root / "audio/ffmpeg").exists():
+        subprocess.run(["sh","audio/build-ffmpeg.sh"],check=True,cwd=root)
+    shutil.copy(root / "audio/ffmpeg", package / "ffmpeg")
+    subprocess.run(["blood", "build", "-o", binary], cwd=package, check=True)
+    subprocess.run([binary], env={**env, "DEVICE_FLOW":"1"}, check=True, timeout=30)
+    assert json.loads((tmp / "review").read_text()) == dict(name="New Name",token="original",remove=["22"])
+    if os.environ.get("POCKET_DEVICE_APP"):
+        # Exercise the shipping helper against a fresh temporary database.
+        # The UI still receives only our fake volume and fake eject command.
+        cli = Path(os.environ["POCKET_DEVICE_APP"]).resolve() / "Contents/MacOS/ipod"
+        disk = tmp / "disk"
+        disk.mkdir()
+        subprocess.run([root / "device/.build/bridge-test", "fixture", disk], check=True)
+        def snapshot():
+            return json.loads(subprocess.check_output([cli,"library",disk]))
+        song = dict(title="Local",artist="Band",album="Fixture",albumArtist="Band",
+                    duration=500,year=2001,disc=1,genre="Jazz",art=str(tmp / "cover"),
+                    path=str(root / "audio/fixtures/silence.m4a"))
+        manifest = tmp / "seed.json"
+        manifest.write_text(json.dumps(dict(token=snapshot()["token"],
+            tracks=[dict(song,id=str(i),number=i) for i in [1,2]])))
+        subprocess.run([cli,"sync",disk,manifest],check=True)
+        ipod.write_text("""#!/bin/sh
+set -eu
+test "$2" = "/mock/iPod"
+command=$1
+shift 2
+if [ "$command" = stream ] && [ -n "${STAGE_FAILURE:-}" ]; then
+    read -r batch
+    exit 1
+fi
+exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
+""")
+        # The packaged helper flushes the volume at transaction boundaries.
+        # System-wide writeback can take tens of seconds per flush.
+        subprocess.run([binary],env={**env,"DEVICE_FLOW":"1","MOCK_CLI":str(cli)},check=True,timeout=300)
+        final = snapshot()
+        assert final["name"] == "New Name" and len(final["tracks"]) == 1
+        print("Packaged iPod library, artwork, silent playback, rename and removal passed.")
+
+    for restore in (False, True):
+        if restore:
+            marker = tmp / "Library/Application Support/PlexIPodSync/preview/lock"
+            marker.parent.mkdir(parents=True)
+            shutil.copy(tmp / "preview/lock", marker)
+        stage = dict(MOCK_REQUIRE_APPROVAL="1", RESTORE="1") if restore else {}
+        subprocess.run([binary], env={**env, **stage}, check=True, timeout=30)
+        assert (tmp / "preview/state.loads").read_bytes() == (b"..." if restore else b".")
+    if os.environ.get("POCKET_DEVICE_APP"):
+        for name in ("convert", "ffprobe"):
+            shutil.copy(cli.parent / name, package / name)
+        collection, = (tmp / "Library/Application Support/Pocket Blood").glob("*.json")
+        saved_collection = collection.read_bytes()
+        batch = json.loads(saved_collection)
+        table = routes()
+        audio_key = f"GET {fixtures['server']}{fixtures['part']} access"
+        table[audio_key] = dict(interrupted=True, rangeReply=table[audio_key])
+        total = 211 if os.environ.get("POCKET_STRESS_COPY") else 10
+        for key in range(13, 12+total):
+            title = f"Test {key}"
+            scoped = json.loads(base64.urlsafe_b64decode(batch["ids"][0]))
+            scoped[-1] = str(key)
+            identifier = base64.urlsafe_b64encode(json.dumps(scoped,separators=(",",":")).encode()).decode()
+            batch["ids"].append(identifier)
+            batch["tracks"].append(dict(batch["tracks"][0], id=identifier, title=title))
+            row = dict(fixtures["track"], ratingKey=str(key), title=title)
+            table[f"GET {fixtures['server']}/library/metadata/{key} access"] = dict(MediaContainer=dict(Metadata=[row]))
+        collection.write_text(json.dumps(batch))
+        (tmp / "routes").write_text(json.dumps(table))
+        copy_env = {**env,"COPY_TEST":"1","MOCK_REQUIRE_APPROVAL":"1","MOCK_CLI":str(cli)}
+        subprocess.run([binary],env={**copy_env,"STAGE_FAILURE":"1"},check=True,timeout=60)
+        assert snapshot() == final
+        failed, = (collection.parent / "Paused").glob("failed-*/copy.json")
+        recovered = json.loads(failed.read_text())
+        assert any(recovered["sizes"])
+        print("Helper failure saved converted files for a fresh review.", flush=True)
+        shutil.copytree(disk, tmp / "before-copy")
+        subprocess.run([binary],env={**copy_env,"BACKGROUND_COPY":"1"},check=True,timeout=300)
+        assert not failed.exists()
+        assert len(snapshot()["tracks"]) == total+1
+        disk.rename(tmp / "background-result")
+        (tmp / "before-copy").rename(disk)
+        assert snapshot() == final
+        subprocess.run([binary],env={**copy_env,"DENIED_COPY":"1"},check=True,timeout=300)
+        assert failed.exists() and snapshot() == final
+        assert len(list((collection.parent / "Paused").glob("*/copy.json"))) == 1
+        subprocess.run([binary],env={**copy_env,"PAUSE_COPY":"1"},check=True,timeout=300)
+        assert not failed.exists()
+        checkpoint, = (collection.parent / "Paused").glob("*/copy.json")
+        progress = json.loads(checkpoint.read_text())
+        assert progress["sizes"][:2] == [0, 0] and sum(bool(n) for n in progress["sizes"]) == total-2
+        print(f"Saved {total-2} out-of-order conversions with two stalled downloads.", flush=True)
+        assert snapshot() == final
+        for identifier, size in zip(progress["order"], progress["sizes"]):
+            if not size:
+                continue
+            key = json.loads(base64.urlsafe_b64decode(identifier))[-1]
+            del table[f"GET {fixtures['server']}/library/metadata/{key} access"]
+        (tmp / "routes").write_text(json.dumps(table))
+        subprocess.run([binary],env={**copy_env,"RESUME_COPY":"1"},check=True,timeout=300)
+        assert (tmp / "audio-failed-once").exists() and not checkpoint.exists()
+        collection.write_bytes(saved_collection)
+        after = snapshot()
+        assert after["name"] == "New Name" and len(after["tracks"]) == total+1
+        assert final["tracks"][0]["uid"] in [t["uid"] for t in after["tracks"]]
+        assert [t["id"] for t in after["tracks"] if t["id"] in batch["ids"]] == progress["order"]
+        assert {t["id"]: t["title"] for t in after["tracks"] if t["artwork"] and t["id"] in batch["ids"]} == {
+            t["id"]: t["title"] for t in batch["tracks"]}
+        print(f"Early staging, helper failure, cancellation, resume, automatic retry and {total} reviewed additions passed.")
+    marker.unlink()
+    state = tmp / "preview/state"
+    saved = state.read_bytes()
+    subprocess.run([binary], env={**env, "CANCEL_LOGIN":"1"}, check=True, timeout=30)
+    assert state.read_bytes() == saved and not (tmp / "state").exists()
+
+    collection, = (tmp / "Library/Application Support/Pocket Blood").glob("*.json")
+    original = collection.rename(tmp / "saved.json")
+    (tmp / "routes").write_text(json.dumps(routes("silence.ogg")))
+    subprocess.run([binary], env={**env, "DECODE_TEST":"1"}, check=True, timeout=30)
+    collection.unlink()
+    collection.symlink_to(original)
+    denied = {**env, "UNSAFE_COLLECTION":"1"}
+    subprocess.run([binary], env=denied, check=True, timeout=30)
+    assert collection.is_symlink()
+    collection.unlink()
+    with collection.open("wb") as output:
+        output.truncate(64 * 1024 * 1024 + 1)
+    subprocess.run([binary], env=denied, check=True, timeout=30)
+    assert collection.stat().st_size == 64 * 1024 * 1024 + 1
+    print("Blood window passed: Plex, artwork, silent playback, collection, approval, cancellation and unsafe files.")

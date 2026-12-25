@@ -1,0 +1,91 @@
+namespace pocket
+
+// The Plex Songs root is paged and can have a search query. Build one
+// snapshot before changing membership; a cancelled or failed page changes none.
+struct SongBatch {
+    job:u64 = 0, query:str = "", total:u64 = 0, offset:u64 = 0,
+    indices:Vec<u64> = []
+}
+
+fn list_header(mut d:Desktop) {
+    if d.core.section != "Collection" || !d.core.results.is_empty() || d.core.query != d.cleared_query {
+        d.cleared.clear()
+    }
+    if d.model.grid { return }
+    d.model.restore_all = !d.cleared.is_empty()
+    d.model.loading_all = d.batch.job != 0
+    if d.model.loading_all { d.model.header.mark = 2; return }
+    if d.core.results.len() == d.model.total {
+        d.model.header.mark = membership(d.core.lib,d.core.chosen,d.core.results)
+    } else if !d.model.detail && d.batch.total == d.model.total && d.batch.query == d.core.query &&
+              d.batch.offset == d.batch.total {
+        d.model.header.mark = membership(d.core.lib,d.core.chosen,d.batch.indices)
+    } else if membership(d.core.lib,d.core.chosen,d.core.results) != 0 && d.model.header.mark == 0 {
+        d.model.header.mark = 2
+    }
+}
+
+fn batch_next(mut d:Desktop) {
+    d.batch.job = request(mut d,.Browse { kind:"songs",parent:"",offset:d.batch.offset,limit:100,
+        query:if showing_results(d.find) { d.batch.query.trim().clone() } else { d.batch.query.clone() } })
+    d.status = "Loading songs (${d.batch.offset} of ${d.batch.total})…"
+    list_header(mut d)
+    search_marks(mut d)
+}
+
+fn batch_stop(mut d:Desktop,message:str) {
+    cancel(mut d,d.batch.job)
+    d.batch = SongBatch {}
+    d.status = message.clone()
+    remote_render(mut d)
+}
+
+fn batch_reply(mut d:Desktop,line:str) {
+    d.batch.job = 0
+    let reply = try { std.json.decode<RemotePageReply>(line)? } catch {
+        std.json.Bad { .. } => { batch_stop(mut d,"Could not load all songs. Selection unchanged."); return }
+    }
+    let page = move reply.data
+    if !reply.ok || page.total != d.batch.total || page.nextOffset <= d.batch.offset ||
+        page.nextOffset > page.total || page.nextOffset-d.batch.offset > 100 ||
+        (if showing_results(d.find) { d.find.query != d.batch.query }
+         else { d.core.section != "Songs" || d.core.query != d.batch.query }) {
+        batch_stop(mut d,"Song list changed. Refresh and try again.")
+        return
+    }
+    let indices = remember(mut d.core,move page.tracks)
+    for i in indices { d.batch.indices.push(i) }
+    d.batch.offset = page.nextOffset
+    if d.batch.offset < d.batch.total { batch_next(mut d); return }
+    d.status = ""
+    let all = d.batch.indices.clone()
+    remote_toggle(mut d,all)
+}
+
+fn list_all(mut d:Desktop) {
+    if d.model.grid || d.model.header.read_only || d.session.query.is_some() ||
+       d.remote.loading != 0 || d.remote.members != 0 { return }
+    if d.pod.active && (d.pod.busy || !d.pod.writable || d.pod.page != "Library") { return }
+    if d.batch.job != 0 { batch_stop(mut d,"Selection unchanged."); return }
+    d.menu = .None
+    if d.session.live && d.core.results.len() < d.model.total {
+        if d.model.detail { remote_action(mut d,"group","0") }
+        else if d.core.section == "Songs" {
+            d.batch = SongBatch { query:d.core.query.clone(),total:d.model.total }
+            batch_next(mut d)
+        }
+        return
+    }
+    let indices = if d.model.restore_all { std.mem.take(mut d.cleared) } else { d.core.results.clone() }
+    if indices.is_empty() { return }
+    if d.core.section == "Collection" && !d.model.restore_all {
+        d.cleared = indices.clone()
+        d.cleared_query = d.core.query.clone()
+        d.place.y = 0.0
+        d.core.page = 0
+    }
+    if d.session.live { remote_toggle(mut d,indices); return }
+    toggle(d.core.lib,mut d.core.chosen,indices)
+    if d.pod.active { pod_render(mut d) }
+    else { d.model = preview_screen(mut d.core,d.place); list_header(mut d) }
+}

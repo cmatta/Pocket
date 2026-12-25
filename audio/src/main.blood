@@ -1,0 +1,146 @@
+namespace trackaudio
+
+struct Failure { message: str }
+
+@derive(std.Json)
+struct Output { path: str }
+
+fn field(obj: std.json.Value, key: str) -> str {
+    let v = try { obj.get(key)? } catch { NotFound {} => return "" }
+    if v is .Number { .. } { return std.json.encode(v) }
+    v.as_str() ?? ""
+}
+
+fn compatible(stream: std.json.Value) -> bool {
+    let channels = field(stream, "channels")
+    let rate = field(stream, "sample_rate")
+    let bitrate = try { std.num.parse_u64(field(stream, "bit_rate"))? } catch {
+        std.Malformed {} => 0u64,
+        std.Overflow {} => 0u64,
+    }
+    let codec = field(stream, "codec_name")
+    // --enable-small omits profile names; AV_PROFILE_AAC_LOW is 1.
+    let profile = field(stream, "profile")
+    (channels == "1" || channels == "2") &&
+        (rate == "32000" || rate == "44100" || rate == "48000") &&
+        bitrate <= 320000 &&
+        (codec == "mp3" || (codec == "aac" && (profile == "LC" || profile == "1")))
+}
+
+fn sibling(name: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Failure } {
+    let exe = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+    let bin = try { std.path.parent(exe)? } catch {
+        NotFound {} => fail Failure { message: "cannot locate $name helper" },
+    }
+    let helper = std.path.join(bin, name)
+    if !std.sys.Fs.exists(helper)? { fail Failure { message: "missing $name helper: $helper" } }
+    std.sys.command(helper)
+}
+
+fn tool(name: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Failure } {
+    let cmd = sibling(name)?
+    cmd.args = ["-v", "error"]
+    cmd
+}
+
+fn run(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != (std.sys.Exit.Code { code: 0u8 }) {
+        fail Failure { message: "${result.status}: ${result.stderr}" }
+    }
+    result.stdout
+}
+
+fn add(mut cmd: std.sys.Command, args: Vec<str>) {
+    for arg in args { cmd.args.push(arg.clone()) }
+}
+
+fn render(source: str, track: std.json.Value, art: str, folder: str) -> str
+    needs { std.sys.Fs, std.sys.Process }
+    fails { Failure, std.sys.IoError, std.json.Bad } {
+    let probe = tool("ffprobe")?
+    add(mut probe, ["-select_streams", "a:0", "-show_entries",
+        "stream=codec_name,profile,channels,sample_rate,bit_rate", "-of", "json",
+        "-protocol_whitelist", "file", source.clone()])
+    let raw = try { run(probe)? } catch {
+        Failure { message } => fail Failure { message: "cannot read audio: $message" },
+        _ => ?,
+    }
+    let info = std.json.decode<std.json.Value>(raw)?
+    let stream = try { info.get("streams")?.at(0)? } catch {
+        NotFound {} => fail Failure { message: "source contains no audio" },
+    }
+    let copy = compatible(stream)
+    let mp3 = copy && field(stream, "codec_name") == "mp3"
+    let cmd = tool("ffmpeg")?
+    add(mut cmd, ["-nostdin", "-n", "-xerror", "-abort_on", "empty_output",
+        "-protocol_whitelist", "file", "-i", source.clone()])
+    if !art.is_empty() {
+        add(mut cmd, ["-protocol_whitelist", "file", "-i", std.sys.Fs.resolve(art)?])
+    }
+    add(mut cmd, ["-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1"])
+    if !art.is_empty() {
+        add(mut cmd, ["-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic",
+            "-metadata:s:v:0", "comment=Cover (front)"])
+    }
+    if copy { add(mut cmd, ["-c:a", "copy"]) }
+    else { add(mut cmd, ["-c:a", "aac_at", "-b:a", "256k", "-ac", "2", "-ar", "44100"]) }
+    for key in ["title", "artist", "album", "albumArtist", "genre", "year", "disc", "number"] {
+        let tag = match key {
+            "albumArtist" => "album_artist",
+            "year" => "date",
+            "number" => "track",
+            _ => key.clone(),
+        }
+        let value = field(track, key)
+        if !value.is_empty() { add(mut cmd, ["-metadata", "$tag=$value"]) }
+    }
+    if mp3 { add(mut cmd, ["-id3v2_version", "3"]) }
+    std.sys.Fs.make_dir_all(folder)?
+    let dir = std.sys.Fs.resolve(folder)?
+    let uuid = run(std.sys.command("/usr/bin/uuidgen"))?.trim()
+    let ext = if mp3 { "mp3" } else { "m4a" }
+    let path = std.path.join(dir, "${uuid}.${ext}")
+    cmd.args.push(path.clone())
+    try { let _ = run(cmd)? } catch {
+        Failure { message } => {
+            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+            fail Failure { message }
+        },
+        _ => ?,
+    }
+    path
+}
+
+fn convert() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Failure, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 3 {
+        fail Failure { message: "usage: convert SOURCE TRACK_JSON OUTPUT_DIR | convert prepare TRACK_JSON ABS_CACHE_ROOT" }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[1],1048576)?
+    let track = std.json.decode<std.json.Value>(bytes.into_str()?)?
+    if !track.is_object() { fail Failure { message: "expected a JSON track object" } }
+    let json = if args[0] == "prepare" {
+        prepare(track, args[2])?
+    } else {
+        let path = render(std.sys.Fs.resolve(args[0])?, track, field(track, "art"), args[2])?
+        std.json.encode(Output { path })
+    }
+    std.sys.Stdio.write_out("$json\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let error = try { convert()?; return 0u8 } catch {
+            Failure { message } => message,
+            std.sys.IoError { path, .. } => "I/O error: $path",
+            std.json.Bad { at, .. } => "bad JSON at byte $at",
+            std.Malformed { .. } => "invalid UTF-8",
+        }
+        std.sys.Stdio.eprintln("convert: $error")
+    }
+    1u8
+}

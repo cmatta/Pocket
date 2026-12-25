@@ -1,0 +1,71 @@
+namespace pocket
+
+test "library search groups overlapping matches and preserves the section filter and position" {
+    let d = preview_state()
+    desktop_action(mut d,"search","Hours")
+    desktop_action(mut d,"open","0")
+    d.place.y = 64.0
+    desktop_action(mut d,"find","a")
+    assert showing_results(d.find) && d.find.buckets.len() == 5
+    for b in d.find.buckets { assert !b.rows.is_empty() }
+    assert d.find.buckets[0].rows[0].title == "Café Station"
+    assert d.find.buckets[4].rows[0].title == "Jazz"
+    desktop_action(mut d,"track","0")
+    assert d.find.header.mark == 2 && d.find.buckets[2].rows[0].mark == 1
+    desktop_action(mut d,"listAll","")
+    assert d.find.header.mark == 1 && d.core.chosen.len() == d.find.songs.len()
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.is_empty()
+    d.find.y = 123.0
+    desktop_action(mut d,"findOpenArtists","0")
+    assert search_back(d) && d.place.artist.is_some()
+    desktop_action(mut d,"open","0")
+    assert !search_back(d) && d.place.group.is_some()
+    desktop_action(mut d,"back","")
+    desktop_action(mut d,"back","")
+    assert showing_results(d.find) && d.find.y == 123.0
+    desktop_action(mut d,"findAll","Songs")
+    assert d.model.section == "Songs" && d.model.total == d.find.songs.len()
+    desktop_action(mut d,"find","")
+    assert d.place.query == "Hours" && d.place.y == 64.0 && d.model.detail
+    desktop_action(mut d,"find","no-such-match")
+    assert search_layout(d,800.0).hint == "No results found"
+    desktop_action(mut d,"section","Playlists")
+    assert d.find.query.is_empty() && d.place.section == "Playlists"
+}
+
+test "Plex library search rejects old replies, isolates errors and opens matching albums" {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_answer(mut d,1,[Node { kind:"album",id:"old",title:"Original" }],[])
+    d.place.y = 32.0
+    desktop_action(mut d,"find","first")
+    assert !search_tick(mut d,1) && search_tick(mut d,241)
+    let stale = d.find.buckets[0].job
+    desktop_action(mut d,"find","Second")
+    assert !search_tick(mut d,501) && search_tick(mut d,741)
+    remote_reply(mut d,stale,"{}")
+    assert !d.find.buckets[0].failed && d.find.buckets[0].job != 0
+    let denied = d.find.buckets[3].job
+    remote_reply(mut d,denied,"{}")
+    assert d.find.buckets[3].failed
+    let album = d.find.buckets[1].job
+    let chunk = RemoteChunk { total:1,nextOffset:1,rows:[Node { kind:"album",id:"new",title:"Second" }],tracks:[] }
+    remote_reply(mut d,album,std.json.encode(RemotePageReply { ok:true,data:move chunk }))
+    desktop_action(mut d,"findOpenAlbums","0")
+    remote_answer(mut d,1,[],[sample().tracks[0].clone()])
+    assert d.model.header.title == "Second" && search_back(d)
+    desktop_action(mut d,"findBack","")
+    assert d.model.rows[0].title == "Original" && d.place.y == 32.0
+    let songs = d.find.buckets[2].job
+    let page = RemoteChunk { total:2,nextOffset:1,rows:[],tracks:[sample().tracks[0].clone()] }
+    remote_reply(mut d,songs,std.json.encode(RemotePageReply { ok:true,data:move page }))
+    desktop_action(mut d,"listAll","")
+    let job = d.batch.job
+    assert job != 0 && d.core.chosen.is_empty()
+    let both = RemoteChunk { total:2,nextOffset:2,rows:[],tracks:[sample().tracks[0].clone(),sample().tracks[1].clone()] }
+    remote_reply(mut d,job,std.json.encode(RemotePageReply { ok:true,data:move both }))
+    assert d.find.header.mark == 1 && d.core.chosen.len() == 2 && d.session.dirty
+    desktop_action(mut d,"find","")
+    assert !showing_results(d.find) && d.model.rows[0].title == "Original"
+}

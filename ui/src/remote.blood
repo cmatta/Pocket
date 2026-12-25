@@ -1,0 +1,327 @@
+namespace pocket
+
+@derive(std.Json)
+struct RemoteChunk { total:u64, nextOffset:u64, rows:Vec<Node>, tracks:Vec<Track> }
+@derive(std.Json)
+struct RemotePageReply { ok:bool, data:RemoteChunk }
+@derive(std.Json)
+struct RemoteMembersReply { ok:bool, data:Vec<Track> }
+@derive(std.Json)
+struct RemoteFailure { error:str }
+
+// accept_page moves tracks into the shared library. Keep their stable indices
+// with each snapshot so going back never overwrites newer track metadata.
+struct RemoteView { page:Browse, indices:Vec<u64>, offsets:Vec<u64>, y:f32 }
+struct RemoteSection { current:RemoteView, history:Vec<RemoteView> }
+struct Destination {
+    section:str, query:str, header:Node = Node {}, page:u64 = 0, depth:u64 = 0
+}
+struct Remote {
+    history:Vec<RemoteView> = [], saved:Map<str,RemoteSection> = Map.new(),
+    offsets:Vec<u64> = [0], failed:Vec<u64> = [],
+    loading:u64 = 0, destination:Option<Destination> = .None,
+    offset:u64 = 0, visible:u64 = 0,
+    members:u64 = 0, group:str = "", play_job:u64 = 0, play_group:str = "", shuffle:bool = false
+}
+
+fn remote_render(mut d:Desktop) {
+    if d.core.section == "Collection" {
+        let q = std.text.ascii_lower_str(d.core.query).replace("é","e")
+        d.core.results = []
+        for i in 0..d.core.lib.tracks.len() {
+            let t = d.core.lib.tracks[i]
+            if d.core.chosen.contains(t.id) && (preview_matches(t.title,q) ||
+                preview_matches(t.album,q) || preview_matches(t.artist,q)) {
+                d.core.results.push(i)
+            }
+        }
+    }
+    d.model = screen(d.core)
+    d.core.page = d.model.page
+    list_header(mut d)
+    search_marks(mut d)
+}
+
+fn remote_stop_page(mut d:Desktop) {
+    let id = d.remote.loading
+    if id != 0 { cancel(mut d,id) }
+    d.remote.loading = 0
+    d.remote.destination = .None
+    d.place.query = d.core.query.clone()
+}
+
+fn remote_save(mut d:Desktop, push:bool) {
+    if d.core.remote.take() is .Some(p) {
+        let view = RemoteView { page:move p, indices:std.mem.take(mut d.core.results),
+            offsets:std.mem.take(mut d.remote.offsets), y:d.place.y }
+        if push { d.remote.history.push(move view) }
+        else {
+            d.remote.saved.insert(d.core.section.clone(),RemoteSection {
+                current:move view, history:std.mem.take(mut d.remote.history) })
+        }
+    }
+}
+
+fn remote_restore(mut d:Desktop, move snapshot:RemoteView) {
+    remote_stop_page(mut d)
+    d.remote.offsets = move snapshot.offsets
+    d.remote.failed = []
+    d.place = Location { section:snapshot.page.section.clone(), query:snapshot.page.query.clone(), y:snapshot.y }
+    d.core.section = d.place.section.clone()
+    d.core.query = d.place.query.clone()
+    d.core.page = snapshot.page.page
+    d.core.results = move snapshot.indices
+    d.core.remote = .Some(move snapshot.page)
+    d.selected = ""
+    d.status = ""
+    remote_render(mut d)
+}
+
+fn remote_kind(section:str, header:Node) -> str {
+    if header.id.is_empty() { std.text.ascii_lower_str(section) } else { header.kind.clone() }
+}
+
+fn remote_args(section:str, query:str, header:Node, page:u64, sparse:u64) -> WorkerRequest {
+    let kind = remote_kind(section,header)
+    let plan = browse_request(kind,page)
+    let offset = if plan.grid != 0 { sparse } else { plan.offset }
+    .Browse { kind:move kind,parent:header.id.clone(),offset,limit:plan.limit,
+        query:if header.id.is_empty() { query.clone() } else { "" } }
+}
+
+fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) {
+    if dest.section != d.core.section { remote_save(mut d,false) }
+    if dest.depth == 0 { d.remote.history = [] }
+    else if dest.depth > d.remote.history.len() { remote_save(mut d,true) }
+    d.remote.offsets = [0]
+    d.remote.failed = []
+    d.place = Location { section:dest.section.clone(), query:dest.query.clone() }
+    let cards = browse_request(remote_kind(dest.section,dest.header),dest.page).grid != 0
+    let back = if dest.depth > 1 { "Albums" } else { dest.section.clone() }
+    accept_page(mut d.core,Browse { section:move dest.section, query:move dest.query, header:move dest.header,
+        page:dest.page, grid:cards, total:chunk.total, rows:move chunk.rows, tracks:move chunk.tracks, back:move back })
+    d.selected = ""
+    d.status = ""
+    remote_render(mut d)
+}
+
+fn remote_load(mut d:Desktop, move dest:Destination) {
+    remote_stop_page(mut d)
+    if dest.section == "Collection" {
+        remote_install(mut d,move dest,RemoteChunk { total:0,nextOffset:0,rows:[],tracks:[] })
+        return
+    }
+    let args = remote_args(dest.section,dest.query,dest.header,dest.page,0)
+    let id = request(mut d,move args)
+    if id == 0 { return }
+    d.place.query = dest.query.clone()
+    d.status = "Loading ${dest.section}…"
+    d.remote.destination = .Some(move dest)
+    d.remote.loading = id
+}
+
+fn remote_begin(mut d:Desktop) {
+    d.remote = Remote {}
+    d.place = Location { section:"Albums" }
+    d.model = screen(d.core)
+    d.selected = ""
+    remote_load(mut d,Destination { section:"Albums",query:"" })
+}
+
+fn remote_toggle(mut d:Desktop, indices:Vec<u64>) {
+    toggle(d.core.lib,mut d.core.chosen,indices)
+    if d.core.section == "Collection" { d.selected = "" }
+    remote_render(mut d)
+    collection_changed(mut d)
+}
+
+fn supersede_group(mut d:Desktop) {
+    if d.remote.play_job == 0 { return }
+    let id = d.remote.play_job
+    d.remote.play_job = 0
+    cancel(mut d,id)
+}
+
+fn remote_action(mut d:Desktop, action:str, arg:str) {
+    if action == "refresh" {
+        if d.remote.members != 0 || d.remote.play_job != 0 || d.core.section == "Collection" { return }
+        invalidate_memberships(mut d.core)
+        d.remote.saved.clear()
+        d.session.query = .None
+        remote_render(mut d)
+        if d.core.remote is .Some(p) {
+            let dest = Destination { section:p.section.clone(),query:p.query.clone(),header:p.header.clone(),
+                page:p.page,depth:d.remote.history.len() }
+            remote_load(mut d,move dest)
+        }
+        return
+    }
+    let i = try { number(arg)? } catch { std.json.Bad { .. } => 0u64 }
+    let depth = d.remote.history.len()
+    let group = action == "playGroup" || action == "shuffleGroup"
+    if group && depth == 0 { return }
+    let route = if group { BrowseRoute.PlayHeader } else if action == "play" { BrowseRoute.Forward }
+        else { browse_route(action,i,d.model.rows.len(),depth,d.model.grid,d.core.results.len(),d.model.total) }
+    if route is .Section {
+        if arg != d.core.section {
+            if d.remote.saved.remove(arg) is .Some(saved) {
+                remote_save(mut d,false)
+                d.remote.history = move saved.history
+                remote_restore(mut d,move saved.current)
+                return
+            }
+        } else if d.remote.destination is .Some(dest) {
+            if dest.section != arg && d.core.loaded {
+                remote_stop_page(mut d)
+                d.status = ""
+                return
+            }
+        }
+        remote_load(mut d,Destination { section:arg.clone(),query:"" })
+    } else if route is .Search {
+        let section = if d.remote.destination is .Some(dest) { dest.section.clone() } else { d.core.section.clone() }
+        remote_load(mut d,Destination { section:move section,query:arg.clone() })
+    } else if route is .Back {
+        let snapshot = try { d.remote.history.pop()? } catch { NotFound {} => return }
+        remote_restore(mut d,move snapshot)
+    } else if d.core.remote is .Some(p) {
+        if route is .Open {
+            let target = Destination { section:p.section.clone(), query:p.query.clone(), header:p.rows[i].clone(), depth:depth+1 }
+            remote_load(mut d,move target)
+        } else if route is .Page && i < d.model.pages {
+            let target = Destination { section:p.section.clone(), query:p.query.clone(), header:p.header.clone(), depth, page:i }
+            remote_load(mut d,move target)
+        } else if route is .PlayHeader {
+            let node = p.header.clone()
+            let shuffle = action == "shuffleGroup"
+            supersede_group(mut d)
+            if !d.model.grid && d.core.results.len() == d.model.total {
+                let indices = d.core.results.clone()
+                play_indices(mut d,move indices,if shuffle { "shuffle" } else { "play" },0)
+                return
+            }
+            d.remote.play_job = request(mut d,.Members { kind:move node.kind,parent:node.id.clone() })
+            d.remote.play_group = move node.id
+            d.remote.shuffle = shuffle
+            d.status = "Loading songs…"
+        } else if route is .SelectRow | .SelectHeader {
+            if d.remote.members != 0 { return }
+            let node = if route is .SelectRow { p.rows[i].clone() } else { p.header.clone() }
+            let id = request(mut d,.Members { kind:move node.kind,parent:node.id.clone() })
+            if id == 0 { return }
+            d.remote.members = id
+            d.remote.group = move node.id
+            d.status = "Loading song details…"
+        } else if route is .Forward && !p.grid && i < d.core.results.len() {
+            if action == "select" { d.selected = arg.clone() }
+            else if action == "track" {
+                let index = d.core.results[i]
+                remote_toggle(mut d,[index])
+            } else if action == "play" {
+                d.selected = arg.clone()
+                let indices = d.core.results.clone()
+                play_indices(mut d,move indices,action,i)
+            } else if action == "enqueue" || action == "playNext" {
+                let index = d.core.results[i]
+                play_indices(mut d,[index],action,0)
+            }
+        }
+    }
+}
+
+fn remote_viewport(mut d:Desktop,width:f32,height:f32) {
+    if !d.model.continuous || d.remote.destination.is_some() || width <= 0.0 || height <= 0.0 { return }
+    let total = d.model.total
+    if total <= browse_limit(true) { return }
+    let g = library_geometry(d.model,width)
+    let y = d.place.y.min(library_max_scroll(d.model,width,height)).to_f64()
+    let skip = d.remote.offsets.clone()
+    for failed in d.remote.failed { skip.push(failed) }
+    skip.sort_by { a,b => a.cmp(b) }
+    let pending = if d.remote.loading == 0 { total } else { d.remote.offset }
+    let offset = grid_target(g.top.to_f64(),g.stride.to_f64(),g.columns,total,y,height.to_f64(),skip,pending)
+    if offset >= total { return }
+    let slots = grid_slots(g.top.to_f64(),g.stride.to_f64(),g.columns,total,y,height.to_f64())
+    if d.core.remote is .Some(p) {
+        let args = remote_args(p.section,p.query,p.header,0,offset)
+        remote_stop_page(mut d)
+        d.remote.offset = offset
+        d.remote.visible = slots.end-slots.first
+        let id = request(mut d,move args)
+        d.remote.loading = id
+        if id == 0 { d.remote.failed.push(offset) }
+    }
+}
+
+fn remote_append(mut d:Desktop, move chunk:RemoteChunk) {
+    let offset = d.remote.offset
+    let count = grid_count(offset,d.model.total,chunk.rows.len())
+    d.remote.offsets.push(offset)
+    let drop = grid_evict(d.remote.offsets,offset,d.remote.visible)
+    let current = std.mem.take(mut d.core.remote)
+    if current is .Some(p) {
+        if drop != 0 {
+            let offsets = std.mem.take(mut d.remote.offsets)
+            for n in offsets { if n != drop { d.remote.offsets.push(n) } }
+            let rows = std.mem.take(mut p.rows)
+            for row in move rows { if grid_offset(row.slot) != drop { p.rows.push(move row) } }
+        }
+        let slot = offset
+        for row in move chunk.rows {
+            if slot >= offset+count { break }
+            if row.slot == 0 { row.slot = slot }
+            if row.slot < offset || row.slot >= d.model.total || grid_offset(row.slot) != offset { continue }
+            p.rows.push(move row)
+            slot = slot+1
+        }
+        d.core.remote = .Some(move p)
+        remote_render(mut d)
+    }
+}
+
+fn remote_error(line:str) -> str {
+    let failure = try { std.json.decode<RemoteFailure>(line)? } catch {
+        std.json.Bad { .. } => return "Plex returned an unreadable response."
+    }
+    move failure.error
+}
+
+fn remote_reply(mut d:Desktop,id:u64,line:str) {
+    if id == 0 { return }
+    if search_reply(mut d,id,line) { return }
+    if id == d.batch.job { batch_reply(mut d,line); return }
+    let play = id == d.remote.play_job
+    if play || id == d.remote.members {
+        if play { d.remote.play_job = 0 } else { d.remote.members = 0 }
+        let reply = try { std.json.decode<RemoteMembersReply>(line)? } catch {
+            std.json.Bad { .. } => { d.status = remote_error(line); return }
+        }
+        if !reply.ok { d.status = remote_error(line); return }
+        let indices = remember(mut d.core,move reply.data)
+        if indices.is_empty() { d.status = "No songs available for this user."; return }
+        let key = if play { d.remote.play_group.clone() } else { d.remote.group.clone() }
+        d.core.known.insert(move key,indices.clone())
+        d.status = ""
+        if !play { remote_toggle(mut d,indices) }
+        else {
+            let action = if d.remote.shuffle { "shuffle" } else { "play" }
+            play_indices(mut d,move indices,action,0)
+        }
+        return
+    }
+    if id != d.remote.loading { return }
+    d.remote.loading = 0
+    let target = std.mem.take(mut d.remote.destination)
+    let response:Option<RemotePageReply> = try { .Some(std.json.decode<RemotePageReply>(line)?) } catch { std.json.Bad { .. } => .None }
+    let sparse = target.is_none()
+    if move response is .Some(reply) {
+        if reply.ok {
+            if move target is .Some(dest) { remote_install(mut d,move dest,move reply.data); return }
+            if reply.data.nextOffset > d.remote.offset { remote_append(mut d,move reply.data); return }
+        }
+    }
+    if sparse { d.remote.failed.push(d.remote.offset) }
+    else if !d.core.loaded { remote_load(mut d,Destination { section:"Collection",query:"" }) }
+    d.place.query = d.core.query.clone()
+    d.status = remote_error(line)
+}

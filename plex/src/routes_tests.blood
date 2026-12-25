@@ -1,0 +1,67 @@
+namespace plexcatalog
+
+test "discovery tries one of each kind then preserves interface order within groups" {
+    let flags = [3u8, 0u8, 0u8, 1u8, 2u8, 1u8, 1u8]
+    let order = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    assert discovery_order(flags, mut order)
+    assert order == [3u64, 1u64, 0u64, 5u64, 6u64, 2u64, 4u64]
+    let remote = [0u64, 0u64]
+    assert !discovery_order([3u8, 0u8], mut remote)
+    assert remote == [1u64, 0u64]
+}
+
+test "only long ungrouped sessions promote the last route" {
+    assert saved_index(0, 3, false) == 0
+    assert saved_index(0, 4, true) == 0
+    assert saved_index(0, 4, false) == 3
+    assert saved_index(3, 4, false) == 2
+}
+
+test "alternate page attempts share the remaining time while the preferred stays alive" {
+    assert page_start(5.0, 10.0, 0, 2, false) == 0.0
+    assert page_start(5.0, 10.0, 1, 2, false) == 5.8
+    assert page_start(5.0, 10.0, 1, 2, true) == 10.0
+    assert page_start(5.0, 10.0, 2, 2, false) == 10.0
+    assert page_start(5.0, 10.0, 1, 0, false) == 10.0
+    assert page_timeout(10.0, 0, 6) == 10.0
+    assert page_timeout(9.0, 1, 1) == 9.0
+    assert page_timeout(9.0, 1, 2) == 3.0
+    assert page_timeout(6.0, 1, 4) == 1.5
+    assert page_timeout(1.0, 1, 4) == 0.8
+}
+
+test "authorization ends a page race and cannot trigger artwork fallback" {
+    for status in [401i64, 403i64] {
+        assert page_terminal(status, 1)
+        assert !original_art(status, false)
+        assert skip_optional(status)
+    }
+    assert page_terminal(404, 0) && !page_terminal(404, 1)
+    assert retryable(0) && retryable(408) && retryable(503)
+    assert original_art(404, false) && original_art(200, true)
+    assert !skip_optional(503)
+}
+
+test "race retains the last HTTP failure across a transport timeout" {
+    let race = Race { active: 2 }
+    assert !completed(mut race, 503)
+    assert race.active == 1 && race.failure == 503
+    assert !completed(mut race, 0)
+    assert race.active == 0 && race.failure == 503
+}
+
+test "a denied hedge stops the race with the preferred connection still open" {
+    let race = Race { active: 2 }
+    assert completed(mut race, 403)
+    assert race.active == 1 && race.failure == 403
+}
+
+test "serial transfers reserve the short timeout for preferred metadata with alternatives" {
+    assert serial_timeout(false, 0, 2) == 12.0
+    assert serial_timeout(false, 1, 2) == 60.0
+    assert serial_timeout(false, 0, 1) == 60.0
+    assert serial_timeout(true, 0, 2) == 60.0
+    assert art_timeout(9.5, false) == 4.0
+    assert art_timeout(9.5, true) == 9.5
+    assert art_timeout(0.5, false) == 0.5
+}

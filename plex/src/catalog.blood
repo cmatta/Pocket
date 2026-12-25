@@ -1,0 +1,268 @@
+namespace plexcatalog
+
+// Both fetch and scope return a byte count. Copy their result before the
+// next call; no pointer into Foundation storage escapes across the ABI.
+extern service Plex {
+    fn fetch(path: [u8], optional: bool) -> u64 = "plex_fetch";
+    fn scope(value: [u8]) -> u64 = "plex_scope";
+    fn contains_ci(text: [u8], query: [u8]) -> bool = "plex_contains_ci";
+    fn copy(mut bytes: [u8]) = "plex_copy";
+    fn output(json: [u8]) = "plex_output";
+    fn progress(message: [u8]) = "plex_progress";
+}
+
+@derive(std.Json)
+struct Track {
+    id: str, title: str, artist: str, album: str, albumId: str, albumArtist: str,
+    genre: str, year: u64, disc: u64, number: u64, duration: u64, art: str
+}
+@derive(std.Json)
+struct Playlist { title: str, art: str, ids: Vec<str> }
+@derive(std.Json)
+struct Catalog { tracks: Vec<Track>, playlists: Vec<Playlist> }
+
+struct Album {
+    genre: str = "", year: u64 = 0, thumb: str = "", parentThumb: str = ""
+}
+
+// Plex uses both JSON strings and numbers for keys and numeric metadata.
+fn text(v: std.json.Value) -> str {
+    match v {
+        .Number { value } => value.text.clone(),
+        .Str { value } => value.clone(),
+        .Bool { value } => if value { "1" } else { "0" },
+        _ => "",
+    }
+}
+
+fn field(row: std.json.Value, key: str) -> str {
+    let .Some(value) = row.get_view(key) else { return "" }
+    text(value)
+}
+
+fn digit_count(s: str) -> u64 {
+    let i = 0u64
+    while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 { i = i + 1 }
+    i
+}
+
+fn digits(s: str) -> bool {
+    !s.is_empty() && digit_count(s) == s.len()
+}
+
+// Keep counts and cursors bounded even when Plex returns decimal strings.
+const MAX_ROWS: u64 = 10000000
+
+fn decimal(s: str, limit: u64) -> Option<u64> {
+    if !digits(s) { return .None }
+    let n = try { std.num.parse_u64(s)? } catch {
+        std.Malformed {} => return .None,
+        std.Overflow {} => return .None,
+    }
+    if n > limit { return .None }
+    .Some(n)
+}
+
+fn numeric_text(v: std.json.Value) -> str {
+    match v {
+        .Number { value } => value.text.clone(),
+        .Str { value } => value.trim(),
+        _ => "",
+    }
+}
+
+// Optional metadata defaults to unknown. Preserve Plex dates and "3/12"
+// indices, but don't treat exponents or fractions as integer prefixes.
+fn metadata(row: std.json.Value, key: str) -> u64 {
+    let .Some(v) = row.get_view(key) else { return 0 }
+    let s = numeric_text(v)
+    let year = key == "year" || key == "parentYear"
+    let index = key == "index" || key == "parentIndex"
+    let end = digit_count(s)
+    if end < s.len() {
+        if year && end == 4 && s.byte(end) == 45 {
+            if s.len() != 10 || s.byte(7) != 45 || !digits(s[5..7]) || !digits(s[8..10]) { return 0 }
+        } else if index && s.byte(end) == 47 {
+            if decimal(s[end + 1..s.len()], 65535) is .None { return 0 }
+        } else { return 0 }
+    }
+    // Duration in milliseconds must fit the device's signed 32-bit field.
+    let max = if year { 9999u64 } else if index { 65535u64 }
+              else if key == "duration" { 2147483647u64 } else { MAX_ROWS }
+    decimal(s[0..end], max) ?? 0
+}
+
+fn page_number(v: std.json.Value) -> u64 fails { InvalidPage } {
+    if v is .Null { return 0 }
+    decimal(numeric_text(v), MAX_ROWS) ?? fail InvalidPage {}
+}
+
+fn genre(row: std.json.Value) -> str {
+    let .Some(tags) = row.get_view("Genre") else { return "" }
+    let .Some(tag) = tags.at_view(0) else { return "" }
+    field(tag, "tag")
+}
+
+fn receive(n: u64) -> std.bytes.Bytes needs { Plex } {
+    let buf = std.bytes.Bytes.zeroed(n)
+    Plex.copy(mut buf)
+    buf
+}
+
+fn scoped(value: str) -> str needs { Plex } {
+    let n = Plex.scope(value)
+    if n == 0 { return "" }
+    std.text.from_utf8_lossy(receive(n))
+}
+
+fn artwork(row: std.json.Value, album: Album) -> str needs { Plex } {
+    for path in [field(row, "thumb"), field(row, "parentThumb"), album.thumb.clone(),
+                 field(row, "composite"), field(row, "grandparentThumb"), album.parentThumb.clone(),
+                 field(row, "art"), field(row, "grandparentArt")] {
+        if !path.starts_with("/") { continue }
+        let id = scoped(path)
+        if !id.is_empty() { return id }
+    }
+    ""
+}
+
+@derive(std.Json)
+struct Page {
+    Metadata: Vec<std.json.Value> = [],
+    Directory: Vec<std.json.Value> = [],
+    librarySectionID: std.json.Value = .Null,
+    offset: std.json.Value = .Null,
+    totalSize: std.json.Value = .Null
+}
+@derive(std.Json)
+struct Response { MediaContainer: Page }
+@derive(Copy)
+struct InvalidPage {}
+
+// Process one page at a time. A missing optional page is distinct from a
+// successful empty page, particularly halfway through a playlist.
+struct Pages { path: str, label: str, optional: bool, start: u64 = 0, done: bool = false }
+
+fn fetch_page(path: str, start: u64, limit: u64, optional: bool) -> Option<Page>
+    needs { Plex } fails { std.json.Bad } {
+    let sep = if path.contains("?") { "&" } else { "?" }
+    let query = "${path}${sep}X-Plex-Container-Start=$start&X-Plex-Container-Size=$limit"
+    let n = Plex.fetch(query, optional)
+    if n == 0 { return .None }
+    .Some(std.json.decode_bytes<Response>(receive(n))?.MediaContainer)
+}
+
+fn next_page(mut pages: Pages) -> Option<Vec<std.json.Value>>
+    needs { Plex } fails { std.json.Bad, InvalidPage } {
+    if pages.start == 0 { Plex.progress("Loading ${pages.label}…") }
+    let page = fetch_page(pages.path, pages.start, 500, pages.optional)? ?? return .None
+    if !(page.offset is .Null) && page_number(page.offset)? != pages.start { fail InvalidPage {} }
+    if page.Metadata.len() > MAX_ROWS - pages.start { fail InvalidPage {} }
+    pages.start = pages.start + page.Metadata.len()
+    let total = page_number(page.totalSize)?
+    if !(page.totalSize is .Null) && pages.start > total { fail InvalidPage {} }
+    pages.done = pages.start >= total
+    if !pages.done { Plex.progress("Loading ${pages.label} (${pages.start} of $total)…") }
+    if !pages.done && page.Metadata.is_empty() { fail InvalidPage {} }
+    .Some(move page.Metadata)
+}
+
+fn albums(section: str) -> Map<str,Album> needs { Plex } fails { std.json.Bad, InvalidPage } {
+    let result = Map.new<str,Album>()
+    let pages = Pages { path: "/library/sections/$section/all?type=9", label: "albums", optional: true }
+    while !pages.done {
+        let rows = next_page(mut pages)? ?? break
+        for row in rows {
+            let key = field(row, "ratingKey")
+            if digits(key) {
+                result.insert(move key, Album {
+                    genre: genre(row), year: metadata(row, "year"),
+                    thumb: field(row, "thumb"), parentThumb: field(row, "parentThumb")
+                })
+            }
+        }
+    }
+    result
+}
+
+fn track(row: std.json.Value, id: str, album: Album) -> Track needs { Plex } {
+    let albumId = field(row, "parentRatingKey")
+    let artist = field(row, "originalTitle")
+    let albumArtist = field(row, "grandparentTitle")
+    let tag = genre(row)
+    let year = metadata(row, "year")
+    if year == 0 { year = metadata(row, "parentYear") }
+    if year == 0 { year = album.year }
+    Track {
+        id: id.clone(), title: field(row, "title"),
+        artist: if artist.is_empty() { albumArtist.clone() } else { artist },
+        albumArtist: move albumArtist, album: field(row, "parentTitle"), albumId: move albumId,
+        genre: if tag.is_empty() { album.genre.clone() } else { tag },
+        year, disc: metadata(row, "parentIndex"),
+        number: metadata(row, "index"), duration: metadata(row, "duration"),
+        art: artwork(row, album)
+    }
+}
+
+fn append_members(mut result: Vec<str>, rows: Vec<std.json.Value>, ids: Map<str,str>) {
+    for item in rows {
+        if field(item, "type") != "track" { continue }
+        if ids.lookup(field(item, "ratingKey")) is .Some(id) { result.push(id.clone()) }
+    }
+}
+
+fn members(key: str, ids: Map<str,str>) -> Vec<str> needs { Plex } fails { std.json.Bad, InvalidPage } {
+    let result = Vec.new<str>()
+    let pages = Pages { path: "/playlists/$key/items", label: "playlist songs", optional: true }
+    while !pages.done {
+        let rows = next_page(mut pages)? ?? return []
+        append_members(mut result, rows, ids)
+    }
+    result
+}
+
+fn collect(section: str) -> Catalog needs { Plex } fails { std.json.Bad, InvalidPage } {
+    let byAlbum = albums(section)?
+    let ids = Map.new<str,str>()
+    let result = Catalog { tracks: [], playlists: [] }
+    let tracks = Pages { path: "/library/sections/$section/all?type=10&includeGuids=0", label: "songs", optional: false }
+    while !tracks.done {
+        let rows = next_page(mut tracks)? ?? fail InvalidPage {}
+        for row in rows {
+            let key = field(row, "ratingKey")
+            if field(row, "type") != "track" || !digits(key) || ids.contains(key) { continue }
+            let id = scoped(key)
+            if id.is_empty() { fail InvalidPage {} }
+            let album = byAlbum.lookup(field(row, "parentRatingKey")) ?? Album {}
+            result.tracks.push(track(row, id, album))
+            ids.insert(move key, move id)
+        }
+    }
+    let lists = Pages { path: "/playlists?playlistType=audio", label: "playlists", optional: true }
+    while !lists.done {
+        let rows = next_page(mut lists)? ?? break
+        for row in rows {
+            let key = field(row, "ratingKey")
+            if !digits(key) || field(row, "playlistType") != "audio" { continue }
+            let items = members(key, ids)?
+            if !items.is_empty() {
+                result.playlists.push(Playlist {
+                    title: field(row, "title"), art: artwork(row, Album {}), ids: move items
+                })
+            }
+        }
+    }
+    result
+}
+
+@export("plex_catalog")
+pub fn catalog(section: [u8]) -> i32 {
+    provide { Plex } {
+        let result = try { collect(std.text.from_utf8_lossy(section))? } catch {
+            std.json.Bad { .. } => return 0,
+            InvalidPage {} => return 0,
+        }
+        Plex.output(std.json.encode(result))
+    }
+    1
+}

@@ -1,0 +1,121 @@
+namespace pocket
+
+@derive(Copy)
+struct CopyCounts { downloaded:u64, converted:u64, moved:u64 }
+
+fn copy_counts(p:PodState) -> CopyCounts {
+    let total = p.additions.len()
+    if pod_committing(p) {
+        return CopyCounts { downloaded:total,converted:total,moved:total }
+    }
+    // Converters can finish out of order before the ready prefix advances.
+    let ready = p.prep.ready.len()
+    let counts = CopyCounts { downloaded:ready,converted:ready,moved:p.prep.staged }
+    for job in p.prep.pending {
+        if !job.deferred && job.audio == 0 { counts.downloaded = counts.downloaded+1 }
+        if !job.path.is_empty() { counts.converted = counts.converted+1 }
+    }
+    counts
+}
+
+@derive(Copy)
+struct TransferDisplay {
+    finish:PodFinish = .Neutral, retry:bool = false, retrying:bool = false,
+    counts:CopyCounts = CopyCounts { downloaded:0,converted:0,moved:0 },
+    total:u64 = 0, finalizing:bool = false, cancelling:bool = false
+}
+
+fn transfer_display(p:PodState) -> TransferDisplay {
+    TransferDisplay { counts:copy_counts(p),total:p.additions.len(),finish:pod_finish_color(p.model),
+        retry:failed_audio(p.prep).is_some(),retrying:retrying_download(p.prep).is_some(),
+        finalizing:pod_committing(p),cancelling:p.cancelled }
+}
+
+fn retrying_download(prep:PodPrep) -> Option<u64> {
+    for i in 0..prep.pending.len() {
+        let job = prep.pending[i]
+        if !job.failed && job.retries > 0 && (job.retry_at != 0 || job.audio != 0 || job.artwork != 0) {
+            return .Some(prep.ready.len()+i)
+        }
+    }
+    .None
+}
+
+fn transfer_height(d:Desktop) -> f32 { if d.transfer.total > 0 { 92.0 } else { 0.0 } }
+
+fn library_transfer(mut v:ui.View<UiMsg>,d:Desktop,width:f32,notes:AlbumNotes) {
+    let bg = if showing_results(d.find) || d.signin.active { canvas_rgb(0xffffff) }
+             else { album_background(d.model,d.covers) }
+    let style = v.style(ui.Style { bg:.Some(bg) })
+    v.row("transferBar",ui.Box { h:.Fixed(92.0),align:.Center,style }) { mut v =>
+        let open = Option.Some(UiMsg.Action("podOpen",""))
+        if notes == .BesideTransfer {
+            let panel = (width-440.0).min(632.0)
+            let side = (width-panel)*0.5
+            v.col("summary",ui.Box { w:.Fixed(side),h:.Fill,justify:.Center,pad:ui.Insets { left:28.0 } }) { mut v =>
+                album_summary(mut v,d.model,side-40.0,album_ink(bg))
+            }
+            v.col("center",ui.Box { w:.Fixed(panel),h:.Fill }) { mut v =>
+                transfer_panel(mut v,d.transfer,d.transfer_tick,panel,open)
+            }
+            v.spacer("balance",.Fixed(side),.Fixed(1.0))
+        } else { transfer_panel(mut v,d.transfer,d.transfer_tick,width-32.0,open) }
+    }
+}
+
+fn transfer_caption(mut v:ui.View<UiMsg>,title:str,done:u64,total:u64) {
+    v.col(title,ui.Box { w:.Fixed(128.0),h:.Fixed(34.0) }) { mut v =>
+        canvas_label(mut v,"count","$done of $total",128.0,17.0,13.0,ui.FACE_TABULAR_MONO,0x232326,.Center)
+        canvas_label(mut v,"label",title,128.0,16.0,11.0,ui.FACE_MEDIUM,0x68686f,.Center)
+    }
+}
+
+fn transfer_panel(mut v:ui.View<UiMsg>,state:TransferDisplay,tick:u64,width:f32,open:Option<UiMsg> = .None) {
+    let w = (width-32.0).min(600.0)
+    let c = state.counts
+    let panel = v.style(ui.Style { radius:17.0,bg:.Some(canvas_rgb(0xfdfdfe)),border_w:1.0,
+        border:.Some(canvas_rgb(0xe4e4ea)),shadow_alpha:0.11,shadow_dy:2.0,shadow_blur:7.0 })
+    v.row("transfer",ui.Box { h:.Fixed(92.0),align:.Center,justify:.Center }) { mut v =>
+        v.stack("panel",ui.Box { w:.Fixed(w+32.0),h:.Fixed(82.0),style:panel }) { mut v =>
+            v.col("progress",ui.Box { h:.Fill,pad:ui.Insets.xy(16.0,4.0) }) { mut v =>
+                v.stack("art",ui.Box { w:.Fixed(w),h:.Fixed(40.0) }) { mut v =>
+                    transfer_art(mut v,w,tick,c,state.total,state.finalizing || state.cancelling,state.finish)
+                }
+                v.row("counts",ui.Box { h:.Fixed(34.0),gap:(w-384.0)*0.5 }) { mut v =>
+                    transfer_caption(mut v,if state.retry { "Retry needed" } else if state.retrying { "Retrying…" } else { "Downloaded" },c.downloaded,state.total)
+                    transfer_caption(mut v,"Converted",c.converted,state.total)
+                    let label = if state.cancelling { "Cancelling…" } else if state.finalizing { "Finalizing…" } else { "Staged on iPod" }
+                    transfer_caption(mut v,label,c.moved,state.total)
+                }
+            }
+            if open is .Some(action) {
+                let hit = v.style(ui.Style { radius:17.0,bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+                    hover_bg:.Some(ui.Color.from_rgb(0x24242a,0.045)) })
+                v.button_box("details","View iPod copy progress",.Fill,.Fill,hit,action.clone())
+            }
+        }
+    }
+}
+
+fn copy_progress(p:PodState,mut v:ui.View<UiMsg>,w:f32,tick:u64) {
+    v.spacer("beforeProgress",.Fixed(1.0),.Fixed(30.0))
+    transfer_panel(mut v,transfer_display(p),tick,w-32.0)
+    let status = if pod_committing(p) { "Finalizing the iPod library… Keep your iPod connected." }
+        else if p.cancelled { "Cancelling copy… Keep your iPod connected." }
+        else if failed_audio(p.prep) is .Some(i) {
+            let job = p.prep.pending[i-p.prep.ready.len()]
+            let kind = if job.need_art { "Artwork" } else { "Audio" }
+            "$kind: ${p.additions[i].title} — ${job.problem}"
+        }
+        else if retrying_download(p.prep) is .Some(i) { "Retrying “${p.additions[i].title}”. Completed songs are safe." }
+        else if waiting_for_plex(p.prep,tick) { "Waiting for Plex. Quit normally to save completed conversions." }
+        else { "Keep your iPod connected. Staged songs appear when the whole copy finishes." }
+    canvas_label(mut v,"message",status,w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
+}
+
+fn waiting_for_plex(prep:PodPrep,tick:u64) -> bool {
+    for job in prep.pending {
+        if (job.audio != 0 || job.artwork != 0) && tick >= job.started+15000 { return true }
+    }
+    false
+}

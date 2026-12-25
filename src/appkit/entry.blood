@@ -1,0 +1,23 @@
+namespace pocket
+
+// Only the AppKit static library provides these host callbacks. The Blood UI
+// builds the shared top-level sources with its own main and service providers.
+@export("pocket_main")
+pub fn run_native() -> u8 {
+    provide { Mac } {
+        Mac.start()
+        configure_interface()
+        let state = initial()
+        loop {
+            let n = Mac.event()
+            if n == 0 { break }
+            let b = std.bytes.Bytes.zeroed(n)
+            Mac.read(mut b)
+            let msg = b.into_str_lossy()
+            try { dispatch(mut state, msg)? } catch {
+                std.json.Bad { .. } => Mac.send("error", "Could not read library or device data. Check the source and try again.")
+            }
+        }
+    }
+    0u8
+}

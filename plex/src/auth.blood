@@ -1,0 +1,252 @@
+namespace plexcatalog
+
+// One command per process. Responses share the catalog copy buffer. Only
+// Profile and Library may be sent to stdout; credentials stay in this process.
+extern service Account {
+    fn request(path: [u8], token: [u8], post: bool, xml: bool, home: bool) -> u64 = "plex_cloud";
+    fn status() -> i64 = "plex_cloud_status";
+    fn failed(status: i64) = "plex_cloud_failed";
+    fn authorize(code: [u8]) -> u64 = "plex_authorize";
+    fn now() -> f64 = "plex_account_now";
+    fn wait(seconds: u32) = "plex_account_wait";
+    fn save(login: [u8], standalone: [u8]) = "plex_save_login";
+    fn clear(uid: [u8]) = "plex_clear_login";
+    fn probe(resources: [u8], deadline: f64, concurrency: u64) -> u64 = "plex_probe";
+    fn fetch(handle: u64, index: u64, path: [u8], timeout: f64) -> u64 = "plex_probe_fetch";
+    fn copy(handle: u64, mut bytes: [u8]) = "plex_probe_copy";
+    fn found(handle: u64, sections: [u8]) = "plex_probe_found";
+    fn pack(index: u64, section: [u8]) -> u64 = "plex_library_id";
+    fn finish(libraries: [u8]) = "plex_save_libraries";
+}
+
+@derive(std.Json)
+struct Profile { id: str, title: str, protected: bool }
+@derive(std.Json)
+struct Library { id: str, title: str }
+
+fn credential(row: std.json.Value, key: str) -> str {
+    match row.get(key) ?? .Null {
+        .Str { value } => value.clone(),
+        _ => "",
+    }
+}
+
+fn account_id(row: std.json.Value) -> str {
+    let id = row.get("id") ?? .Null
+    if id is .Bool { value } { return "" }
+    text(id)
+}
+
+fn unprotected(row: std.json.Value, key: str) -> bool {
+    match row.get(key) ?? .Null {
+        .Null => true,
+        .Bool { value } => !value,
+        .Number { value } => value.text == "0",
+        .Str { value } => value == "0" || value == "false" || value == "False" || value == "NO",
+        _ => false,
+    }
+}
+
+// Never reuse a login token for an ambiguous account or a Home member.
+fn standalone_account(row: std.json.Value) -> bool {
+    let home = row.get("home") ?? .Null
+    let outside = match home {
+        .Bool { value } => !value,
+        .Number { value } => value.text == "0",
+        _ => false,
+    }
+    let pin = row.get("pin") ?? .Null
+    outside && (pin == .Null || pin == .Str { value: "" }) && digits(account_id(row)) &&
+        unprotected(row, "protected") && unprotected(row, "restricted")
+}
+
+fn home_users(body: std.json.Value) -> Vec<std.json.Value> {
+    let container = body.get("MediaContainer") ?? .Null
+    let users = body.get("users") ?? (body.get("User") ?? (container.get("User") ?? body.clone()))
+    let rows = Vec.new<std.json.Value>()
+    if users is .List { items } {
+        for i in 0..items.len() { rows.push(items.get(i).clone()) }
+    } else if digits(account_id(users)) { rows.push(users.clone()) }
+    rows
+}
+
+fn public_profiles(rows: Vec<std.json.Value>) -> Vec<Profile> {
+    let profiles = Vec.new<Profile>()
+    for row in rows {
+        let id = account_id(row)
+        if !digits(id) { continue }
+        let title = field(row, "title")
+        if title.is_empty() { title = field(row, "friendlyName") }
+        if title.is_empty() { title = field(row, "username") }
+        if title.is_empty() { title = id.clone() }
+        profiles.push(Profile { id, title, protected: !unprotected(row, "protected") })
+    }
+    profiles
+}
+
+fn home_fallback(status: i64) -> bool {
+    status == 403 || status == 404 || status == 405
+}
+
+priv fn cloud_json(path: str, token: str, post: bool, xml: bool, fallback: bool)
+    -> std.json.Value needs { Account, Plex } fails { std.json.Bad } {
+    let n = Account.request(path, token, post, xml, xml || fallback)
+    if n == 0 {
+        let status = Account.status()
+        if fallback && home_fallback(status) { return .Null }
+        Account.failed(status)
+        return .Null
+    }
+    std.json.decode_bytes<std.json.Value>(receive(n))?
+}
+
+fn open_account() -> i32 needs { Account, Plex } fails { std.json.Bad } {
+    let base = "/api/v2/pins"
+    let challenge = cloud_json("$base?strong=true", "", true, false, false)?
+    let id = account_id(challenge)
+    let code = credential(challenge, "code")
+    if !digits(id) || code.is_empty() { return 2 }
+    let escaped = std.text.from_utf8_lossy(receive(Account.authorize(code)))
+    let token = ""
+    let deadline = Account.now() + 300.0
+    while Account.now() < deadline {
+        let poll = cloud_json("$base/$id?code=$escaped", "", false, false, false)?
+        token = credential(poll, "authToken")
+        if !token.is_empty() { break }
+        Account.wait(2)
+    }
+    if token.is_empty() { return 3 }
+    let rows = home_users(cloud_json("/api/home/users", token, false, true, true)?)
+    if rows.is_empty() {
+        rows = home_users(cloud_json("/api/v2/home/users", token, false, false, true)?)
+    }
+    let standalone = ""
+    if rows.is_empty() {
+        let account = cloud_json("/api/v2/user", token, false, false, false)?
+        if !standalone_account(account) { return 4 }
+        standalone = account_id(account)
+        rows.push(account)
+    }
+    let profiles = public_profiles(rows)
+    if profiles.is_empty() { return 4 }
+    Account.save(token, standalone)
+    Plex.output(std.json.encode(profiles))
+    1
+}
+
+@export("plex_login")
+pub fn login() -> i32 {
+    provide { Account, Plex } {
+        try { open_account()? } catch { std.json.Bad { .. } => 0, }
+    }
+}
+
+@derive(std.Json)
+struct MusicServer {
+    clientIdentifier: str, accessToken: str, name: str, connections: std.json.Value
+}
+
+fn music_servers(resources: Vec<std.json.Value>) -> Vec<MusicServer> {
+    let candidates = Vec.new<MusicServer>()
+    for r in resources {
+        let clientIdentifier = credential(r, "clientIdentifier")
+        let accessToken = credential(r, "accessToken")
+        if clientIdentifier.is_empty() || accessToken.is_empty() { continue }
+        let connections = r.get("connections") ?? .Null
+        if connections is .List { items } {
+            for service in field(r, "provides").split(",") {
+                if service != "server" { continue }
+                candidates.push(MusicServer { clientIdentifier, accessToken, name: field(r, "name"), connections })
+                break
+            }
+        }
+    }
+    candidates
+}
+
+@derive(std.Json)
+struct Sections { Directory: Vec<std.json.Value> = [] }
+@derive(std.Json)
+struct SectionResponse { MediaContainer: Sections }
+
+// Each operation borrows its own native handle, never the main copy buffer.
+// A malformed response may be retried at another validated origin.
+@export("plex_probe_server")
+pub fn probe_server(handle: u64, count: u64, deadline: f64) -> bool {
+    provide { Account } {
+        let stop = std.num.min(deadline, Account.now() + 10.0)
+        for i in 0..count {
+            let remaining = stop - Account.now()
+            if remaining <= 0.0 { break }
+            let n = Account.fetch(handle, i, "/library/sections", std.num.min(remaining, 4.0))
+            if n == 0 { continue }
+            let buf = std.bytes.Bytes.zeroed(n)
+            Account.copy(handle, mut buf)
+            let body = try { std.json.decode_bytes<SectionResponse>(buf)? }
+                catch { std.json.Bad { .. } => continue, }
+            Account.found(handle, std.json.encode(body.MediaContainer.Directory))
+            return true
+        }
+        false
+    }
+}
+
+fn discover_libraries(token: str) -> i32 needs { Account, Plex } fails { std.json.Bad } {
+    Plex.progress("Finding music servers…")
+    let n = Account.request("/api/v2/resources?includeHttps=1&includeRelay=1", token, false, false, false)
+    if n == 0 { Account.failed(Account.status()); return 0 }
+    let candidates = music_servers(std.json.decode_bytes<Vec<std.json.Value>>(receive(n))?)
+    let size = Account.probe(std.json.encode(candidates), Account.now() + 18.0, 6)
+    let sections = std.json.decode_bytes<Vec<Vec<std.json.Value>>>(receive(size))?
+    if sections.len() != candidates.len() { return 0 }
+    let libraries = Vec.new<Library>()
+    for i in 0..sections.len() {
+        let name = candidates[i].name
+        for row in sections[i] {
+            let key = field(row, "key")
+            if field(row, "type") != "artist" || !digits(key) { continue }
+            let id = std.text.from_utf8_lossy(receive(Account.pack(i, key)))
+            let title = field(row, "title")
+            libraries.push(Library { id, title: "$title — $name" })
+        }
+    }
+    let output = std.json.encode(libraries)
+    Account.finish(output)
+    Plex.progress("Preparing music libraries…")
+    Plex.output(output)
+    1
+}
+
+@derive(std.Json)
+struct Selection { uid: str, pin: str, login: str, standalone: str }
+
+fn switch_profile(s: Selection) -> i32 needs { Account, Plex } fails { std.json.Bad } {
+    if !digits(s.uid) || (!s.pin.is_empty() && (s.pin.len() != 4 || !digits(s.pin))) { return 5 }
+    if s.login.is_empty() { return 6 }
+    Plex.progress("Opening Plex profile…")
+    let token = ""
+    if !s.standalone.is_empty() {
+        if s.uid != s.standalone || !s.pin.is_empty() { return 7 }
+        token = s.login.clone()
+    } else {
+        let query = if s.pin.is_empty() { "" } else { "?pin=${s.pin}" }
+        let rows = home_users(cloud_json("/api/home/users/${s.uid}/switch$query", s.login, true, true, false)?)
+        if rows.is_empty() || account_id(rows[0]) != s.uid { return 8 }
+        token = match rows[0].get("authenticationToken") ?? (rows[0].get("authToken") ?? .Null) {
+            .Str { value } => value.clone(),
+            _ => "",
+        }
+        if token.is_empty() { return 8 }
+    }
+    // Invalidate the saved login before any fallible discovery work.
+    Account.clear(s.uid)
+    discover_libraries(token)?
+}
+
+@export("plex_select_profile")
+pub fn select_profile(input: [u8]) -> i32 {
+    provide { Account, Plex } {
+        try { switch_profile(std.json.decode_bytes<Selection>(input)?)? }
+        catch { std.json.Bad { .. } => 0, }
+    }
+}

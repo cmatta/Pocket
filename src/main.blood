@@ -1,0 +1,182 @@
+namespace pocket
+
+extern service Mac {
+    fn start() = "pocket_start";
+    fn random(bound: u64) -> u64 = "pocket_random";
+    fn width() -> u64 = "pocket_width";
+    fn event() -> u64 = "pocket_event";
+    fn read(mut buffer: [u8]) = "pocket_read";
+    fn send(kind: [u8], data: [u8]) = "pocket_send";
+    fn persist(data: [u8]) -> i32 = "pocket_persist";
+    fn matches(source: [u8], query: [u8]) -> i32 = "pocket_matches";
+}
+
+priv fn save_result(status: i32) -> Persistence {
+    if status == 1 { .Saved } else { .SaveFailed }
+}
+
+fn save(mut s: State) needs { Mac } {
+    let ids: Vec<str> = []
+    for id in s.chosen.items_view() { ids.push(id.clone()) }
+    if s.remote.is_some() {
+        let tracks: Vec<Track> = []
+        for id in ids {
+            if s.lib.by_id.lookup(id) is .Some(i) { tracks.push(s.lib.tracks[i].clone()) }
+        }
+        s.persistence = save_result(Mac.persist(std.json.encode(Selection { ids: move ids, tracks: move tracks })))
+    } else { s.persistence = save_result(Mac.persist(std.json.encode(ids))) }
+}
+
+fn number(data: str) -> u64 fails { std.json.Bad } { std.json.decode<u64>(data)? }
+
+fn handle(mut s: State, kind: view str, data: view str) needs { Mac } fails { std.json.Bad } {
+    if kind == "libraries" {
+        Mac.send("libraryDecision",std.json.encode(library_response(data)))
+        return
+    }
+    if kind == "invalidateMemberships" {
+        invalidate_memberships(mut s)
+        return
+    } else if kind == "browse" {
+        let p = std.json.decode<Browse>(data)?
+        accept_page(mut s,move p)
+        Mac.send("accepted","")
+    } else if kind == "cached" {
+        let _ = remember(mut s,std.json.decode<Vec<Track>>(data)?)
+        return
+    } else if kind == "members" {
+        let batch = std.json.decode<Batch>(data)?
+        let indices = remember(mut s,move batch.tracks)
+        s.known.insert(batch.id.clone(),indices.clone())
+        if batch.action == "group" {
+            toggle(s.lib,mut s.chosen,indices)
+            save(mut s)
+        } else {
+            begin_queue(mut s,move indices,0,batch.action == "shuffle")
+            return
+        }
+    } else if kind == "catalog" || kind == "demo" {
+        let catalog = if kind == "demo" { sample() } else { std.json.decode<Catalog>(data)? }
+        if install_catalog(mut s, move catalog) { Mac.send("stop", "") }
+        Mac.send("accepted", data)
+    } else if kind == "restore" {
+        // A late restore must never authorize edits that failed to persist.
+        if s.persistence == .SaveFailed { return }
+        let ids = std.json.decode<Vec<str>>(data)?
+        for id in move ids { let _ = s.chosen.insert(move id) }
+        refresh_totals(s.lib,mut s.chosen)
+        s.persistence = .Saved
+        return
+    } else if kind == "reset" {
+        s = initial()
+    } else if kind == "device" {
+        if s.loaded {
+            // Review doubles as Retry Save. The native writer displays the
+            // write error; never present a plan while that failure stands.
+            if s.persistence == .SaveFailed { save(mut s) }
+            preview(s, data)?
+        }
+        return
+    } else if kind == "section" {
+        s.section = data.to_owned()
+        s.artist = .None
+        s.group = .None
+        s.page = 0
+        s.query = ""
+    } else if kind == "search" {
+        s.query = data.to_owned()
+        s.artist = .None
+        s.group = .None
+        s.page = 0
+    } else if kind == "open" {
+        let i = number(data)?
+        if !grid(s) || i >= groups(s).len() { return }
+        if s.section == "Artists" && s.artist.is_none() {
+            s.artist_page = s.page
+            s.artist = .Some(i)
+        } else {
+            s.previous = s.page
+            s.group = .Some(i)
+        }
+        s.page = 0
+    } else if kind == "back" {
+        if s.group.is_some() {
+            s.group = .None
+            s.page = s.previous
+        } else {
+            s.artist = .None
+            s.page = s.artist_page
+        }
+    } else if kind == "page" {
+        s.page = number(data)?
+    } else if kind == "group" || kind == "artist" {
+        let i = number(data)?
+        let tracks = if kind == "artist" && s.artist.is_some() {
+            s.lib.artists[s.artist ?? 0].tracks.clone()
+        } else {
+            if i >= groups(s).len() { return }
+            groups(s)[i].tracks.clone()
+        }
+        toggle(s.lib, mut s.chosen, tracks)
+        save(mut s)
+    } else if kind == "enqueue" || kind == "playNext" || kind == "info" {
+        let j = number(data)?
+        if j >= s.results.len() || grid(s) { return }
+        let i = s.results[j]
+        if kind == "info" { Mac.send("info",std.json.encode(song_info(s.lib.tracks[i]))) }
+        else if s.queue.is_empty() { begin_queue(mut s,[i],0,false) }
+        else {
+            enqueue(mut s,i,kind == "playNext")
+            Mac.send("status",if kind == "playNext" { "Playing next." } else { "Added to queue." })
+        }
+        return
+    } else if kind == "track" {
+        let j = number(data)?
+        if j >= s.results.len() || grid(s) { return }
+        let tracks: Vec<u64> = [s.results[j]]
+        toggle(s.lib, mut s.chosen, tracks)
+        save(mut s)
+    } else if kind == "prune" {
+        let keep = Set.new<str>()
+        for id in s.chosen.items_view() {
+            if s.lib.by_id.contains(id) { let _ = keep.insert(id.clone()) }
+        }
+        if s.persistence == .Saved && s.loaded && keep.len() < s.chosen.len() {
+            s.chosen = Chosen { ids:move keep,totals:.None }
+            refresh_totals(s.lib,mut s.chosen)
+            save(mut s)
+        }
+    } else if kind == "shuffle" || kind == "play" {
+        start_queue(mut s, number(data)?, kind == "shuffle")
+        return
+    } else if kind == "next" || kind == "previous" || kind == "ended" {
+        if advance(mut s, kind) { play(s) } else { Mac.send("stop", "") }
+        return
+    } else if kind == "queue" {
+        Mac.send("queue", std.json.encode(upcoming(s)))
+        return
+    } else if kind == "jump" {
+        let position = number(data)?
+        if position < s.queue.len() {
+            s.position = position
+            play(s)
+        }
+        return
+    } else if kind == "repeat" {
+        s.repeat = data.to_owned()
+        return
+    } else if kind == "resize" {
+        render(mut s)
+        return
+    } else if kind != "init" { return }
+    show(mut s)
+}
+
+fn dispatch(mut s: State, message: str) needs { Mac } fails { std.json.Bad } {
+    let split = std.bytes.find_byte(message, 0, message.len(), '\n')
+    if split < message.len() {
+        let action: view str = message[..split]
+        let body: view str = message[split + 1..]
+        handle(mut s, action, body)?
+    }
+}

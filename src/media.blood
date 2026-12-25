@@ -1,0 +1,99 @@
+namespace pocket
+
+// Main-thread state. The play intent may change before the audio job returns.
+@repr(C) @derive(Copy)
+pub struct Playback { request: u64, loading: i32, playing: i32 }
+
+@export("pocket_media_stop")
+pub fn media_stop(mut state: Playback) {
+    state = Playback { request: state.request + 1, loading: 0, playing: 0 }
+}
+
+@export("pocket_media_begin")
+pub fn media_begin(mut state: Playback, id: [u8]) -> i32 {
+    if id.len == 0 { return 0 }
+    if cover_remote(id) == 0 { return 1 }
+    state.loading = 1
+    state.playing = 1
+    1
+}
+
+@export("pocket_media_loaded")
+pub fn media_loaded(mut state: Playback, request: u64) -> i32 {
+    if state.request != request || state.loading == 0 { return 0 }
+    state.loading = 0
+    1
+}
+
+@export("pocket_media_toggle")
+pub fn media_toggle(mut state: Playback, ready: i32) -> i32 {
+    if ready == 0 && state.loading == 0 { return 0 }
+    state.playing = 1 - state.playing
+    1
+}
+
+fn media_text(text: [u8], mut out: [u8]) {
+    if out.len <= text.len { return }
+    for i in 0..text.len { out[i] = text[i] }
+    out[text.len] = 0
+}
+
+@export("pocket_media_clock")
+pub fn media_clock(seconds: i64, remaining: i32, mut out: [u8]) {
+    let t = std.num.max(0, seconds)
+    let prefix = if remaining == 0 { "" } else { "−" }
+    media_text("${prefix}${t / 60}:${t % 60 / 10}${t % 10}", mut out)
+}
+
+@export("pocket_cover_remote")
+pub fn cover_remote(key: [u8]) -> i32 {
+    if key.len == 0 || std.text.from_utf8_lossy(key).starts_with("demo:") { 0 } else { 1 }
+}
+
+@export("pocket_cover_key")
+pub fn cover_key(key: [u8], mut out: [u8]) {
+    media_text(std.enc.hex_32(std.crypto.sha256(key)), mut out)
+}
+
+@export("pocket_cover_size")
+pub fn cover_size(w: u64, h: u64, mut size: [u64]) -> i32 {
+    let side = std.num.max(w, h)
+    if side <= 400 || side > 4294967295 || size.len != 2 { return 0 }
+    size[0] = std.num.max(1, (w * 400 + side / 2) / side)
+    size[1] = std.num.max(1, (h * 400 + side / 2) / side)
+    1
+}
+
+struct CachedCover { path: str, modified: i64 }
+
+// Called on the serial disk queue. Leave headroom after evicting old covers.
+fn store_cover(dir: str, name: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/$name", data)?
+    let entries = std.sys.Fs.list(dir)?
+    if entries.len() <= 512 { return }
+    let covers: Vec<CachedCover> = []
+    for entry in entries {
+        if entry.kind != .File { continue }
+        let path = "$dir/${entry.name}"
+        let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
+        covers.push(CachedCover { path: move path, modified: stat.modified.ns })
+    }
+    if covers.len() <= 512 { return }
+    covers.sort_by { a, b => a.modified.cmp(b.modified) }
+    for i in 0..covers.len() - 480 {
+        try { std.sys.Fs.remove(covers[i].path)? } catch { std.sys.IoError { .. } => continue }
+    }
+}
+
+@export("pocket_cover_store")
+pub fn cover_store(dir: [u8], name: [u8], data: [u8]) {
+    if data.len > 256 * 1024 || name.len != 64 { return }
+    let leaf = std.text.from_utf8_lossy(name)
+    if !std.enc.is_lower_hex(leaf) { return }
+    provide { std.sys.Host } {
+        try { store_cover(std.text.from_utf8_lossy(dir), leaf, data)? } catch {
+            std.sys.IoError { .. } => return
+        }
+    }
+}

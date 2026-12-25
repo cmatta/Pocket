@@ -1,0 +1,62 @@
+namespace pocket
+
+struct SelectionTotals {
+    bytes: u64 = 0, counts: Map<str,u64> = Map.new()
+}
+
+// IDs can arrive before their metadata on restore. A missing cache is
+// rebuilt by the next batch; a read in between computes a fresh snapshot.
+struct Chosen {
+    priv ids: Set<str> = Set.new(),
+    priv totals: Option<SelectionTotals> = .Some(SelectionTotals {})
+}
+
+fn Chosen.contains(c: Chosen, id: str) -> bool { c.ids.contains(id) }
+fn Chosen.len(c: Chosen) -> u64 { c.ids.len() }
+fn Chosen.is_empty(c: Chosen) -> bool { c.ids.is_empty() }
+fn Chosen.items_view(c: Chosen) -> [str] { c.ids.items_view() }
+
+fn Chosen.insert(mut c: Chosen, move id: str) -> bool {
+    if !c.ids.insert(move id) { return false }
+    c.totals = .None
+    true
+}
+
+priv fn adjust_count(mut counts: Map<str,u64>, move key: str, remove: bool) {
+    let n = counts.lookup(key) ?? 0u64
+    if remove && n <= 1 { let _ = counts.remove(key) }
+    else { counts.insert(move key,if remove { n-1 } else { n+1 }) }
+}
+
+priv fn adjust_track(mut totals: SelectionTotals, t: Track, remove: bool) {
+    let bytes = estimate(t)
+    totals.bytes = if remove { totals.bytes - bytes } else { totals.bytes.saturating_add(bytes) }
+    if !t.albumId.is_empty() { adjust_count(mut totals.counts,"album:${t.albumId}",remove) }
+    adjust_count(mut totals.counts,"artist:${album_artist(t)}",remove)
+    if !t.genre.is_empty() { adjust_count(mut totals.counts,"genre:${t.genre}",remove) }
+}
+
+priv fn adjust_totals(mut c: Chosen, t: Track, remove: bool) {
+    let .Some(totals) = c.totals.take() else { return }
+    // A saturated sum cannot be inverted. Rebuild once at the batch boundary.
+    if remove && totals.bytes == std.u64.MAX { return }
+    adjust_track(mut totals,t,remove)
+    c.totals = .Some(move totals)
+}
+
+priv fn selection_totals(lib: Library, ids: Set<str>) -> SelectionTotals {
+    let totals = SelectionTotals {}
+    for id in ids.items_view() {
+        if lib.by_id.lookup(id) is .Some(i) { adjust_track(mut totals,lib.tracks[i],false) }
+    }
+    totals
+}
+
+priv fn refresh_totals(lib: Library, mut c: Chosen) {
+    if c.totals.is_none() { c.totals = .Some(selection_totals(lib,c.ids)) }
+}
+
+priv fn selection_summary(n: u64, bytes: u64) -> str {
+    if bytes == std.u64.MAX { "$n selected  ·  Size unavailable" }
+    else { "$n selected  ·  ≈ ${size_label(bytes)}" }
+}

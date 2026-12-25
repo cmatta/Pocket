@@ -1,0 +1,62 @@
+namespace pocket
+
+// Only use the bundled, file-only decoder after AVAudioPlayer rejects an
+// original. Input and output share the per-request scratch file prefix.
+fn start_decoder(helper:str,path:str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let dir = try { std.path.parent(helper)? } catch {
+        NotFound {} => fail std.sys.IoError { kind:.Invalid,path:helper.clone() }
+    }
+    let cmd = std.sys.command(std.path.join(dir,"ffmpeg"))
+    cmd.args = ["-nostdin","-n","-abort_on","empty_output","-protocol_whitelist","file",
+        "-i",path.clone(),"-map","0:a:0","-map_metadata","-1","-map_chapters","-1",
+        "-c:a","aac_at","-b:a","256k","-ac","2","-ar","44100","$path.m4a"]
+    std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin:.Null,stdout:.Null,stderr:.Null,own_group:true,reset_sigpipe:true
+    })?
+}
+
+fn cancel_decoder(mut task:Option<std.sys.IoChild>) needs { std.sys.Process } {
+    if task.take() is .Some(child) { std.sys.IoChild.abort(move child) }
+}
+
+fn decoder_step(mut d:Desktop,mut task:Option<std.sys.IoChild>,helper:str) -> bool needs { std.sys.Process } {
+    if !(d.playback.source is .Decoding) {
+        cancel_decoder(mut task)
+        if !(d.playback.source is .NeedsDecode) { return false }
+        let child = try { start_decoder(helper,d.playback.path)? } catch {
+            std.sys.IoError { .. } => {
+                retire_audio(mut d)
+                d.status = "Could not start the bundled audio decoder."
+                return true
+            }
+        }
+        if std.mem.replace(mut task,.Some(move child)) is .Some(old) { std.sys.IoChild.abort(move old) }
+        d.playback.source = .Decoding
+    }
+    let .Some(child) = task.take() else { return false }
+    let exit = try { child.try_wait()? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.IoChild.abort(move child)
+            retire_audio(mut d)
+            d.status = "Audio decoder stopped unexpectedly."
+            return true
+        }
+    }
+    let .Some(code) = exit else {
+        if std.mem.replace(mut task,.Some(move child)) is .Some(old) { std.sys.IoChild.abort(move old) }
+        return false
+    }
+    std.sys.IoChild.abort(move child)
+    if !(code == .Code { code:0 }) {
+        retire_audio(mut d)
+        d.status = "Could not decode this track. Try another version."
+        return true
+    }
+    let original = d.playback.path.clone()
+    d.playback.path = "$original.m4a"
+    d.playback.discard.push(move original)
+    d.playback.source = .Converted
+    d.playback.media.loading = 0
+    d.playback.reset = true
+    true
+}

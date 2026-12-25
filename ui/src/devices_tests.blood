@@ -1,0 +1,37 @@
+namespace pocket
+
+test "Plex sidebar follows the iPod library across a copy but never a replacement volume" {
+    let plex = preview_state()
+    let reader = test_pod(true)
+    reader.pod.name = "Library Name"
+    reader.pod.draft = "Unsaved edit"
+    return_device(mut plex,reader)
+    assert sidebar_notice(plex).title == "Library Name" && plex.device.title == "Mock"
+    let next = plex.device.clone()
+    next.pending = true
+    next.available = 1000
+    update_device(mut plex,move next)
+    plex.copy_status = "1 of 2 staged"
+    assert sidebar_notice(plex).title == "Library Name" && sidebar_notice(plex).detail == plex.copy_status
+    reader.pod.name = "Renamed"
+    return_device(mut plex,reader)
+    assert sidebar_notice(plex).title == "Renamed"
+    reader.device.identity = "replacement"
+    return_device(mut plex,reader)
+    assert sidebar_notice(plex).title == "Mock" && plex.device_name.is_empty()
+    update_device(mut plex,DeviceNotice {})
+    assert sidebar_notice(plex).title.is_empty()
+}
+
+test "mounted iPods appear immediately and disappear on unmount" {
+    let disk = "{\"name\":\"Test iPod\",\"database\":true,\"pending\":false,\"available\":29700000000}"
+    let other = "{\"name\":\"Data\",\"database\":false,\"pending\":false,\"available\":123}"
+    let pending = "{\"name\":\"Interrupted\",\"database\":false,\"pending\":true,\"available\":42}"
+    assert device_notice("[$other]").title.is_empty()
+    let notice = device_notice("[$other,$disk]")
+    assert notice.title == "Test iPod" && notice.detail == "29.7 GB free"
+    assert device_notice("[$disk,$pending]").title == "Multiple iPods"
+    assert device_notice("[$pending]").detail == "Recovery needed"
+    assert device_notice("[]").title.is_empty()
+    assert device_notice("").title.is_empty()
+}

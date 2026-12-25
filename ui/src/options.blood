@@ -1,0 +1,41 @@
+namespace pocket
+
+fn song_options(d:Desktop, mut v:ui.View<UiMsg>, i:u64, width:f32, height:f32) {
+    let searching = showing_results(d.find)
+    let t = d.core.lib.tracks[if searching { d.find.songs[i] } else { d.core.results[i] }]
+    let g = library_geometry(d.model,width)
+    let y = if searching { search_song_y(d,i,width) } else { g.top+(i%page_size(d.core)).to_f32()*g.stride-d.place.y }
+    let top = y.max(0.0).min(height-254.0)
+    let shade = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x101020,0.04)),color:.Some(ui.Color.clear()) })
+    v.button_box("dismiss","Close menu",.Fill,.Fill,shade,.Action("dismiss",""))
+    let panel = v.style(ui.Style { radius:12.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d5)),
+        bg:.Some(canvas_rgb(0xfcfcfd)) })
+    v.row("anchor",ui.Box { h:.Fill,pad:ui.Insets { top,left:width-312.0 } }) { mut v =>
+        v.col("menu",ui.Box { w:.Fixed(246.0),style:panel,pad:ui.Insets.xy(10.0,10.0),gap:3.0 }) { mut v =>
+            canvas_label(mut v,"title",t.title,222.0,26.0,14.0,ui.FACE_SEMIBOLD,0x212124)
+            if d.info {
+                for line in song_info(t).details.split("\n") {
+                    canvas_label(mut v,line,line,222.0,21.0,13.0,ui.FACE_REGULAR,0x424247)
+                }
+                v.button("close","Done",.Action("dismiss",""))
+            } else {
+                for cmd in interface_spec().songs {
+                    if cmd.action == "copy" || (!d.session.live && !d.pod.active && cmd.action != "track" && cmd.action != "info") { continue }
+                    if d.pod.active && !d.pod.writable && cmd.action == "track" { continue }
+                    let label = if d.pod.active && cmd.action == "track" {
+                        if d.core.chosen.contains(t.id) { "Keep on iPod" } else { "Select for Removal" }
+                    } else if !cmd.selected.is_empty() && d.core.chosen.contains(t.id) { cmd.selected } else { cmd.title }
+                    v.stack(cmd.action,ui.Box { h:.Fixed(32.0) }) { mut v =>
+                        v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0 }) { mut v =>
+                            v.system_symbol("icon",cmd.icon,20.0,14.0,0u8,.Color { color:canvas_rgb(0xd62246) })
+                            canvas_label(mut v,"label",label,192.0,22.0,13.0,ui.FACE_MEDIUM,0x212124)
+                        }
+                        let hit = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+                            hover_bg:.Some(ui.Color.from_rgb(0x333336,0.06)),radius:6.0 })
+                        v.button_box("action",label,.Fill,.Fill,hit,.Action(cmd.action.clone(),"$i"))
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,72 @@
+namespace plexcatalog
+
+// Only indices cross back to Foundation. It retains the validated HTTPS
+// origins and removes duplicate URLs after ordering (flags can disagree).
+// Bit 0: local, bit 1: relay. A relay always belongs to the relay group.
+fn route_group(flags: u8) -> u8 {
+    if flags >= 2 { 2 } else if flags == 1 { 0 } else { 1 }
+}
+
+@export("plex_discovery_order")
+pub fn discovery_order(flags: [u8], mut order: [u64]) -> bool {
+    let next = 0u64
+    let local = false
+    // One early attempt per group, then remaining interfaces in group order.
+    for first in [true, false] {
+        for group in [0u8, 1u8, 2u8] {
+            let seen = false
+            for i in 0u64..flags.len() {
+                if route_group(flags[i]) != group { continue }
+                if group == 0 { local = true }
+                if first != seen {
+                    order[next] = i
+                    next = next + 1
+                }
+                seen = true
+            }
+        }
+    }
+    local
+}
+
+// The preferred URL is always prepended separately. Long lists saved before
+// discovery grouped routes commonly have the external address at the end.
+@export("plex_saved_index")
+pub fn saved_index(index: u64, count: u64, diverse: bool) -> u64 {
+    if diverse || count <= 3 { return index }
+    if index == 0 { count - 1 } else { index - 1 }
+}
+
+fn retryable(status: i64) -> bool {
+    status == -2 || status == 0 || status == 408 || status >= 500
+}
+
+fn page_terminal(status: i64, active: u64) -> bool {
+    status == 401 || status == 403 || (active == 0 && !retryable(status))
+}
+
+// Return the earliest start time, or the deadline when a completion must
+// wake the scheduler first. Never duplicate a page already arriving.
+fn page_start(last: f64, deadline: f64, active: u64, routes: u64, receiving: bool) -> f64 {
+    if routes == 0 || active >= 2 { return deadline }
+    if active == 0 { return 0.0 }
+    if receiving || last + 0.8 >= deadline { return deadline }
+    last + 0.8
+}
+
+// The preferred transfer keeps the full deadline. Share the second slot
+// across remaining routes, including the one about to start.
+fn page_timeout(remaining: f64, active: u64, routes: u64) -> f64 {
+    if active == 0 || routes <= 1 { return remaining }
+    let share = remaining / routes.to_f64()
+    if share < 0.8 { 0.8 } else if share > 3.0 { 3.0 } else { share }
+}
+
+fn skip_optional(status: i64) -> bool {
+    status == 401 || status == 403 || status == 404 || status == 405
+}
+
+fn original_art(status: i64, undecodable: bool) -> bool {
+    undecodable || status == 400 || status == 404 || status == 405 ||
+        status == 415 || status == 422 || status == 501
+}

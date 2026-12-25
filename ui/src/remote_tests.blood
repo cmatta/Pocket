@@ -1,0 +1,186 @@
+namespace pocket
+
+test "page two row playback supersedes whole playlist playback without losing a selection" {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_action(mut d,"section","Playlists")
+    remote_answer(mut d,1,[Node { kind:"playlist",id:"list" }],[])
+    remote_action(mut d,"open","0")
+    let songs = sample().tracks.clone()
+    remote_answer(mut d,250,[],[songs[0].clone()])
+    remote_action(mut d,"page","1")
+    let page:Vec<Track> = []
+    for i in 0..100 { page.push(songs[i%20].clone()) }
+    remote_answer(mut d,250,[],page)
+    remote_action(mut d,"group","0")
+    let selection = d.remote.members
+    remote_action(mut d,"playGroup","0")
+    let old = d.remote.play_job
+    assert selection != 0 && old != 0 && old != selection
+    remote_action(mut d,"play","15")
+    assert d.core.position == 15 && d.core.queue.len() == 100
+    assert d.core.queue[15] == d.core.queue[35]
+    let late = std.json.encode(RemoteMembersReply { ok:true,data:[songs[0].clone()] })
+    remote_reply(mut d,old,late)
+    assert d.core.position == 15 && d.core.queue.len() == 100
+    remote_reply(mut d,selection,late)
+    assert d.core.chosen.contains(songs[0].id)
+}
+
+fn remote_fixture() -> Desktop {
+    let d = preview_state()
+    d.core = initial()
+    remote_begin(mut d)
+    move d
+}
+
+test "Plex bulk song selection is atomic and Collection can be restored" {
+    let d = remote_fixture()
+    d.session.live = true
+    desktop_action(mut d,"section","Songs")
+    let songs = sample().tracks
+    remote_answer(mut d,2,[],[songs[0].clone()])
+    desktop_action(mut d,"listAll","")
+    let page = RemoteChunk { total:2,nextOffset:1,rows:[],tracks:[songs[0].clone()] }
+    let line = std.json.encode(RemotePageReply { ok:true,data:page.clone() })
+    let job = d.batch.job
+    remote_reply(mut d,job,line)
+    assert d.batch.job != 0 && d.core.chosen.is_empty()
+    let failed = d.batch.job
+    remote_reply(mut d,failed,"{}")
+    assert d.batch.job == 0 && d.core.chosen.is_empty()
+    desktop_action(mut d,"listAll","")
+    let retry = d.batch.job
+    remote_reply(mut d,retry,line)
+    page.nextOffset = 2
+    page.tracks = [songs[1].clone()]
+    let last = d.batch.job
+    remote_reply(mut d,last,std.json.encode(RemotePageReply { ok:true,data:move page }))
+    assert d.core.chosen.len() == 2 && d.model.header.mark == 1
+    desktop_action(mut d,"section","Collection")
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.is_empty() && d.model.restore_all && d.session.dirty
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.len() == 2 && d.model.total == 2
+}
+
+fn remote_answer(mut d:Desktop, total:u64, rows:Vec<Node>, tracks:Vec<Track>) {
+    let id = d.remote.loading
+    assert id != 0
+    let data = RemoteChunk { total,nextOffset:total,rows:rows.clone(),tracks:tracks.clone() }
+    remote_reply(mut d,id,std.json.encode(RemotePageReply { ok:true,data:move data }))
+}
+
+test "live searches supersede navigation and preserve the last good page on failure" {
+    let d = remote_fixture()
+    let initial_id = d.remote.loading
+    remote_action(mut d,"section","Artists")
+    remote_action(mut d,"search","abc")
+    remote_reply(mut d,initial_id,"{}")
+    assert d.place.query == "abc" && d.remote.loading != initial_id
+    remote_answer(mut d,1,[Node { kind:"artist",id:"a",title:"abc" }],[])
+    assert d.model.section == "Artists" && d.model.query == "abc"
+    d.place.y = 23.0
+    remote_action(mut d,"open","0")
+    let id = d.remote.loading
+    remote_reply(mut d,id,"{\"ok\":false,\"error\":\"Offline\"}")
+    assert d.status == "Offline" && d.place.y == 23.0 && !d.model.detail
+    remote_action(mut d,"open","0")
+    remote_answer(mut d,1,[Node { kind:"album",id:"b",title:"record" }],[])
+    d.place.y = 71.0
+    remote_action(mut d,"open","0")
+    let t = sample().tracks[0].clone()
+    remote_answer(mut d,2,[],[t.clone(),t.clone()])
+    assert d.model.back == "Albums" && d.core.results[0] == d.core.results[1]
+    remote_action(mut d,"track","1")
+    remote_action(mut d,"section","Collection")
+    assert d.model.total == 1 && d.remote.loading == 0
+    remote_action(mut d,"search","missing song")
+    assert d.model.total == 0
+    remote_action(mut d,"section","Artists")
+    assert d.model.header.title == "record" && d.model.rows[1].mark == 1
+    remote_action(mut d,"back","")
+    assert d.place.y == 71.0 && d.model.grid && d.model.detail
+    remote_action(mut d,"back","")
+    assert d.place.y == 23.0 && d.model.query == "abc" && !d.model.detail
+}
+
+test "filtered grids keep source slots and refresh forgets same-size memberships" {
+    let d = remote_fixture()
+    remote_answer(mut d,100,[Node { kind:"playlist",id:"one",slot:1 }],[])
+    d.remote.offset = 48
+    remote_append(mut d,RemoteChunk { total:100,nextOffset:96,tracks:[],
+        rows:[Node { kind:"playlist",id:"mix",slot:49 }] })
+    assert d.model.rows[1].slot == 49
+    d.core.known.insert("mix",[0])
+    remote_action(mut d,"refresh","")
+    assert d.core.known.get_view("mix").is_none() && d.remote.loading != 0
+}
+
+test "live sparse pages use absolute slots but actions address response indices" {
+    let d = remote_fixture()
+    remote_answer(mut d,10000,[Node { kind:"album",id:"first" }],[])
+    for n in 1..9 {
+        d.place.y = n.to_f32()*20000.0
+        remote_viewport(mut d,900.0,500.0)
+        let offset = d.remote.offset
+        assert offset > 48
+        remote_answer(mut d,10000,[Node { kind:"album",id:"$offset" }],[])
+        assert d.model.rows[d.model.rows.len()-1].slot == offset
+    }
+    assert d.remote.offsets.len() == 6 && d.model.rows.len() == 6
+    remote_action(mut d,"group","5")
+    assert d.remote.group == "${d.remote.offset}"
+    let id = d.remote.members
+    let t = sample().tracks[0].clone()
+    let reply = RemoteMembersReply { ok:true,data:[t.clone()] }
+    remote_reply(mut d,id,std.json.encode(reply))
+    assert d.core.chosen.contains(t.id) && d.model.rows[5].mark == 1
+    remote_reply(mut d,id,std.json.encode(reply))
+    assert d.core.chosen.contains(t.id)
+    remote_action(mut d,"section","Collection")
+    remote_action(mut d,"track","0")
+    assert d.model.total == 0
+    remote_action(mut d,"section","Albums")
+    assert d.model.rows[5].mark == 0 && d.place.y == 160000.0
+}
+
+test "live song paging keeps stable indices and falls back locally on startup failure" {
+    let d = remote_fixture()
+    let id = d.remote.loading
+    remote_reply(mut d,id,"{}")
+    assert d.model.section == "Collection"
+    remote_action(mut d,"section","Songs")
+    let tracks = sample().tracks.clone()
+    remote_answer(mut d,101,[],[tracks[0].clone()])
+    remote_action(mut d,"page","1")
+    remote_answer(mut d,101,[],[tracks[1].clone()])
+    assert d.model.page == 1 && d.core.results[0] == 1
+    remote_action(mut d,"track","0")
+    assert d.core.chosen.contains(tracks[1].id)
+}
+
+test "remote browse arguments scope search to root and preserve sparse offsets" {
+    let root = worker_args(remote_args("Songs","jazz",Node {},2,0),"")
+    assert root[1] == "songs" && root[3] == "200" && root[4] == "100" && root[5] == "jazz"
+    let nested = worker_args(remote_args("Artists","jazz",Node { kind:"artist",id:"a" },0,192),"")
+    assert nested[1] == "artist" && nested[2] == "a" && nested[3] == "192" && nested[4] == "48" && nested[5] == ""
+}
+
+test "remote jumps preempt pending chunks and a failed chunk does not loop" {
+    let d = remote_fixture()
+    remote_answer(mut d,10000,[Node { kind:"album",id:"first" }],[])
+    d.place.y = 18000.0
+    remote_viewport(mut d,900.0,300.0)
+    let old = d.remote.loading
+    d.place.y = 36000.0
+    remote_viewport(mut d,900.0,300.0)
+    let latest = d.remote.loading
+    let offset = d.remote.offset
+    assert latest != old && latest != 0
+    remote_reply(mut d,old,"{}")
+    assert d.remote.loading == latest && d.remote.failed.is_empty()
+    remote_reply(mut d,latest,"{\"ok\":false,\"error\":\"Timed out\"}")
+    remote_viewport(mut d,900.0,300.0)
+    assert d.remote.failed[0] == offset && (d.remote.loading == 0 || d.remote.offset != offset)
+}

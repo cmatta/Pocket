@@ -1,0 +1,118 @@
+namespace pocket
+
+fn audio_path(scratch:str,serial:u64) -> str { "$scratch/audio-$serial" }
+fn thumbnail_path(scratch:str,serial:u64) -> str { "$scratch/thumb-$serial.jpg" }
+
+fn worker_args(move command:WorkerRequest,scratch:str) -> Vec<str> {
+    match move command {
+        .Authorize => ["authorize"],
+        .Scope => ["scope"],
+        .Browse { kind,parent,offset,limit,query } => ["browse",move kind,move parent,"$offset","$limit",move query],
+        .Members { kind,parent } => ["members",move kind,move parent],
+        .Thumbnail { key,serial } => ["thumbnail",move key,thumbnail_path(scratch,serial)],
+        .Stream { track } => ["stream",move track],
+        .Audio { track,serial } => ["listen",move track,audio_path(scratch,serial)],
+    }
+}
+
+struct Connection {
+    child: std.sys.IoChild,
+    outgoing: std.bytes.Bytes, sent: u64 = 0,
+    incoming: std.bytes.Bytes, line: std.bytes.Bytes,
+    disconnected: bool = false, reported: bool = false
+}
+
+fn connect_worker(path: str, authorize: bool) -> Connection needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(path)
+    cmd.args.push("worker")
+    if authorize { cmd.args.push("--authorize") }
+    open_connection(cmd)?
+}
+
+fn open_connection(cmd:std.sys.Command) -> Connection needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    Connection {
+        child: move child, outgoing: std.bytes.Bytes.new(),
+        incoming: std.bytes.Bytes.new(), line: std.bytes.Bytes.new()
+    }
+}
+
+// Keep a short write in order ahead of subsequent requests and cancellations.
+fn flush_worker(mut link: Connection) {
+    if link.disconnected || link.outgoing.is_empty() { return }
+    let bytes = link.outgoing.view_of()
+    let n = try { link.child.write_some(bytes[link.sent..bytes.len])? } catch {
+        std.sys.IoError { kind } => {
+            if !(kind is .WouldBlock) { link.disconnected = true }
+            return
+        }
+    }
+    link.sent = link.sent + n
+    if link.sent == link.outgoing.len() {
+        link.outgoing.clear()
+        link.sent = 0
+    }
+}
+
+fn send_request(mut link: Connection, id: u64, args: Vec<str>) -> bool {
+    if link.disconnected { return false }
+    link.outgoing.push_str("{\"id\":${id},\"args\":")
+    link.outgoing.push_str(std.json.encode(args))
+    link.outgoing.push_str("}\n")
+    flush_worker(mut link)
+    !link.disconnected
+}
+
+fn cancel_request(mut link: Connection, id: u64) {
+    if link.disconnected { return }
+    link.outgoing.push_str("{\"cancel\":${id}}\n")
+    flush_worker(mut link)
+}
+
+// A pipe read can end inside a UTF-8 sequence. Decode only complete lines.
+fn worker_lines(mut line: std.bytes.Bytes, bytes: [u8], mut replies: Vec<str>) -> bool {
+    let start = 0u64
+    while start < bytes.len {
+        let end = std.bytes.find_byte(bytes,start,bytes.len,10)
+        if line.len()+end-start > 64*1024*1024 { return false }
+        line.push_bytes(bytes[start..end])
+        if end == bytes.len { break }
+        if line.is_empty() { return false }
+        let text = try { line.to_str()? } catch { std.Malformed { .. } => return false }
+        replies.push(move text)
+        line.clear()
+        start = end + 1
+    }
+    true
+}
+
+fn poll_replies(mut link: Connection) -> Vec<str> {
+    let replies: Vec<str> = []
+    flush_worker(mut link)
+    // Limit work per UI tick even when the worker continuously produces data.
+    for _ in 0..16 {
+        if link.disconnected { break }
+        link.incoming.clear()
+        let n = try { link.child.read_stdout_within(mut link.incoming,0)? } catch {
+            std.sys.IoError { kind } => {
+                if kind is .TimedOut || kind is .WouldBlock { break }
+                0u64
+            }
+        }
+        if n == 0 || !worker_lines(mut link.line,link.incoming.view_of(),mut replies) {
+            link.disconnected = true
+        }
+    }
+    if link.disconnected && !link.reported {
+        replies.push("")
+        link.reported = true
+    }
+    replies
+}
+
+fn close_worker(move link: Connection) needs { std.sys.Process } {
+    let Connection { child, .. } = move link
+    std.sys.IoChild.abort(move child)
+}

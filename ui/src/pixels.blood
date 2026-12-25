@@ -1,0 +1,68 @@
+namespace pocket
+
+struct CoverPixels { rgba: std.bytes.Bytes, w: u64, h: u64 }
+
+// The worker writes opaque JPEGs. Average the same sRGB bytes we upload.
+fn pixel_average(rgba:[u8]) -> ui.Color {
+    let n = rgba.len/4
+    if n == 0 { return ui.Color.clear() }
+    let r = 0u64
+    let g = 0u64
+    let b = 0u64
+    for i in 0..n {
+        r = r+rgba[i*4].to_u64()
+        g = g+rgba[i*4+1].to_u64()
+        b = b+rgba[i*4+2].to_u64()
+    }
+    ui.Color.srgb(((r+n/2)/n).to_u8(),((g+n/2)/n).to_u8(),((b+n/2)/n).to_u8(),1.0)
+}
+
+// CGRect is four consecutive CGFloat values on 64-bit macOS.
+@repr(C) @derive(Copy)
+struct CoverRect { x: f64, y: f64, w: f64, h: f64 }
+
+extern service CoverIO {
+    fn url(allocator: Option<std.ffi.Ptr<()>>, path: [u8], directory: u8) -> Option<std.ffi.Ptr<()>> = "CFURLCreateFromFileSystemRepresentation";
+    fn source(url: std.ffi.Ptr<()>, options: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>> = "CGImageSourceCreateWithURL";
+    fn image(source: std.ffi.Ptr<()>, index: u64, options: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>> = "CGImageSourceCreateImageAtIndex";
+    fn width(image: std.ffi.Ptr<()>) -> u64 = "CGImageGetWidth";
+    fn height(image: std.ffi.Ptr<()>) -> u64 = "CGImageGetHeight";
+    fn rgb() -> Option<std.ffi.Ptr<()>> = "CGColorSpaceCreateDeviceRGB";
+    fn bitmap(@ptr mut pixels: [u8], w: u64, h: u64, bits: u64, stride: u64,
+              space: std.ffi.Ptr<()>, info: u32) -> Option<std.ffi.Ptr<()>> = "CGBitmapContextCreate";
+    fn draw(context: std.ffi.Ptr<()>, move rect: CoverRect, image: std.ffi.Ptr<()>) = "CGContextDrawImage";
+    fn release(object: std.ffi.Ptr<()>) = "CFRelease";
+}
+
+fn read_pixels(path: str) -> Option<CoverPixels> needs { CoverIO } {
+    if path.is_empty() || path.contains("\0") { return .None }
+    let .Some(url) = CoverIO.url(.None, path, 0) else { return .None }
+    let source = CoverIO.source(url, .None)
+    CoverIO.release(url)
+    let .Some(src) = source else { return .None }
+    let image = CoverIO.image(src, 0, .None)
+    CoverIO.release(src)
+    let .Some(img) = image else { return .None }
+    let pixels = render_cover(img)
+    CoverIO.release(img)
+    pixels
+}
+
+fn render_cover(img: std.ffi.Ptr<()>) -> Option<CoverPixels> needs { CoverIO } {
+    let w = CoverIO.width(img)
+    let h = CoverIO.height(img)
+    // Reject oversized worker output. Center-crop rectangular art to the
+    // square sleeve, so both the texture and its mean use the visible pixels.
+    if w == 0 || h == 0 || w > 400 || h > 400 { return .None }
+    let side = std.num.min(w,h)
+    let rgba = std.bytes.Bytes.zeroed(side * side * 4)
+    let .Some(space) = CoverIO.rgb() else { return .None }
+    // 32-bit big-endian, premultiplied alpha last. JPEGs are opaque.
+    let context = CoverIO.bitmap(mut rgba, side, side, 8, side * 4, space, 0x4001)
+    CoverIO.release(space)
+    let .Some(ctx) = context else { return .None }
+    CoverIO.draw(ctx, CoverRect { x:-((w-side)/2).to_f64(), y:-((h-side)/2).to_f64(),
+        w:w.to_f64(), h:h.to_f64() }, img)
+    CoverIO.release(ctx)
+    .Some(CoverPixels { rgba:move rgba, w:side, h:side })
+}

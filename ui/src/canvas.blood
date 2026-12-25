@@ -1,0 +1,348 @@
+namespace pocket
+
+// Scroll carries an absolute, clamped offset in content points.
+pub enum UiMsg { Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64) }
+
+struct ButtonAction { name:str, arg:str = "" }
+
+@derive(Copy)
+struct ListScroll { y:f32 = 0.0, limit:f32 = 0.0 }
+
+fn wheel_scroll(scroll:ListScroll,dy:f32) -> UiMsg {
+    .Scroll((scroll.y+dy).max(0.0).min(scroll.limit))
+}
+
+@derive(Copy)
+struct LibraryGeometry {
+    width:f32, top:f32, side:f32, stride:f32, columns:u64, count:u64, lines:u64
+}
+
+// Share the grid metrics with the native sparse page loader. Song pages and
+// local grids own only their current page; remote grids span the full total.
+fn library_geometry(s: Screen, width: f32) -> LibraryGeometry {
+    let w = std.num.max(220u64,width.to_u64())
+    let columns = if s.grid { std.num.max(1u64,(w-34)/182) } else { 1u64 }
+    let side = (w-56-(columns-1)*21)/columns
+    let count = if s.continuous { s.total } else { s.rows.len() }
+    let top = if s.detail { 257u64 } else if w < 430 && !s.continuous && s.pages > 1 { 100u64 } else { 66u64 }
+    if album_detail(s) { top = if s.pages > 1 { 257 } else { 220 } }
+    if !s.grid && (count > 0 || s.restore_all) { top = top+30 }
+    LibraryGeometry { width:w.to_f32(),top:top.to_f32(),side:side.to_f32(),
+        stride:if s.grid { (side+74).to_f32() } else if album_detail(s) { 38.0 } else { 50.0 },
+        columns,count,lines:(count+columns-1)/columns }
+}
+
+pub fn library_max_scroll(s: Screen, width: f32, height: f32) -> f32 {
+    library_scroll_limit(s,width,height,.Inline)
+}
+
+fn library_scroll_limit(s:Screen,width:f32,height:f32,notes:AlbumNotes) -> f32 {
+    let g = library_geometry(s,width)
+    let body = if g.count == 0 { 72.0f32 } else { g.lines.to_f32()*g.stride }
+    std.num.max(0.0f32,g.top+body+album_footer_height(s,notes)+18.0-height)
+}
+
+fn canvas_label(mut v: ui.View<UiMsg>, key:str, text:str, w:f32, h:f32, pt:f32,
+                face:u8, rgb:u32, align:ui.TextAlign = .Left) {
+    let style = v.style(ui.Style { font:ui.Font.aligned(pt,face,align),
+        color:.Some(canvas_rgb(rgb)),clip_children:true })
+    v.text_box(key,text,ui.Sizing.fixed(w),ui.Sizing.fixed(h),style)
+}
+
+priv fn canvas_button(mut v: ui.View<UiMsg>, key:str, label:str, move msg:UiMsg,
+                 w:f32, h:f32, primary:bool = false, enabled:bool = true) {
+    let style = v.style(ui.Style { radius:7.0,font:ui.Font.aligned(14.0,ui.FACE_SEMIBOLD,.Center),
+        color:.Some(canvas_rgb(if primary { 0xffffff } else { 0xd62246 })),
+        bg:.Some(canvas_rgb(if primary { 0xe92449 } else { 0xf4f4f6 })),
+        hover_bg:.Some(canvas_rgb(if primary { 0xd51c3e } else { 0xeaeaec })),
+        pressed_opacity:.Some(0.7),opacity:if enabled { 1.0 } else { 0.38 } })
+    let icon = match key {
+        "prev" => "chevron.left", "next" => "chevron.right",
+        "shuffle" => "shuffle", "play" => "play.fill", _ => "chevron.left",
+    }
+    let ink = canvas_rgb(if primary { 0xffffff } else { 0xd62246 })
+    v.stack(key,ui.Box { w:.Fixed(w),h:.Fixed(h),style }) { mut v =>
+        v.row("face",ui.Box { h:.Fill,justify:.Center,align:.Center,gap:5.0 }) { mut v =>
+            v.system_symbol("icon",icon,20.0,if primary { 14.0 } else { 15.0 },1u8,.Color { color:ink })
+            if w >= 84.0 {
+                let text = v.style(ui.Style { color:.Some(ink),font:ui.Font.sized(13.0,ui.FACE_SEMIBOLD) })
+                v.text("label",label,text)
+            }
+        }
+        if enabled {
+            let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),radius:7.0,
+                hover_bg:.Some(ui.Color.from_rgb(0x141419,0.06)) })
+            v.button_box("hit",label,.Fill,.Fill,hit,msg.clone())
+        }
+    }
+}
+
+fn canvas_check(mut v: ui.View<UiMsg>, row:Row, action:str) {
+    if row.read_only { v.spacer("readonly",.Fixed(18.0),.Fixed(18.0)); return }
+    let active = row.mark != 0
+    let style = v.style(ui.Style { radius:5.0,border_w:1.0,
+        border:.Some(canvas_rgb(if active { 0xe92449 } else { 0xbebec5 })),
+        hover_border:.Some(canvas_rgb(0xe92449)),
+        bg:.Some(canvas_rgb(if active { 0xe92449 } else { 0xffffff })),
+        font:ui.Font.aligned(13.0,ui.FACE_BOLD,.Center),color:.Some(canvas_rgb(0xffffff)) })
+    let hit = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+        hover_bg:.Some(ui.Color.from_rgb(0xe92449,0.12)),radius:5.0 })
+    let state = if row.mark == 2 { "Partially included" } else if active { "Included" } else { "Excluded" }
+    v.stack("include",ui.Box { w:.Fixed(18.0),h:.Fixed(18.0) }) { mut v =>
+        v.rect("box",ui.Box { h:.Fill,style })
+        if active {
+            v.system_symbol("mark",if row.mark == 2 { "minus" } else { "checkmark" },
+                18.0,11.0,3u8,.Color { color:canvas_rgb(0xffffff) })
+        }
+        let label = if action == "listAll" { "${row.title} — $state" }
+            else if row.device { "Select ${row.title} for removal — $state" } else { "Sync ${row.title} — $state" }
+        v.button_box("toggle",label,.Fill,.Fill,hit,.Action(action.clone(),"${row.index}"))
+    }
+}
+
+// A transparent button above the artwork/metadata makes the entire region
+// actionable, with the unabridged title as its accessible name.
+fn canvas_target(mut v: ui.View<UiMsg>, row:Row, action:str,scroll:ListScroll = ListScroll {}) {
+    let style = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+        hover_bg:.Some(ui.Color.from_rgb(0x141419,0.05)),pressed_bg:.Some(ui.Color.from_rgb(0x141419,0.13)),
+        radius:8.0 })
+    v.button_box("target",row.title,.Fill,.Fill,style,.Action(action.clone(),"${row.index}"))
+    if action == "select" {
+        v.on_input() { move ev =>
+            match ev.kind {
+                // pkg/ui delivers wheel and pan to the innermost input
+                // handler. Passing here skips the list's custom handler.
+                .Wheel { dy,.. } => .Send(wheel_scroll(scroll,dy)),
+                .Down { button:.Right,.. } => .Send(.Action("more","${row.index}")),
+                .Down { button:.Left,clicks:2 } => .Send(.PlayRow(row.index)),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+fn canvas_page(mut v: ui.View<UiMsg>, s:Screen, ink:u32 = 0x68686f) {
+    if !s.continuous && s.pages > 1 {
+        let prev = if s.page == 0 { 0u64 } else { s.page-1 }
+        canvas_button(mut v,"prev","Previous page",.Action("page","$prev"),30.0,30.0,false,s.page > 0)
+        canvas_label(mut v,"page","${s.page+1} of ${s.pages}",86.0,24.0,13.0,ui.FACE_REGULAR,ink,.Center)
+        canvas_button(mut v,"next","Next page",.Action("page","${s.page+1}"),30.0,30.0,false,s.page+1 < s.pages)
+    } else if !s.detail {
+        canvas_label(mut v,"total","${s.total} ${s.section}",146.0,24.0,13.0,ui.FACE_REGULAR,0x68686f,.Right)
+    }
+}
+
+fn detail_side(width:f32) -> f32 { if width < 580.0 { 100.0 } else { 174.0 } }
+
+fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers) {
+    let row = s.header
+    let album = album_detail(s)
+    let ink = if album { album_ink(album_background(s,covers)) } else { 0x1d1d20u32 }
+    v.row("paging",ui.Box { h:ui.Sizing.fixed(if album && s.pages == 1 { 19.0 } else { 56.0 }),justify:.End,align:.Center }) { mut v =>
+        canvas_page(mut v,s,ink)
+    }
+    let d = detail_side(width)
+    let area = if width < 380.0 { width-56.0 } else { width-80.0-d }
+    v.row("detail",ui.Box { h:ui.Sizing.fixed(201.0),gap:24.0 }) { mut v =>
+        if width >= 380.0 { draw_sleeve(mut v,row,d,s.grid,covers) }
+        v.col("summary",ui.Box { pad:ui.Insets { top:12.0 } }) { mut v =>
+            canvas_label(mut v,"title",row.title,area,42.0,29.0,ui.FACE_BOLD,ink)
+            canvas_label(mut v,"subtitle",row.subtitle,area,28.0,19.0,ui.FACE_MEDIUM,if album { ink } else { 0xd62246 })
+            let unit = if s.grid { "album" } else { "song" }
+            let suffix = if s.total == 1 { "" } else { "s" }
+            let info = if album { if s.year > 0 { "Album  ·  ${s.year}" } else { "Album" } } else { "${s.total} $unit$suffix" }
+            canvas_label(mut v,"count",info,area,24.0,14.0,ui.FACE_REGULAR,if album { ink } else { 0x727279 })
+            v.row("actions",ui.Box { h:ui.Sizing.fixed(72.0),gap:10.0,align:.Center }) { mut v =>
+                let compact = area < 304.0
+                let bw = if compact { 52.0f32 } else { 94.0f32 }
+                canvas_button(mut v,"play","Play",.PlayGroup,bw,34.0,true,s.total > 0)
+                canvas_button(mut v,"shuffle","Shuffle",.ShuffleGroup,bw+8.0,34.0,false,s.total > 0)
+                if s.grid { canvas_check(mut v,row,"artist") }
+                if s.grid && !compact && !row.read_only {
+                    canvas_label(mut v,"sync",if row.device { "Select all" } else { "Sync all" },65.0,24.0,14.0,ui.FACE_MEDIUM,ink)
+                    v.on_click(.Action(if s.grid { "artist" } else { "group" },"${row.index}"))
+                }
+            }
+        }
+    }
+}
+
+fn canvas_header(mut v: ui.View<UiMsg>, s:Screen, g:LibraryGeometry, covers:Covers) {
+    v.col("header",ui.Box { h:ui.Sizing.fixed(g.top),pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
+        if s.detail { canvas_detail(mut v,s,g.width,covers) }
+        else if g.width < 430.0 {
+            canvas_label(mut v,"title",s.section,g.width-56.0,66.0,26.0,ui.FACE_BOLD,0x1d1d20)
+            if !s.continuous && s.pages > 1 {
+                v.row("paging",ui.Box { h:.Fixed(34.0),align:.Center }) { mut v => canvas_page(mut v,s) }
+            }
+        } else {
+            v.row("heading",ui.Box { h:ui.Sizing.fixed(66.0),align:.Center }) { mut v =>
+                canvas_label(mut v,"title",s.section,g.width-202.0,42.0,29.0,ui.FACE_BOLD,0x1d1d20)
+                canvas_page(mut v,s)
+            }
+        }
+        if !s.grid && (g.count > 0 || s.restore_all) {
+            let album = album_detail(s)
+            let ink = if album { album_ink(album_background(s,covers)) } else { 0x68686fu32 }
+            let label = if s.loading_all { "Cancel" } else if s.restore_all { "Restore all" }
+                else if s.header.mark == 1 { "Uncheck all" } else { "Check all" }
+            v.row("columns",ui.Box { h:.Fixed(30.0),align:.Center,pad:ui.Insets { left:6.0 } }) { mut v =>
+                let check = s.header.clone()
+                check.title = if check.device { "$label for removal" } else { "$label songs" }
+                canvas_check(mut v,check,"listAll")
+                v.spacer("gap",.Fixed(10.0),.Fixed(1.0))
+                let wide = !album && g.width >= 760.0 && g.count > 0
+                if !check.read_only && (!wide || s.loading_all) {
+                    canvas_label(mut v,"all",label,92.0,24.0,13.0,ui.FACE_MEDIUM,ink)
+                    v.on_click(.Action("listAll",""))
+                } else if wide {
+                v.spacer("art",.Fixed(49.0),.Fixed(1.0))
+                let area = g.width-286.0
+                canvas_label(mut v,"song","Song",area*0.4,19.0,12.0,ui.FACE_SEMIBOLD,0x747479)
+                canvas_label(mut v,"artist","Artist",area*0.3,19.0,12.0,ui.FACE_SEMIBOLD,0x747479)
+                canvas_label(mut v,"album","Album",area*0.3,19.0,12.0,ui.FACE_SEMIBOLD,0x747479)
+                canvas_label(mut v,"time","Time",52.0,19.0,12.0,ui.FACE_SEMIBOLD,0x747479,.Right)
+                }
+            }
+        }
+    }
+}
+
+fn canvas_card(mut v:ui.View<UiMsg>, row:Row, side:f32, portrait:bool, covers:Covers) {
+    v.stack("open",ui.Box { h:ui.Sizing.fixed(side) }) { mut v =>
+        draw_sleeve(mut v,row,side,portrait,covers)
+        canvas_target(mut v,row,"open")
+    }
+    v.row("title",ui.Box { h:ui.Sizing.fixed(23.0),gap:6.0,align:.Center }) { mut v =>
+        canvas_label(mut v,"name",row.title,side-24.0,22.0,14.0,ui.FACE_SEMIBOLD,0x202024)
+        v.on_click(.Action("open","${row.index}"))
+        canvas_check(mut v,row,"group")
+    }
+    canvas_label(mut v,"by",row.subtitle,side,19.0,13.0,ui.FACE_REGULAR,0x727277)
+}
+
+fn canvas_grid_line(mut v:ui.View<UiMsg>, s:Screen, g:LibraryGeometry, line:u64, slots:Map<u64,u64>, covers:Covers) {
+    v.row_ix(line,ui.Box { h:ui.Sizing.fixed(g.stride),gap:21.0,pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
+        let start = line*g.columns
+        for slot in start..std.num.min(g.count,start+g.columns) {
+            let ix = if s.continuous { slots.lookup(slot) ?? s.rows.len() } else { slot }
+            v.col_ix(slot,ui.Box { w:ui.Sizing.fixed(g.side),gap:5.0 }) { mut v =>
+                if ix < s.rows.len() {
+                    canvas_card(mut v,s.rows[ix],g.side,!s.detail && s.section == "Artists",covers)
+                } else {
+                    let style = v.style(ui.Style { bg:.Some(canvas_rgb(0xf0f0f3)),radius:9.0 })
+                    v.rect("pending",ui.Box { h:ui.Sizing.fixed(g.side),style })
+                }
+            }
+        }
+    }
+}
+
+fn song_button(mut v:ui.View<UiMsg>, action:str, label:str, index:u64, selected:bool, ink:u32 = 0xdf2146) {
+    let play = action == "play"
+    let face = v.style(ui.Style { inherit_hover:true,hover_opacity:.Some(1.0),
+        opacity:if play && !selected { 0.0 } else { 1.0 } })
+    let hit = v.style(ui.Style { radius:15.0,bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+        hover_bg:.Some(ui.Color.from_rgb(0xe92449,0.09)),pressed_bg:.Some(ui.Color.from_rgb(0xe92449,0.16)) })
+    v.stack(action,ui.Box { w:.Fixed(30.0),h:.Fixed(30.0),style:face }) { mut v =>
+        v.system_symbol("symbol",if play { "play.fill" } else { "ellipsis" },30.0,
+            if play { 14.0 } else { 18.0 },2u8,.Color { color:canvas_rgb(ink) })
+        v.button_box("hit",label,.Fill,.Fill,hit,if play { .PlayRow(index) } else { .Action("more","$index") })
+    }
+}
+
+fn album_detail(s:Screen) -> bool {
+    s.detail && !s.grid && (s.section == "Albums" || s.section == "Artists")
+}
+
+fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str, covers:Covers,scroll:ListScroll) {
+    let ix = "${row.index}"
+    let active = selected == ix
+    let stripe = if line%2 == 0 { 0xf6f6f8u32 } else { 0xffffffu32 }
+    let background = canvas_rgb(if active { 0xdcdcdc } else { stripe })
+    let style = v.style(ui.Style { radius:6.0,bg:.Some(background) })
+    v.row_ix(line,ui.Box { h:ui.Sizing.fixed(50.0),pad:ui.Insets.xy(24.0,0.0) }) { mut v =>
+        v.row("track",ui.Box { h:.Fill,align:.Center,pad:ui.Insets.xy(10.0,0.0),gap:10.0,style }) { mut v =>
+            canvas_check(mut v,row,"track")
+            v.stack("song",ui.Box { h:.Fill }) { mut v =>
+                v.row("metadata",ui.Box { h:.Fill,align:.Center,gap:13.0 }) { mut v =>
+                    let tiny = width < 360.0
+                    if !tiny { draw_sleeve(mut v,row,36.0,false,covers) }
+                    let area = if tiny { width-159.0 } else { width-286.0 }
+                    if width >= 760.0 {
+                        canvas_label(mut v,"title",row.title,area*0.4-13.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
+                        canvas_label(mut v,"artist",row.artist,area*0.3-13.0,22.0,14.0,ui.FACE_REGULAR,0x48484d)
+                        canvas_label(mut v,"album",row.album,area*0.3-13.0,22.0,14.0,ui.FACE_REGULAR,0x48484d)
+                    } else {
+                        v.col("info",ui.Box { w:ui.Sizing.fixed(area-13.0) }) { mut v =>
+                            canvas_label(mut v,"title",row.title,area-13.0,21.0,14.0,ui.FACE_MEDIUM,0x202024)
+                            canvas_label(mut v,"by",row.subtitle,area-13.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
+                        }
+                    }
+                    if !tiny { canvas_label(mut v,"time",row.time,52.0,22.0,13.0,ui.FACE_REGULAR,0x68686f,.Right) }
+                }
+                canvas_target(mut v,row,"select",scroll)
+            }
+            song_button(mut v,"play","Play",row.index,active)
+            song_button(mut v,"more","More",row.index,active)
+        }
+    }
+}
+
+priv fn draw_library(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32) {
+    draw_with_covers(s,mut v,offset,selected,width,height,Covers {})
+}
+
+fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let g = library_geometry(s,width)
+    let limit = library_scroll_limit(s,width,height,notes)
+    let y = std.num.min(limit,std.num.max(0.0f32,offset))
+    let scroll = ListScroll { y,limit }
+    // Index 0 is the variable-height heading. Every other row has a known
+    // stride, so a jump to any page needs no prefix scan or per-item state.
+    let visible = grid_slots(g.top.to_f64(),g.stride.to_f64(),1,g.lines,y.to_f64(),height.to_f64())
+    let head = y < g.top
+    let first = if head { 0u64 } else { visible.first+1 }
+    let top = if head { -y } else { g.top+visible.first.to_f32()*g.stride-y }
+    let empty = g.count == 0
+    let footer = album_footer_height(s,notes) > 0.0
+    let show_footer = footer && visible.end == g.lines
+    let at = ui.ListAt { first,anchor:first,top,sticky:.None,
+        end:if empty { 2 } else if show_footer { visible.end+2 } else { visible.end+1 },
+        count:if empty { 2 } else if footer { g.lines+2 } else { g.lines+1 } }
+    // Pages arrive out of order. Map only visible slots, preserving the
+    // sparse response indices in each row's action payload.
+    let slots = Map.new<u64,u64>()
+    if s.continuous {
+        for i in 0..s.rows.len() {
+            let slot = if s.rows[i].slot == 0 { i } else { s.rows[i].slot }
+            if slot >= visible.first*g.columns && slot < visible.end*g.columns { slots.insert(slot,i) }
+        }
+    }
+    let bg = album_background(s,covers)
+    let ink = album_ink(bg)
+    let style = v.style(ui.Style { bg:.Some(bg),clip_children:true })
+    v.list("library",ui.Box { w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height),style },at) { mut v =>
+        if head { canvas_header(mut v,s,g,covers) }
+        if empty {
+            let hint = if s.restore_all { "Check the box above to restore the cleared songs." }
+            else if s.section == "Collection" && s.query.is_empty() {
+                "Check a song, album, or artist to add it here."
+            } else { "No matches in this section." }
+            canvas_label(mut v,"empty",hint,g.width,72.0,15.0,ui.FACE_REGULAR,0x727279,.Center)
+        }
+        for line in visible.first..visible.end {
+            if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers) }
+            else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll) }
+            else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll) }
+        }
+        if show_footer { album_footer(mut v,s,g.width,ink,notes) }
+    }
+    v.on_input() { move ev =>
+        match ev.kind {
+            .Wheel { dy,.. } => .Send(wheel_scroll(scroll,dy)),
+            _ => .Pass,
+        }
+    }
+}

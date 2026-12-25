@@ -1,0 +1,150 @@
+# Pocket desktop
+
+From the project root, run `POCKET_UI_TEST=1 ./build.sh`, then
+`open build/Pocket.app`. Close Pocket before replacing its bundle.
+
+Pocket uses Blood 0.0.22 `pkg/ui` and macOS SF Symbols. It opens a fictional
+library with a temporary Collection on first use. After sign-in it tries
+to reconnect silently at launch. **Sample Library** in the sidebar means
+the albums are fictional and have no artwork. Choose **Sign In to Plex…** for browser
+sign-in, Plex Home profile selection and a music library. **Connect to Plex**
+reuses the saved session. **Allow Plex Access** retries with Keychain
+interaction after a silent refusal. The legacy AppKit client uses separate credentials.
+
+Live mode requests visible artwork and metadata pages, streams supported
+originals through AVPlayer, and keeps a per-library collection under
+`~/Library/Application Support/Pocket Blood/`. The album background uses the
+average color of the decoded cover. Selected songs have a neutral highlight.
+Missing artwork uses a gray tile.
+
+**Search Library** in the sidebar searches artists, albums, songs, playlists
+and genres together. Open a card or choose **See All**, then **Back to
+Results** to return to the grouped matches. Clearing the sidebar field
+restores the original section and scroll position. The toolbar search still
+filters the current section. The Songs checkbox covers all matching songs,
+including those beyond the preview.
+
+The sidebar shows a mounted FAT or HFS+ iPod's name and available space,
+including devices connected before launch. A separate read-only monitor
+checks the macOS mount table every second, independently of Plex. Pocket
+automatically reads the library in the background and shows its name and
+song count. The library name stays visible during transfers even if Finder
+uses a different volume label. Disconnecting discards that snapshot. A pending recovery
+marker prevents automatic reads.
+
+The checkbox above a song list selects or clears the full list across
+pages, respecting the current search. A dash indicates partial or pending
+selection. In Collection, **Restore all** brings back the songs just
+cleared while you remain in that view. In the iPod library, checkboxes
+only change the pending removal selection.
+
+Click the iPod to open **Overview** and browse its own playlists, artists,
+albums, songs and genres. Switching libraries stops the current queue.
+Playing a device track uses a temporary local copy. The device library
+and its removal selection are separate from the Plex Collection. **Songs →
+No Plex Match** shows tracks without a Pocket ID in the current collection,
+including music added by other software. Matching is by saved ID only.
+
+**Back up the iPod before editing.** On a verified 5.5G iPod Video, edit
+the library name on Overview or select tracks to remove, then choose
+**Review Changes**. The confirmation identifies the iPod, new name and
+tracks to delete. Removing a song also removes it from iPod playlists.
+Finder’s volume name and the Plex library are unchanged. A new review is
+required if the device database changed. Keep the cable connected until
+the operation finishes. **Eject iPod** asks for confirmation and uses
+normal macOS ejection. It does not apply pending edits.
+
+To copy music, select songs in your Plex Collection and open the iPod’s
+**Overview → Review Additions**. Check the list, then choose **Add to iPod**.
+Pocket skips saved Plex IDs already on the device. Music added by other apps
+can appear as a duplicate. This operation never removes existing songs.
+Scroll through additions or removals in one list before confirming.
+After confirmation, Pocket returns to Plex. An animated panel above the
+player counts songs downloaded from Plex, converted or repackaged, and
+staged on the iPod. As soon as a song is ready, Pocket
+can stage it while later songs download and convert. Pocket starts with two
+audio downloads, staggers requests, raises concurrency after fast replies,
+and backs off when downloads fail or take eight seconds. Up to eight Plex
+copy requests, six conversions and two file copies can run at once. Songs
+can finish out of order; the final library follows the reviewed order.
+Keep the iPod connected from confirmation through finalization.
+Browse, search or play music while the copy runs. Click the animated panel
+or the iPod’s name in the sidebar to view details or cancel during preparation.
+Use **Back to Plex** to continue browsing. Collection edits made while
+browsing apply to future reviews.
+
+**Staged on iPod** counts temporary files. The songs appear in the iPod
+library together after finalization. If a download stops receiving bytes
+for 15 seconds, Pocket retries from the beginning of that song. Open the
+transfer panel to check whether Pocket is waiting for Plex. Each staged
+song frees another slot even if an earlier download is still pending.
+After a failed request, Pocket retries missing audio or artwork after 2, 5
+and 15 seconds. If retries run out or access is denied, open copy details
+to see the affected song and choose **Retry Downloads**. Quitting at this
+point saves progress but requires a fresh review on relaunch. Pocket keeps
+finished tracks and waits for every reviewed song before updating the library.
+If a helper stops during preparation, Pocket tries to save completed files
+for a new review. These files require a fresh **Add to iPod** confirmation
+with the same device, Plex library, song order and metadata.
+
+Closing during preparation lets the current file copies finish, removes
+the unpublished staging files from the iPod and saves all completed conversions,
+including songs that finished ahead of a stalled download,
+under `~/Library/Application Support/Pocket Blood/Paused`. On relaunch,
+Pocket resumes after reconnecting to the same Plex library and checking
+the iPod database, collection metadata, and saved file sizes. Incomplete
+songs are prepared again. Saved files are staged again without another
+download or conversion. **Cancel Copy** removes staged files and discards
+local progress. Wait for cleanup before disconnecting.
+
+Once the library is being finalized, closing hides the window and lets the
+transaction finish in the background. Pocket publishes the verified
+database once, after all songs have been staged. **Keep the cable
+connected until the update finishes.** A force quit, power loss or
+disconnect may require the recovery procedure in the device guide.
+
+When `SysInfo` is empty, Pocket can identify supported iPod Videos through
+Apple’s storage driver. Unknown models stay read-only. If
+macOS prompts for removable volume access, grant it to Pocket to read
+the iPod. See the [device guide](../device/README.md) for backup and recovery.
+
+Album pages show numbered titles and times. The footer shows the release
+date or year, song count, runtime and copyright when available. For paged
+albums, Pocket uses Plex's album duration if supplied and omits the runtime
+when only a partial track list is available.
+
+Playing a song leaves the Collection unchanged. For unsupported streams,
+Pocket downloads a temporary original. If AVAudioPlayer rejects it, Pocket runs the bundled file-only FFmpeg
+in the background and plays a temporary 256 kbps AAC copy. Skipping a track
+cancels pending conversion. The original on Plex stays untouched. See the
+[FFmpeg source and distribution notes](../audio/README.md#building-and-shipping-ffmpeg).
+
+The album Shuffle button starts shuffled playback. The bottom Shuffle button
+toggles the queue order without restarting the current track. Repeat cycles
+through one song (`repeat.1`), the whole queue (`repeat`), and off. Active
+modes have a blue circular background.
+
+Use the circular arrow beside Search to retry failed covers, reload the current Plex page and
+invalidate cached group memberships. A playlist edit can replace a song
+without changing the count. Refresh leaves your saved song IDs intact.
+
+Collection files are limited to 64 MiB on save and restore. Pocket refuses
+to load a symlink in place of a collection file. If a save fails, closing
+offers retry, continued editing, or explicit discard. An unexpected audio
+stop pauses the queue when the player cannot confirm the end of the track.
+
+Run `python3 ui/test.py` for the isolated mock account, thumbnail, silent audio,
+save, relaunch, approval, cancellation and unsafe-file checks. See [effect boundaries](../docs/effects.md)
+for the compiler-checked service requirements and failure types.
+After `./verify.sh`, run `POCKET_STRESS_COPY=1 POCKET_DEVICE_APP="$PWD/build/Pocket.app" python3 ui/test.py`
+to exercise 211 additions with two stalled requests, a restart and a failed download.
+
+To inspect an album without screen recording permissions, run:
+
+```sh
+POCKET_UI_SHOT="$PWD/build/detail.png" POCKET_UI_DETAIL=2 \
+  build/Pocket.app/Contents/MacOS/Pocket
+```
+
+Pocket renders one frame and exits. Omit `POCKET_UI_DETAIL` for the
+album grid. The sample library has gray placeholders and no playable audio.

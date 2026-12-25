@@ -1,0 +1,69 @@
+namespace plexcatalog
+
+test "Plex numbers can be strings, dates, or negative values" {
+    let row = std.json.decode<std.json.Value>(
+        "{\"index\":\"03/12\",\"year\":\"1999-02-10\",\"parentIndex\":-3,\"duration\":12,\"leafCount\":null}")?
+    assert metadata(row, "index") == 3
+    assert metadata(row, "year") == 1999
+    assert metadata(row, "parentIndex") == 0
+    assert metadata(row, "duration") == 12
+    assert metadata(row, "leafCount") == 0
+    assert !digits("03/12") && !digits("") && digits("03")
+}
+
+test "malformed metadata cannot overflow duration estimates or device fields" {
+    let row = std.json.decode<std.json.Value>(
+        "{\"index\":65536,\"year\":10000,\"parentIndex\":true,\"duration\":\"18446744073709551616\",\"leafCount\":1e30}")?
+    for key in ["index", "year", "parentIndex", "duration", "leafCount"] {
+        assert metadata(row, key) == 0
+    }
+    let limits = std.json.decode<std.json.Value>(
+        "{\"duration\":2147483647,\"year\":9999,\"index\":65535,\"leafCount\":10000000}")?
+    assert metadata(limits, "duration") == 2147483647
+    assert metadata(limits, "year") == 9999
+    assert metadata(limits, "index") == 65535
+    assert metadata(limits, "leafCount") == MAX_ROWS
+}
+
+test "invalid pagination cannot masquerade as a final page" {
+    for raw in ["-1", "true", "1.5", "\"3/4\"", "10000001", "\"18446744073709551615\""] {
+        let value = std.json.decode<std.json.Value>(raw)?
+        let rejected = try { page_number(value)?; false } catch { InvalidPage {} => true }
+        assert rejected
+    }
+}
+
+test "playlist joins preserve order and repeats across pages" {
+    let ids = Map.new<str,str>()
+    ids.insert("1", "first")
+    ids.insert("2", "second")
+    let rows = std.json.decode<Vec<std.json.Value>>(
+        "[{\"type\":\"track\",\"ratingKey\":2},{\"type\":\"track\",\"ratingKey\":\"1\"},
+          {\"type\":\"movie\",\"ratingKey\":2},{\"type\":\"track\",\"ratingKey\":3}]")?
+    let result = Vec.new<str>()
+    append_members(mut result, rows, ids)
+    append_members(mut result, rows, ids)
+    assert result == ["second", "first", "second", "first"]
+}
+
+test "unpaged directories are sliced at the requested offset, including past the end" {
+    let page = Page { Directory: [.Null, .Null] }
+    let last = window(page, 2, 1, 2, false)?
+    assert last.first == 1 && last.end == 2 && last.total == 2
+    let empty = window(page, 2, 4, 2, false)?
+    assert empty.first == empty.end && empty.next == 2
+}
+
+test "short nonterminal playlist pages fill only the remaining raw window" {
+    let r = Request { kind: "playlist", key: "5", section: "7", offset: 4, limit: 3, query: "", whole: false }
+    let first = std.json.decode<Page>("{\"offset\":4,\"totalSize\":10}")?
+    let a = window(first, 1, r.offset, r.limit, false)?
+    // The first row belongs to another library; no visible rows yet.
+    let out = Browse { nextOffset: a.next, total: a.total }
+    let remaining = remaining_rows(r, out.nextOffset)?
+    assert out.tracks.is_empty() && out.nextOffset == 5 && remaining == 2
+    let second = std.json.decode<Page>("{\"offset\":\"5\",\"totalSize\":\"10\"}")?
+    let b = window(second, 3, out.nextOffset, remaining, false)?
+    assert b.end == 2 && b.next == 7 && b.next < b.total
+    assert remaining_rows(r, b.next)? == 0
+}

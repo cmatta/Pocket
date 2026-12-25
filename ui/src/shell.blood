@@ -1,0 +1,666 @@
+namespace pocket
+
+struct Location {
+    section: str, query: str = "", artist: Option<u64> = .None, group: Option<u64> = .None,
+    y: f32 = 0.0, artist_y: f32 = 0.0, group_y: f32 = 0.0
+}
+
+struct Desktop {
+    find:LibrarySearch = LibrarySearch {}, copy_status:str = "",
+    transfer:TransferDisplay = TransferDisplay {}, transfer_tick:u64 = 0,
+    device_name:str = "", device_status:str = "",
+    cleared:Vec<u64> = [], cleared_query:str = "", batch:SongBatch = SongBatch {},
+    pod:PodState = PodState {},
+    device:DeviceNotice = DeviceNotice {},
+    session:Session = Session {}, remote:Remote = Remote {}, signin:SignIn = SignIn {},
+    covers:Covers = Covers {}, playback:PlayerQueue = PlayerQueue {}, scratch:str = "",
+    deck: Deck = Deck {},
+    menu: Option<u64> = .None, info: bool = false,
+    core: State, model: Screen, place: Location, saved: Map<str,Location>,
+    selected: str = "", status: str = "Sample library", links: Vec<SectionLink>
+}
+
+fn preview_matches(name: str, q: str) -> bool {
+    q.is_empty() || std.text.ascii_lower_str(name).replace("é","e").contains(q)
+}
+
+fn preview_screen(mut s: State, place: Location, exclude:Set<str> = Set.new()) -> Screen {
+    s.section = place.section.clone()
+    s.group = place.group
+    s.artist = place.artist
+    s.query = place.query.clone()
+    let q = std.text.ascii_lower_str(s.query).replace("é","e")
+    let items: Vec<u64> = []
+    if s.group is .Some(i) {
+        items = groups(s)[i].tracks.clone()
+    } else if grid(s) {
+        let list = groups(s)
+        for i in 0..list.len() {
+            if s.artist is .Some(a) {
+                if list[i].subtitle == s.lib.artists[a].title { items.push(i) }
+            } else if preview_matches(list[i].title,q) || preview_matches(list[i].subtitle,q) { items.push(i) }
+        }
+    } else {
+        for i in 0..s.lib.tracks.len() {
+            let t = s.lib.tracks[i]
+            if !exclude.is_empty() && exclude.contains(t.id) { continue }
+            if s.section == "Collection" && !s.chosen.contains(t.id) { continue }
+            if preview_matches(t.title,q) || preview_matches(t.artist,q) || preview_matches(t.album,q) { items.push(i) }
+        }
+    }
+    s.results = move items
+    screen(s)
+}
+
+fn preview_state() -> Desktop {
+    let core = initial()
+    core.lib = organize(sample())
+    core.loaded = true
+    let place = Location { section:"Albums" }
+    let model = preview_screen(mut core,place)
+    Desktop { core:move core, model:move model, place:move place, saved:Map.new(), links:interface_spec().links.clone() }
+}
+
+fn preview_action(mut d: Desktop, action: str, arg: str) {
+    let i = try { number(arg)? } catch { std.json.Bad { .. } => 0u64 }
+    d.menu = .None
+    if action == "dismiss" { return }
+    if (action == "more" || action == "info") && i < d.core.results.len() && !d.model.grid {
+        d.menu = .Some(i)
+        d.info = action == "info"
+        return
+    }
+    if action == "section" {
+        if d.place.section == arg { return }
+        d.saved.insert(d.place.section.clone(),d.place.clone())
+        d.place = d.saved.lookup(arg) ?? Location { section:arg.clone() }
+    } else if action == "search" {
+        d.place = Location { section:d.place.section.clone(), query:arg.clone() }
+    } else if action == "open" && i < groups(d.core).len() {
+        if d.place.section == "Artists" && d.place.artist.is_none() {
+            d.place.artist_y = d.place.y
+            d.place.artist = .Some(i)
+        } else {
+            d.place.group_y = d.place.y
+            d.place.group = .Some(i)
+        }
+        d.place.y = 0.0
+    } else if action == "back" {
+        if d.place.group.is_some() { d.place.group = .None; d.place.y = d.place.group_y }
+        else { d.place.artist = .None; d.place.y = d.place.artist_y }
+    } else if action == "group" && i < groups(d.core).len() {
+        let tracks = groups(d.core)[i].tracks.clone()
+        toggle(d.core.lib,mut d.core.chosen,tracks)
+    } else if action == "artist" && d.place.artist.is_some() {
+        toggle(d.core.lib,mut d.core.chosen,d.core.lib.artists[d.place.artist ?? 0].tracks)
+    } else if action == "track" && i < d.core.results.len() {
+        toggle(d.core.lib,mut d.core.chosen,[d.core.results[i]])
+    } else if action == "select" {
+        d.selected = arg.clone()
+        return
+    } else {
+        d.status = "Playback and sync are off in this preview."
+        return
+    }
+    d.selected = ""
+    if d.pod.active { pod_render(mut d) }
+    else { d.model = preview_screen(mut d.core,d.place); list_header(mut d) }
+}
+
+fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
+    let width = (v.width()-205.0).max(220.0)
+    let height = (v.height()-130.0-transfer_height(d)).max(100.0)
+    let ink = ui.Color.srgb(32,32,36,1.0)
+    let muted = ui.Color.srgb(100,100,108,1.0)
+    let pink = ui.Color.srgb(218,36,79,1.0)
+    let base = ui.Style.plain().with_color(ink).with_font(ui.Font.sized(14.0,ui.FACE_MEDIUM))
+    let surface = v.style(base.with_bg(ui.Color.srgb(255,255,255,1.0)))
+    let rail = v.style(base.with_bg(ui.Color.srgb(242,242,245,1.0)))
+    let small = v.style(base.with_color(muted).with_font(ui.Font.sized(12.0,ui.FACE_MEDIUM)))
+    let nav = base.with_radius(8.0).with_hover_bg(ui.Color.srgb(231,231,235,1.0)).with_pad_xy(12.0,8.0)
+    let idle = v.style(nav)
+    let active = v.style(nav.with_color(pink).with_bg(ui.Color.srgb(252,220,229,1.0)))
+    let field = v.style(base.with_radius(8.0).with_bg(ui.Color.srgb(243,243,246,1.0)).with_pad_xy(12.0,6.0))
+    if d.session.closing {
+        v.col("unsaved",ui.Box { h:.Fill,style:surface,align:.Center,justify:.Center,gap:12.0 }) { mut v =>
+            canvas_label(mut v,"title","Your collection couldn’t be saved",490.0,36.0,22.0,ui.FACE_SEMIBOLD,0x212124,.Center)
+            v.text("warning","Check storage and permissions. Discarding loses your latest changes.",small)
+            v.row("options",ui.Box { w:.Fixed(480.0),justify:.Center,gap:10.0 }) { mut v =>
+                v.button_styled("cancel","Keep Editing",idle,.Action("edit",""))
+                v.button_styled("discard","Discard and Quit",idle,.Action("discard",""))
+                v.button_styled("save","Retry Save",active,.Action("save",""))
+            }
+        }
+        return
+    }
+    if d.menu.is_some() { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
+    else if !d.signin.active {
+        if !d.find.query.is_empty() {
+            v.key(.Escape,ui.Mods {},.Action("find",""))
+            v.key(.Char { ch:91 },ui.Mods { cmd:true },.Action("back",""))
+        } else if d.model.detail { v.key(.Char { ch:91 },ui.Mods { cmd:true },.Action("back","")) }
+        if d.session.live || d.pod.active {
+            v.key(.Right,ui.Mods { cmd:true },.Action("next",""))
+            v.key(.Left,ui.Mods { cmd:true },.Action("previous",""))
+        }
+    }
+    v.row("shell",ui.Box { h:.Fill, style:surface }) { mut v =>
+        if d.pod.active { ipod_sidebar(d,mut v) }
+        else {
+        v.col("sidebar",ui.Box { w:.Fixed(205.0), h:.Fill, gap:4.0, style:rail }.with_pad_all(14.0)) { mut v =>
+            v.spacer("top",.Fixed(1.0),.Fixed(if v.height() < 620.0 { 4.0 } else { 18.0 }))
+            v.text("library","  Library",small)
+            if !d.signin.active { library_search_field(mut v,d.find.query,base,muted) }
+            for link in d.links {
+                let name = link.name
+                let current = name == d.place.section && !showing_results(d.find)
+                let style = if current { active } else { idle }
+                let color = if current { pink } else { ink }
+                v.stack(name,ui.Box { h:.Fixed(34.0) }) { mut v =>
+                    v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0,style }) { mut v =>
+                        v.system_symbol("icon",link.icon,19.0,15.0,0u8,.Color { color:pink })
+                        v.text("title",name,v.style(base.with_color(color)))
+                    }
+                    let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                        radius:8.0,hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
+                    v.button_box("choose",name,.Fill,.Fill,hit,.Action("section",name.clone()))
+                }
+            }
+            v.spacer("space",.Fixed(1.0),.Fill)
+            device_sidebar(mut v,sidebar_notice(d))
+            if d.session.saveError {
+                v.button_box("retry","Retry Save",.Fill,.Fixed(34.0),active,.Action("save",""))
+            } else if !d.session.live && d.copy_status.is_empty() && (d.session.connect || d.session.handshake != 0) {
+                v.button_box("cancel","Cancel",.Fill,.Fixed(34.0),idle,.Action("demo",""))
+            } else if !d.session.live && d.copy_status.is_empty() && !d.signin.active {
+                let label = if d.session.needsApproval { "Allow Plex Access" } else { "Connect to Plex" }
+                v.button_box("connect",label,.Fill,.Fixed(34.0),active,.Action("connect",""))
+                v.button_box("login","Sign In to Plex…",.Fill,.Fixed(34.0),idle,.Action("login",""))
+            }
+            v.text("user",if d.session.live { "Plex  ·  Connected" } else { "Sample Library" },small)
+        }
+        }
+        if d.pod.active && d.pod.page != "Library" {
+            ipod_view(d,mut v,width,height+130.0)
+        } else {
+        v.col("main",ui.Box { h:.Fill }) { mut v =>
+            v.row("toolbar",ui.Box { h:.Fixed(54.0),gap:12.0,align:.Center }.with_pad_xy(24.0,8.0)) { mut v =>
+                if showing_results(d.find) {
+                    canvas_label(mut v,"results","Search Results",width-144.0,36.0,24.0,ui.FACE_BOLD,0x202024)
+                    v.button_box("done","Done",.Fixed(84.0),.Fixed(32.0),idle,.Action("find",""))
+                } else {
+                if search_back(d) {
+                    canvas_button(mut v,"results","Back to Results",.Action("findBack",""),148.0,32.0)
+                } else if d.model.detail {
+                    canvas_button(mut v,"back","Back to ${d.model.back}",.Action("back",""),148.0,32.0)
+                }
+                v.row("searchBar",ui.Box { w:.Fixed(290.0),h:.Fixed(34.0),style:field,align:.Center,gap:6.0 }) { mut v =>
+                    v.system_symbol("icon","magnifyingglass",16.0,13.0,1u8,.Color { color:muted })
+                    let input = v.style(base.with_bg(ui.Color.clear()))
+                    let query = d.session.query ?? d.place.query
+                    v.field("search","Search ${d.place.section}",query,ui.FieldSpec { h:.Fixed(22.0),style:input },
+                        |move q| .Action("search",move q))
+                    if !query.is_empty() {
+                        v.stack("clearSearch",ui.Box { w:.Fixed(22.0),h:.Fixed(22.0) }) { mut v =>
+                            v.system_symbol("icon","xmark.circle.fill",22.0,15.0,1u8,.Color { color:muted })
+                            let hit = v.style(ui.Style { radius:11.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                                hover_bg:.Some(ui.Color.from_rgb(0x25252b,0.08)) })
+                            v.button_box("clear","Clear search",.Fill,.Fill,hit,.Action("search",""))
+                        }
+                    }
+                }
+                if d.pod.active {
+                    canvas_label(mut v,"mode",if d.pod.writable { "Select for removal" } else { "Read only" },
+                        155.0,28.0,13.0,ui.FACE_MEDIUM,0x68686f)
+                    if d.pod.comparing && d.place.section == "Songs" {
+                        v.button_box("filter",if d.pod.unmatched { "Show All Songs" } else { "No Plex Match" },
+                            .Fixed(145.0),.Fixed(32.0),if d.pod.unmatched { active } else { idle },.Action("podFilter",""))
+                    }
+                } else if d.session.live && d.core.section != "Collection" {
+                    deck_button(mut v,"refresh","Refresh from Plex","arrow.clockwise",15.0,
+                        if d.remote.members == 0 && d.remote.play_job == 0 { .Normal } else { .Disabled })
+                }
+                }
+            }
+            let notes = album_notes(d,width)
+            v.stack("content",ui.Box { h:.Fixed(height) }) { mut v =>
+                if d.signin.active { draw_signin(d,mut v,width,height) }
+                else if showing_results(d.find) {
+                    draw_search(d,mut v,width,height)
+                    if d.menu is .Some(i) && i < d.find.songs.len() { song_options(d,mut v,i,width,height) }
+                }
+                else {
+                    draw_with_covers(d.model,mut v,d.place.y,d.selected,width,height,d.covers,notes)
+                    draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
+                    if d.menu is .Some(i) {
+                        if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
+                    }
+                }
+            }
+            if d.transfer.total > 0 { library_transfer(mut v,d,width,notes) }
+            draw_deck(d.deck,mut v,width,if d.session.message.is_empty() { d.status } else { d.session.message },
+                d.model.summary,d.playback.shuffled,d.core.repeat,d.covers)
+        }
+        }
+    }
+}
+
+fn desktop_action(mut d:Desktop,action:str,arg:str) {
+    if d.session.closing {
+        if action == "edit" { d.session.closing = false }
+        if action == "discard" { d.session.discard = true }
+        if action == "save" { d.session.saveError = false }
+        return
+    }
+    d.session.viewport_dirty = true
+    if action == "demo" && !d.copy_status.is_empty() { return }
+    if !d.pod.active && !d.signin.active && search_action(mut d,action,arg) { return }
+    if action == "listAll" { list_all(mut d); return }
+    if action == "section" || action == "search" || action == "refresh" || action == "podOpen" ||
+       action == "page" || action == "track" || action == "demo" {
+        if d.batch.job != 0 { batch_stop(mut d,"") }
+        if action == "refresh" { d.batch = SongBatch {} }
+    }
+    if d.pod.active { pod_action(mut d,action,arg); return }
+    if action == "podOpen" {
+        if !d.copy_status.is_empty() { d.pod.enter = true; return }
+        if d.remote.members != 0 {
+            d.status = "Wait for Plex to finish updating your collection, then open the iPod."
+            return
+        }
+        if !d.device.mount.is_empty() && !d.device.identity.is_empty() && !d.signin.active &&
+           !d.session.dirty && !d.session.connect && d.session.handshake == 0 { d.pod.enter = true }
+        return
+    }
+    if action == "shuffleMode" || action == "repeat" {
+        playback_action(mut d,action,arg)
+    } else if d.signin.active || action == "login" {
+        d.session.message = ""
+        signin_action(mut d,action,arg)
+    } else if action == "connect" {
+        d.session.connect = true
+        d.session.approve = d.session.needsApproval
+    } else if action == "demo" {
+        d.session.connect = false
+        if !d.session.dirty { d.session.disconnect = true }
+    } else if action == "save" { d.session.saveError = false }
+    else if !d.session.live || action == "more" || action == "dismiss" || action == "info" {
+        preview_action(mut d,action,arg)
+    } else if action == "previous" || action == "next" || action == "pause" || action == "seek" {
+        playback_action(mut d,action,arg)
+    } else if action == "search" {
+        d.session.changed = 0
+        d.menu = .None
+        if arg.is_empty() {
+            d.session.query = .None
+            remote_action(mut d,"search","")
+        } else { d.session.query = .Some(arg.clone()) }
+    } else {
+        d.menu = .None
+        if action == "refresh" { retry_failed_covers(mut d.covers) }
+        if action == "section" || action == "back" || action == "open" { d.session.query = .None }
+        remote_action(mut d,action,arg)
+    }
+}
+
+fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
+    match move msg {
+        .PlayGroup => desktop_action(mut d,"playGroup","0"),
+        .ShuffleGroup => desktop_action(mut d,"shuffleGroup","0"),
+        .PlayRow(i) => desktop_action(mut d,"play","$i"),
+        .Action(action,arg) => desktop_action(mut d,action,arg),
+        .Scroll(y) => {
+            if showing_results(d.find) { d.find.y = y.max(0.0) } else { d.place.y = y.max(0.0) }
+            d.session.viewport_dirty = true
+            d.menu = .None
+        },
+    }
+}
+
+fn route_desktop(mut d: Desktop, move msg: UiMsg, move cmds: ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> {
+    desktop_on(mut d,move msg,mut cmds)
+    move cmds
+}
+
+struct Launch {
+    home:str, helper:str, scratch:str, shot:Option<str>, album:Option<str>
+}
+
+fn prepare_desktop() -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno } {
+    let home = std.sys.home_dir() ?? ""
+    let helper = sibling_worker()?
+    let scratch = std.os.temp_dir(std.sys.temp_dir(),"Pocket")?
+    Launch { home:move home, helper:move helper, scratch:move scratch,
+        shot:std.sys.Env.var_non_empty("POCKET_UI_SHOT"), album:std.sys.Env.var_non_empty("POCKET_UI_DETAIL") }
+}
+
+fn run_desktop(config:Launch) -> u8
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio } {
+    let shot = config.shot
+    let host = ui.Window.open(1120.0,740.0,"Pocket",ui.tokens.Theme.Light,
+        .Standard { min_w_pt:900.0,min_h_pt:560.0 })
+    if !host.is_open() { return 2u8 }
+    defer host.close()
+    let scene = ui.Scene.new<UiMsg>(1120.0,740.0)
+    let d = preview_state()
+    let helper = config.helper
+    let home = config.home
+    let scratch = config.scratch
+    d.scratch = scratch.clone()
+    let link:Option<Connection> = .None
+    let monitor:Option<Connection> = if shot.is_none() { watch_devices(helper) } else { .None }
+    let parked:Option<Desktop> = .None
+    let background:Option<Desktop> = .None
+    let warm:Option<Desktop> = .None
+    let resume_checked = ""
+    let finishing = false
+    let draining = false
+    let device_job:Option<Connection> = .None
+    let prep_job = PrepJobs {}
+    let task:Option<std.sys.IoChild> = .None
+    let decoder:Option<std.sys.IoChild> = .None
+    let clock = std.time.Timer.start()
+    let result = 0u8
+    let last_width = 0.0f32
+    let last_height = 0.0f32
+    if shot.is_none() && saved_preview(home) { d.session.connect = true }
+    if shot.is_some() {
+        if config.album is .Some(album) {
+            preview_action(mut d,"open",album)
+            preview_action(mut d,"track","0")
+            preview_action(mut d,"select","2")
+        }
+    }
+    let empty = ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 }
+    let events = [empty,empty,empty,empty,empty,empty,empty,empty]
+    loop {
+        if monitor.take() is .Some(watcher) {
+            for line in poll_replies(mut watcher) {
+                let next = device_notice(line)
+                if next != d.device { update_device(mut d,move next); scene.invalidate() }
+            }
+            if watcher.disconnected {
+                close_worker(move watcher)
+                update_device(mut d,DeviceNotice {})
+                scene.invalidate()
+            }
+            else if std.mem.replace(mut monitor,.Some(move watcher)) is .Some(old) { close_worker(move old) }
+        }
+        let committing = pod_committing(d.pod) || (background is .Some(copy) && pod_committing(copy.pod))
+        if finishing && !committing { break }
+        if !d.pod.active && background.is_none() && preload_step(mut d,mut warm,mut device_job,helper,clock.elapsed_ms()) {
+            scene.invalidate()
+        }
+        if !finishing && !draining && (d.transfer.total > 0 || pod_copying(d.pod)) {
+            d.transfer_tick = clock.elapsed_ms()
+            scene.invalidate()
+        }
+        let frame = scene.step_host_with(d,mut host,desktop_draw)
+        let _ = host.present(mut scene,frame,false)
+        if shot is .Some(path) { result = if host.screenshot(path) { 0u8 } else { 3u8 }; break }
+        let wait = if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
+        let quit = false
+        if !host.poll_inputs_with(wait,mut events,mut scene,mut d,ui.OutlineText {},desktop_draw,route_desktop) {
+            quit = true
+            scene.quit = false
+            scene.invalidate()
+        }
+        if draining {
+            if !stage_drained(mut device_job) { continue }
+            draining = false
+            quit = true
+        }
+        if !finishing && (quit || (d.session.closing && (d.session.discard || !d.session.saveError))) &&
+           close_ready(mut d,home) {
+            if pod_committing(d.pod) || (background is .Some(copy) && pod_committing(copy.pod)) {
+                finishing = true
+                host.set_visible(false)
+            } else if device_job.is_some() && (pod_preparing(d.pod) ||
+                       (background is .Some(copy) && pod_preparing(copy.pod))) {
+                if background is .Some(copy) { cancel_downloads(copy.pod.prep,mut link,mut prep_job) }
+                else { cancel_downloads(d.pod.prep,mut link,mut prep_job) }
+                stage_cancel(mut device_job)
+                draining = true
+                host.set_visible(false)
+                continue
+            } else if background.take() is .Some(copy) {
+                copy.device = d.device.clone()
+                if checkpoint_copy(mut copy,d.session.scope,home,mut link,mut prep_job) { break }
+                d.copy_status = ""
+                d.transfer = TransferDisplay {}
+                d.status = copy.pod.message.clone()
+            } else if parked is .Some(plex) {
+                if checkpoint_copy(mut d,plex.session.scope,home,mut link,mut prep_job) { break }
+            } else { break }
+            if !finishing { host.set_visible(true) }
+            d.session.closing = false
+            d.session.discard = false
+            scene.invalidate()
+        }
+        if d.session.live && !d.session.dirty && !d.signin.active && !d.pod.active &&
+           d.remote.members == 0 && !d.session.disconnect && warm is .Some(reader) && reader.core.loaded {
+            let key = resume_key(d.session.scope,reader.pod.token)
+            if key != resume_checked {
+                resume_checked = key.clone()
+                if resume_copy(mut warm,d,home,key) { d.pod.enter = true }
+            }
+        }
+        if d.pod.enter {
+            d.pod.enter = false
+            if background.is_some() && (d.session.dirty || d.remote.members != 0) {
+                d.status = "Wait for Plex to finish updating your collection, then open the iPod."
+            }
+            if !d.device.identity.is_empty() && !d.session.dirty && !d.signin.active && d.remote.members == 0 {
+                cancel_decoder(mut decoder)
+                stop_playback(mut d)
+                if link.take() is .Some(worker) {
+                    send_pending(mut d,mut worker)
+                    if std.mem.replace(mut link,.Some(move worker)) is .Some(old) { close_worker(move old) }
+                }
+                let fresh = if background.take() is .Some(copy) {
+                    d.copy_status = ""
+                    d.transfer = TransferDisplay {}
+                    copy.device = d.device.clone()
+                    move copy
+                } else if warm.take() is .Some(reader) {
+                    reader.device = d.device.clone()
+                    if !reader.pod.begin_copy {
+                        pod_collection(mut reader.pod,d)
+                        if reader.core.loaded { pod_compare(mut reader.pod,d.core.chosen) }
+                    }
+                    move reader
+                } else { pod_desktop(d) }
+                d.device_status = ""
+                parked = .Some(std.mem.replace(mut d,move fresh))
+                scene.invalidate()
+            }
+        }
+        if d.pod.active && d.pod.begin_copy {
+            if parked is .Some(plex) {
+                claim_failed_copy(mut d,plex,home)
+                d.pod.prep.scope = plex.session.scope.clone()
+            }
+            d.pod.begin_copy = false
+            d.pod.leave = true
+            if device_job.take() is .Some(job) { close_worker(move job) }
+            d.pod.running = .Idle
+            cancel_decoder(mut decoder)
+            stop_playback(mut d)
+            clear_covers(mut d,mut host)
+        }
+        if d.pod.active && d.pod.leave && pod_copying(d.pod) && parked.take() is .Some(plex) {
+            d.pod.leave = false
+            return_device(mut plex,d)
+            plex.copy_status = d.pod.message.clone()
+            plex.transfer = transfer_display(d.pod)
+            plex.session.viewport_dirty = true
+            background = .Some(std.mem.replace(mut d,move plex))
+            scene.invalidate()
+        }
+        if d.pod.active {
+            if d.device.identity != d.pod.identity || d.device.mount != d.pod.mount { d.pod.leave = true }
+            if d.pod.leave && !pod_copying(d.pod) && !pod_committing(d.pod) {
+                cancel_downloads(d.pod.prep,mut link,mut prep_job)
+                if device_job.take() is .Some(job) { close_worker(move job) }
+                cancel_decoder(mut decoder)
+                stop_playback(mut d)
+                clear_covers(mut d,mut host)
+                let cleaned = try { std.sys.Fs.remove_tree(d.scratch)?; true } catch {
+                    std.sys.IoError { kind:.NotFound } => true, std.sys.IoError { .. } => false
+                }
+                if parked.take() is .Some(previous) {
+                    return_device(mut previous,d)
+                    d = move previous
+                }
+                if !cleaned { d.status = "Temporary iPod files will be cleaned up at quit." }
+                d.session.viewport_dirty = true
+                scene.invalidate()
+                continue
+            }
+            if pod_preparing(d.pod) {
+                if parked.take() is .Some(previous) {
+                    if copy_step(mut d,mut previous,mut link,mut prep_job,mut device_job,helper,clock.elapsed_ms(),home) {
+                        scene.invalidate()
+                    }
+                    if !pod_copying(d.pod) {
+                        pod_collection(mut d.pod,previous)
+                        pod_compare(mut d.pod,previous.core.chosen)
+                    }
+                    parked = .Some(move previous)
+                }
+                continue
+            }
+            if d.pod.command != .Idle {
+                cancel_decoder(mut decoder)
+                stop_playback(mut d)
+                clear_covers(mut d,mut host)
+            }
+            if parked is .Some(previous) {
+                let adding = pod_copying(d.pod)
+                if pod_step(mut d,mut device_job,helper,clock.elapsed_ms(),previous.core.chosen) { scene.invalidate() }
+                // Re-read the Plex selection only after the reviewed write has finished.
+                if adding && !pod_copying(d.pod) { pod_collection(mut d.pod,previous) }
+            }
+            if !d.pod.busy && d.pod.page == "Library" {
+                let width = (scene.draft.vw-205.0).max(695.0)
+                let height = (scene.draft.vh-130.0).max(430.0)
+                if d.session.viewport_dirty || cover_ready(d.covers) || last_width != width || last_height != height {
+                    last_width = width
+                    last_height = height
+                    d.session.viewport_dirty = false
+                    cover_step(mut d,mut host,width,height)
+                    scene.invalidate()
+                }
+            }
+            if decoder_step(mut d,mut decoder,helper) { scene.invalidate() }
+            if playback_step(mut d) { scene.invalidate() }
+            continue
+        }
+        if d.signin.active || task.is_some() {
+            let before = d.signin.stage
+            if signin_step(mut d,mut task,helper) { d.session.connect = true }
+            if !d.signin.active || d.signin.stage != before { scene.invalidate() }
+        }
+        if d.session.connect && link.is_none() {
+            d.session.connect = false
+            let child = try { Option.Some(connect_worker(helper,d.session.approve)?) } catch { std.sys.IoError { .. } => .None }
+            if std.mem.replace(mut link,move child) is .Some(old) { close_worker(move old) }
+            if link.is_some() {
+                d.session.message = "Connecting to Plex…"
+                d.session.authorizing = d.session.approve
+                let command:WorkerRequest = if d.session.approve { .Authorize } else { .Scope }
+                d.session.handshake = request(mut d,move command)
+            } else { d.session.message = "Could not start the Plex helper." }
+            scene.invalidate()
+        }
+        if d.session.live {
+            if search_tick(mut d,clock.elapsed_ms()+1) { scene.invalidate() }
+            if d.session.query is .Some(q) {
+                let now = clock.elapsed_ms()+1
+                if d.session.changed == 0 { d.session.changed = now }
+                if now >= d.session.changed+240 {
+                    let query = q.clone()
+                    d.session.query = .None
+                    remote_action(mut d,"search",query)
+                    d.session.viewport_dirty = true
+                    scene.invalidate()
+                }
+            }
+            let width = (scene.draft.vw-205.0).max(695.0)
+            let height = (scene.draft.vh-130.0).max(430.0)-transfer_height(d)
+            let ready = cover_ready(d.covers)
+            if ready { scene.invalidate() }
+            if d.session.viewport_dirty || last_width != width || last_height != height || ready {
+                last_width = width
+                last_height = height
+                d.session.viewport_dirty = false
+                if !showing_results(d.find) { remote_viewport(mut d,width,height) }
+                cover_step(mut d,mut host,width,height)
+            }
+            if decoder_step(mut d,mut decoder,helper) { scene.invalidate() }
+            if playback_step(mut d) { scene.invalidate() }
+        }
+        if background_step(mut d,mut background,mut link,mut prep_job,mut device_job,helper,clock.elapsed_ms(),home) {
+            scene.invalidate()
+        }
+        // During preparation copy_step drains and dispatches both kinds of reply.
+        let downloading = background is .Some(copy) && pod_preparing(copy.pod) && copy.pod.prep.stopping.is_empty()
+        if !downloading && link.take() is .Some(worker) {
+            send_pending(mut d,mut worker)
+            for line in poll_replies(mut worker) {
+                if d.session.disconnect { break }
+                receive_line(mut d,line,home)
+                d.session.viewport_dirty = true
+                scene.invalidate()
+            }
+            if d.session.disconnect { close_worker(move worker) }
+            else if std.mem.replace(mut link,.Some(move worker)) is .Some(old) { close_worker(move old) }
+        }
+        if d.session.dirty && !d.session.saveError { save_pending(mut d,home); scene.invalidate() }
+        if d.session.disconnect && !d.session.dirty {
+            let message = d.session.message.clone()
+            let approval = d.session.needsApproval
+            cancel_decoder(mut decoder)
+            stop_playback(mut d)
+            clear_covers(mut d,mut host)
+            let device = d.device.clone()
+            let name = std.mem.take(mut d.device_name)
+            let status = std.mem.take(mut d.device_status)
+            let progress = std.mem.take(mut d.copy_status)
+            let display = d.transfer
+            d = preview_state()
+            d.transfer = display
+            d.copy_status = move progress
+            d.device_name = move name
+            d.device_status = move status
+            d.device = move device
+            d.scratch = scratch.clone()
+            d.session.message = move message
+            d.session.needsApproval = approval
+            scene.invalidate()
+        }
+    }
+    if move link is .Some(worker) { close_worker(move worker) }
+    if move monitor is .Some(watcher) { close_worker(move watcher) }
+    if move device_job is .Some(job) { close_worker(move job) }
+    finish_prep(move prep_job)
+    if parked.take() is .Some(previous) { clear_covers(mut previous,mut host) }
+    if move task is .Some(child) { std.sys.IoChild.abort(move child) }
+    if move decoder is .Some(child) { std.sys.IoChild.abort(move child) }
+    stop_playback(mut d)
+    clear_covers(mut d,mut host)
+    result
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio } {
+        let config = try { prepare_desktop()? } catch {
+            std.sys.IoError { .. } => return 5u8,
+            std.os.Errno { .. } => return 4u8,
+        }
+        let result = run_desktop(config)
+        try { std.sys.Fs.remove_tree(config.scratch)? } catch { std.sys.IoError { .. } => return 6u8 }
+        result
+    }
+}

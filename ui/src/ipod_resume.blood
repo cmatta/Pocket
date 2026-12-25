@@ -1,0 +1,153 @@
+namespace pocket
+
+// Only a normal close allows automatic resumption. Failed copies live in a
+// separate directory and require fresh confirmation. Never load paths or commands.
+@derive(std.Json)
+struct CopyCheckpoint {
+    key:str, order:Vec<str>, metadata:str, sizes:Vec<u64>, mp3:Vec<bool>
+}
+
+fn resume_key(scope:str,token:str) -> str {
+    std.enc.hex_32(std.crypto.sha256("${scope.len()}:$scope:$token"))
+}
+
+fn resume_root(home:str) -> str { "$home/Library/Application Support/Pocket Blood/Paused" }
+
+fn paused_audio(dir:str,i:u64,mp3:bool) -> str {
+    if mp3 { "$dir/ready-$i.mp3" } else { "$dir/ready-$i.m4a" }
+}
+
+fn pause_copy(d:Desktop,home:str,scope:str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = resume_key(scope,d.pod.token)
+    let dir = if d.pod.prep.save_failure { "${resume_root(home)}/failed-$key" }
+              else { "${resume_root(home)}/$key" }
+    let stage = "${d.scratch}/paused"
+    std.sys.Fs.make_dir_all(resume_root(home))?
+    std.sys.Fs.create_dir_mode(stage,0o700)?
+    let saved = CopyCheckpoint { key:key.clone(),order:[],sizes:[],mp3:[],
+        metadata:std.enc.hex_32(std.crypto.sha256(std.json.encode(d.pod.additions))) }
+    let covers = Set.new<str>()
+    for t in d.pod.additions { saved.order.push(t.id.clone()) }
+    let base = d.pod.prep.ready.len()
+    for i in 0..base+d.pod.prep.pending.len() {
+        let row = if i < base { d.pod.prep.ready[i].clone() } else {
+            let job = d.pod.prep.pending[i-base]
+            if job.path.is_empty() { continue }
+            let track = addition_row(d.pod.additions[i],d.pod.prep.folder,job.cover_index)
+            track.path = job.path.clone()
+            move track
+        }
+        // A zero size marks a missing slot, never a usable audio file.
+        while saved.sizes.len() < i {
+            saved.sizes.push(0)
+            saved.mp3.push(false)
+        }
+        let mp3 = row.path.ends_with(".mp3")
+        saved.mp3.push(mp3)
+        saved.sizes.push(std.sys.Fs.stat(row.path)?.len)
+        std.sys.Fs.rename(row.path,paused_audio(stage,i,mp3))?
+        if !row.art.is_empty() && covers.insert(row.art.clone()) {
+            std.sys.Fs.rename(row.art,thumbnail_path(stage,i))?
+        }
+    }
+    std.sys.Fs.write_atomic("$stage/copy.json",std.json.encode(saved))?
+    std.sys.Fs.rename(stage,dir)?
+}
+
+fn restore_copy(mut reader:Desktop,plex:Desktop,dir:str,key:str) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError,std.json.Bad,std.Malformed } {
+    if !preload_matches(reader,plex.device) || !reader.core.loaded || !plex.session.live ||
+       reader.pod.token.is_empty() || key != resume_key(plex.session.scope,reader.pod.token) { return false }
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { return false }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/copy.json",COLLECTION_LIMIT)?
+    let saved = std.json.decode<CopyCheckpoint>(data.into_str()?)?
+    if saved.key != key || saved.mp3.len() != saved.sizes.len() || saved.sizes.len() > saved.order.len() {
+        return false
+    }
+    let confirmed = reader.pod.begin_copy
+    if !confirmed {
+        reader.device = plex.device.clone()
+        pod_collection(mut reader.pod,plex)
+        pod_compare(mut reader.pod,plex.core.chosen)
+    }
+    if !pod_can_add(reader) || reader.pod.estimate > reader.device.available ||
+       reader.pod.additions.len() != saved.order.len() { return false }
+    let by_id = Map.new<str,u64>()
+    for i in 0..reader.pod.additions.len() { by_id.insert(reader.pod.additions[i].id.clone(),i) }
+    let ordered:Vec<Track> = []
+    for id in saved.order {
+        let .Some(i) = by_id.remove(id) else { return false }
+        ordered.push(reader.pod.additions[i].clone())
+    }
+    if std.enc.hex_32(std.crypto.sha256(std.json.encode(ordered))) != saved.metadata { return false }
+    if confirmed && std.json.encode(ordered) != std.json.encode(reader.pod.additions) { return false }
+    let folder = "${reader.scratch}/resumed"
+    let prep = PodPrep { folder:folder.clone() }
+    let missing = 0u64
+    for i in 0..saved.sizes.len() {
+        let t = ordered[i]
+        if saved.sizes[i] == 0 {
+            missing = missing+1
+            if missing > COPY_WINDOW { return false }
+            prep.pending.push(PrepDownload { started:0,audio:0,cover_index:i,deferred:true })
+            continue
+        }
+        let file = std.sys.Fs.stat(paused_audio(dir,i,saved.mp3[i]))?
+        if !(file.kind is .File) || file.len == 0 || file.len != saved.sizes[i] { return false }
+        let cover = prep.covers.lookup(t.art) ?? i
+        if !t.art.is_empty() && cover == i {
+            let info = std.sys.Fs.stat(thumbnail_path(dir,i))?
+            if !(info.kind is .File) || info.len == 0 { return false }
+            prep.covers.insert(t.art.clone(),i)
+        }
+        let row = addition_row(t,folder,cover)
+        row.path = paused_audio(folder,i,saved.mp3[i])
+        if prep.pending.is_empty() { prep.ready.push(move row) }
+        else {
+            prep.pending.push(PrepDownload { started:0,audio:0,cover_index:cover,path:move row.path })
+        }
+    }
+    // Claim by rename so another instance cannot resume the same batch.
+    std.sys.Fs.rename(dir,folder)?
+    reader.pod.additions = move ordered
+    if !confirmed {
+        pod_action(mut reader,"podAdd","")
+        pod_action(mut reader,"podCopy","")
+    }
+    reader.pod.prep = move prep
+    reader.pod.message = "Resuming copy…"
+    true
+}
+
+fn claim_failed_copy(mut reader:Desktop,plex:Desktop,home:str) needs { std.sys.Fs } {
+    if !reader.pod.begin_copy || !reader.pod.prep.folder.is_empty() || plex.session.scope.is_empty() { return }
+    let key = resume_key(plex.session.scope,reader.pod.token)
+    let dir = "${resume_root(home)}/failed-$key"
+    try {
+        if std.sys.Fs.stat(dir)?.kind is .Dir {
+            if !restore_copy(mut reader,plex,dir,key)? { std.sys.Fs.remove_tree(dir)? }
+        }
+    } catch {
+        std.sys.IoError { kind:.NotFound } => return,
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } =>
+            reader.pod.message = "Couldn’t read saved progress. Preparing songs again."
+    }
+}
+
+fn resume_copy(mut warm:Option<Desktop>,plex:Desktop,home:str,key:str) -> bool needs { std.sys.Fs } {
+    let .Some(reader) = warm.take() else { return false }
+    let dir = "${resume_root(home)}/$key"
+    let resumed = try {
+        let ok = restore_copy(mut reader,plex,dir,key)?
+        if !ok && std.sys.Fs.stat(dir)?.kind is .Dir {
+            // A rejected review must never become active later just because
+            // the user edits the collection back to its old state.
+            std.sys.Fs.remove_tree(dir)?
+        }
+        ok
+    } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => false
+    }
+    warm = .Some(move reader)
+    resumed
+}

@@ -1,0 +1,153 @@
+namespace pocket
+
+test "previewing a Plex song leaves collection and copy state untouched" {
+    provide { std.sys.Host, DeckAudio } {
+        let d = preview_state()
+        d.scratch = "/mock"
+        d.core.chosen = Chosen {}
+        d.core.lib.tracks[0].id = "unselected"
+        play_indices(mut d,[0],"play",0)
+        let id = d.playback.job
+        assert playback_step(mut d)
+        let clock = "{\"id\":$id,\"ok\":true,\"data\":{\"stream\":\"clock\",\"elapsed\":250,\"total\":90000}}"
+        assert playback_reply(mut d,id,clock) && playback_step(mut d)
+        assert d.deck.playing && d.deck.elapsed == 250 && d.playback.job == id
+        assert d.playback.source is .Streaming && d.core.chosen.is_empty()
+        assert !d.session.dirty && d.transfer.total == 0
+        playback_action(mut d,"pause","")
+        assert playback_step(mut d) && !d.deck.playing
+        stop_playback(mut d)
+        assert playback_reply(mut d,id,clock) && !d.deck.playing && d.playback.job == 0
+        assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":false,\"error\":\"Cancelled.\"}")
+        assert d.core.chosen.is_empty() && !d.session.dirty
+    }
+}
+
+test "toggle shuffle restores duplicate occurrences without restarting playback" {
+    let d = preview_state()
+    d.scratch = "/mock"
+    d.core.lib.tracks[1].id = "one"
+    play_indices(mut d,[0,1,2,1,3],"play",3)
+    let id = d.playback.job
+    desktop_action(mut d,"shuffleMode","")
+    assert d.playback.shuffled && d.core.position == 0 && d.core.queue[0] == 1
+    play_indices(mut d,[4],"playNext",0)
+    play_indices(mut d,[5],"enqueue",0)
+    desktop_action(mut d,"shuffleMode","")
+    assert !d.playback.shuffled && d.core.position == 3
+    assert d.core.queue == [0,1,2,1,4,3,5] && d.playback.job == id
+}
+
+test "repeat cycles one, all, off and permits manual skips" {
+    let d = preview_state()
+    d.core.queue = [0,1,2]
+    desktop_action(mut d,"repeat","")
+    assert d.core.repeat == "song" && advance(mut d.core,"ended") && d.core.position == 0
+    assert advance(mut d.core,"next") && d.core.position == 1
+    desktop_action(mut d,"repeat","")
+    d.core.position = 2
+    assert d.core.repeat == "all" && advance(mut d.core,"ended") && d.core.position == 0
+    desktop_action(mut d,"repeat","")
+    d.core.position = 2
+    assert d.core.repeat == "off" && !advance(mut d.core,"ended")
+}
+
+test "desktop player isolates late downloads and preserves queue order" {
+    let d = preview_state()
+    d.scratch = "/mock"
+    for i in 0..3 { d.core.lib.tracks[i].id = "test-$i" }
+    play_indices(mut d,[0,1],"play",0)
+    let old = d.playback.job
+    assert d.session.pending[0] is .Send(_, .Stream { .. })
+    play_indices(mut d,[2],"playNext",0)
+    assert d.core.queue == [0,2,1]
+    playback_action(mut d,"next","")
+    let .Cancel(id) = d.session.pending[1] else { assert false; return }
+    assert id == old
+    let current = d.playback.job
+    assert current != old && d.playback.path != "/mock/audio-1"
+    assert playback_reply(mut d,old,"{\"id\":$old,\"ok\":true,\"data\":null}")
+    assert d.playback.job == current && d.playback.media.loading == 1
+    assert !playback_reply(mut d,old,"")
+    assert playback_reply(mut d,current,"{\"id\":$current,\"ok\":false,\"error\":\"Offline\"}")
+    assert d.status == "Offline" && d.playback.track.is_none()
+    playback_action(mut d,"previous","")
+    assert d.core.position == 0 && d.playback.job != 0
+    playback_action(mut d,"ended","")
+    playback_action(mut d,"ended","")
+    playback_action(mut d,"ended","")
+    assert d.playback.job == 0 && d.core.position == 2
+}
+
+test "only an observed end advances playback, once even when the player rewinds" {
+    let d = preview_state()
+    d.scratch = "/mock"
+    for i in 0..2 { d.core.lib.tracks[i].id = "test-$i" }
+    play_indices(mut d,[0,1],"play",0)
+    let id = d.playback.job
+    assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true}")
+    d.deck.total = 1000
+    d.deck.playing = true
+    assert d.deck.observe(true,400) is .Steady
+    let stopped = d.deck.observe(false,0)
+    assert playback_tick(mut d,stopped)
+    assert d.core.position == 0 && d.playback.job == 0 && d.playback.track.is_some()
+    assert !d.deck.playing && d.deck.elapsed == 400 && d.playback.media.playing == 0
+    assert d.status == "Playback interrupted."
+    assert d.deck.observe(false,0) is .Steady
+    playback_action(mut d,"pause","")
+    assert d.playback.media.playing == 1
+    d.deck.playing = true
+    assert d.deck.observe(false,999) is .Interrupted
+    d.deck.playing = true
+    assert d.deck.observe(true,1000) is .Steady
+    let ended = d.deck.observe(false,0)
+    assert playback_tick(mut d,ended)
+    assert d.core.position == 1 && d.playback.job != 0
+    assert d.deck.observe(false,0) is .Steady
+    d.deck.playing = true
+    assert d.deck.observe(false,1000) is .Ended
+}
+
+test "desktop player loads a silent WAV paused, seeks and releases its file" {
+    provide { std.sys.Host, DeckAudio } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let d = preview_state()
+        d.scratch = temp.path()
+        d.core.lib.tracks[0].id = "test-audio"
+        play_indices(mut d,[0],"play",0)
+        playback_action(mut d,"pause","")
+        assert playback_step(mut d) && !d.deck.playing
+        let path = d.playback.path.clone()
+        // One second of 8 kHz mono signed 16-bit PCM.
+        let header: [u8;44] = [
+            82,73,70,70,164,62,0,0,87,65,86,69,102,109,116,32,
+            16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,
+            100,97,116,97,128,62,0,0
+        ]
+        let wav = std.bytes.Bytes.new()
+        wav.push_bytes(header)
+        let silence = std.bytes.Bytes.zeroed(16000)
+        wav.push_bytes(silence.view_of())
+        std.sys.Fs.write_atomic(path,wav.view_of())?
+        let id = d.playback.job
+        assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true,\"data\":null}")
+        assert playback_step(mut d) && !d.deck.playing && d.deck.total == 1000
+        playback_action(mut d,"seek","400")
+        assert playback_step(mut d) && d.deck.elapsed == 400
+        playback_action(mut d,"pause","")
+        assert playback_step(mut d) && d.deck.playing
+        // Stop the transport behind the deck's back, as an interruption would.
+        let .Some(player) = d.deck.player else { assert false; return }
+        DeckAudio.pause(player)
+        assert playback_step(mut d) && !d.deck.playing
+        assert d.status == "Playback interrupted." && d.playback.media.playing == 0
+        assert !playback_step(mut d) && !d.deck.playing && std.sys.Fs.exists(path)?
+        playback_action(mut d,"pause","")
+        assert playback_step(mut d) && d.deck.playing
+        stop_playback(mut d)
+        assert !d.deck.playing && d.core.queue.is_empty()
+        assert !std.sys.Fs.exists(path)?
+    }
+}

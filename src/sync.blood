@@ -1,0 +1,82 @@
+namespace pocket
+
+@derive(std.Json)
+pub struct Device {
+    mount: str, free: u64, ids: Vec<str>, unmanaged: u64, token: str,
+    titles: Vec<str> = [], metadata: Vec<Track> = []
+}
+
+@derive(std.Json)
+pub struct Plan {
+    mount: str, token: str, tracks: Vec<Track>, additions: u64, removals: u64,
+    bytes: u64, free: u64, unmanaged: u64,
+    add: Vec<str> = [], remove: Vec<str> = [], update: Vec<str> = [], outside: u64 = 0
+}
+
+fn changed(t: Track, old: Track) -> bool {
+    t.title != old.title || t.artist != old.artist || t.album != old.album ||
+        t.albumArtist != old.albumArtist || t.genre != old.genre || t.year != old.year ||
+        t.disc != old.disc || t.number != old.number || t.duration != old.duration
+}
+
+fn plan(s: State, d: Device) -> Plan {
+    let existing = Set.new<str>()
+    let result = Plan { mount: d.mount.clone(), tracks: [], token: d.token.clone(), additions: 0,
+        removals: 0, bytes: 0, free: d.free, unmanaged: d.unmanaged }
+    for i in 0..d.ids.len() {
+        let id = d.ids[i]
+        if existing.insert(id.clone()) && !s.chosen.contains(id) {
+            result.removals = result.removals + 1
+            if !s.lib.by_id.contains(id) { result.outside = result.outside + 1 }
+            result.remove.push(if i < d.titles.len() { d.titles[i].clone() } else { "Unknown song" })
+        }
+    }
+    for old in d.metadata {
+        if !s.chosen.contains(old.id) { continue }
+        if s.lib.by_id.lookup(old.id) is .Some(i) {
+            let track = s.lib.tracks[i]
+            if changed(track,old) { result.update.push("${track.artist} — ${track.title}") }
+        }
+    }
+    for track in s.lib.tracks {
+        if !s.chosen.contains(track.id) { continue }
+        if !existing.contains(track.id) {
+            result.additions = result.additions + 1
+            result.bytes = result.bytes.saturating_add(estimate(track))
+            result.add.push("${track.artist} — ${track.title}")
+        }
+        result.tracks.push(track.clone())
+    }
+    result
+}
+
+priv fn can_review(persistence: Persistence, removals: u64) -> bool {
+    match persistence {
+        .Saved => true,
+        .Missing => removals == 0,
+        .SaveFailed => false,
+    }
+}
+
+fn preview(s: State, data: str) needs { Mac } fails { std.json.Bad } {
+    let device = std.json.decode<Device>(data)?
+    let result = plan(s, device)
+    if !can_review(s.persistence,result.removals) {
+        if s.persistence == .Missing {
+            Mac.send("error", "No saved collection was found on this Mac. Select the songs you want to keep before syncing.")
+        } else {
+            Mac.send("status", "Sync blocked. Save your collection before reviewing changes.")
+        }
+    } else if result.tracks.len() != s.chosen.len() {
+        Mac.send("error", "Some selections are unavailable. Refresh the library or clear unavailable selections before syncing.")
+    } else if result.bytes == std.u64.MAX || result.tracks.any({ t => estimate(t) == std.u64.MAX }) {
+        Mac.send("error", "Cannot estimate this collection. Refresh invalid song durations before syncing.")
+    } else if result.free < result.bytes {
+        Mac.send("error", "Estimated space needed: ${size_label(result.bytes)}. Free: ${size_label(result.free)}. Try fewer songs.")
+    } else if result.additions == 0 && result.removals == 0 && result.update.is_empty() {
+        Mac.send("status", "Your iPod is up to date.")
+    } else {
+        Mac.send("review", std.json.encode(sync_review(result)))
+        Mac.send("preview", std.json.encode(result))
+    }
+}

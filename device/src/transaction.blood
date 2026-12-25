@@ -1,0 +1,357 @@
+namespace ipodsync
+
+// FAT32 cannot publish a temporary copy by hard link. These destinations
+// are private staging files, so create exclusively and stream the data fork.
+fn stage_file(src: str, dst: str) -> u64 needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move input)?
+    let info = std.sys.Fs.stat_fd(input)?
+    check(info.kind is .File, "Expected regular file: $src")?
+    let output = std.sys.Fs.open(dst, .CreateNew)?
+    defer std.sys.Fs.close(move output)?
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    let total = 0u64
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(input, mut buf)?
+        if n == 0 { break }
+        std.sys.Fs.write_all(output, buf)?
+        total = total + n
+    }
+    check(total == info.len && std.sys.Fs.size(output)? == total, "Incomplete copy: $src")?
+    total
+}
+
+// An empty destination makes this a read-only traversal. Refuse special files,
+// dangling links and filenames that would be skipped by a UTF-8-only listing.
+fn tree(src: str, dst: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    check(std.sys.Fs.stat(src)?.kind is .Dir, "Expected directory: $src")?
+    if !dst.is_empty() { std.sys.Fs.create_dir_mode(dst, 0o755)? }
+    let listing = std.sys.Fs.list_lossless(src)?
+    check(listing.invalid.is_empty(), "Invalid filename in $src")?
+    for entry in listing.entries {
+        let a = "$src/${entry.name}"
+        let b = if dst.is_empty() { "" } else { "$dst/${entry.name}" }
+        let kind = std.sys.Fs.stat(a)?.kind
+        if kind is .Dir { tree(a, b)? }
+        else {
+            check(kind is .File, "Refusing symlink or special file: $a")?
+            if !b.is_empty() {
+                let _ = stage_file(a, b)?
+            }
+        }
+    }
+}
+
+fn save(path: str, data: [u8]) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    check(data.len <= METADATA_LIMIT, "Transaction file too large: $path")?
+    let tmp = "$path.tmp"
+    {
+        let fd = std.sys.Fs.open(tmp, .CreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, data)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.rename(tmp, path)?
+}
+
+fn relocate(src: str, dst: str) needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    check(!std.sys.Fs.exists(dst)?, "Destination occupied: $dst")?
+    std.sys.Fs.make_dir_all(std.path.parent(dst) ?? "")?
+    let err = Mac.relocate(src, dst)
+    check(err == 0, "Rename failed ($err): $src -> $dst")?
+}
+
+// Revalidate even paths read from a recovery journal before moving any audio.
+fn music(root: str, rel: str) -> str needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let bad = "Unexpected managed path: $rel"
+    check(rel.len() == 22 && rel.starts_with("Music/F") &&
+          (rel.ends_with(".mp3") || rel.ends_with(".m4a")), bad)?
+    check(rel.byte(7) >= '0' && rel.byte(7) <= '4' && rel.byte(8) >= '0' &&
+          rel.byte(8) <= '9' && rel.byte(9) == '/' && rel.byte(10) == 'P', bad)?
+    for i in 11u64..18u64 {
+        let c = rel.byte(i)
+        check((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'), bad)?
+    }
+    device_music(root, rel)?
+}
+
+fn relative_audio(location: str) -> str fails { Failure } {
+    check(location.starts_with(":iPod_Control:") && !location.contains("/"), "Unexpected audio location")?
+    let path = location.replace(":", "/")
+    path[14..path.len()].clone()
+}
+
+// Non-Pocket tracks use arbitrary filenames within Music/Fnn.
+fn device_music(root: str, rel: str) -> str needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    check(rel.len() > 10 && rel.starts_with("Music/F") && rel.byte(7) >= '0' && rel.byte(7) <= '9' &&
+          rel.byte(8) >= '0' && rel.byte(8) <= '9' && rel.byte(9) == '/' && rel.byte(10) != '.' &&
+          !rel[10..rel.len()].contains("/") && !rel.contains(":") && !rel.contains("\\") &&
+          !rel.contains("\0"), "Unsafe device path: $rel")?
+    // Match the audio export allowlist, including case-insensitive extensions.
+    let lower = fold(rel)?
+    check(lower.ends_with(".mp3") || lower.ends_with(".m4a") || lower.ends_with(".m4b") ||
+          lower.ends_with(".m4p") || lower.ends_with(".wav") || lower.ends_with(".aif") ||
+          lower.ends_with(".aiff") || lower.ends_with(".aa") || lower.ends_with(".aac"),
+          "Unsupported audio extension: $rel")?
+    let path = "$root/$rel"
+    for p in ["$root/Music", "$root/${rel[0..9]}", path.clone()] {
+        if std.sys.Fs.exists(p)? {
+            let kind = std.sys.Fs.stat(p)?.kind
+            check(if p == path { kind is .File } else { kind is .Dir }, "Unsafe music path: $p")?
+        }
+    }
+    path
+}
+
+fn owned(path: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed } {
+    tree(path, "")?
+    check(std.sys.Fs.read_regular_bounded_nofollow("$path/format", 11)?.into_str()? == "plex-sync-1", "Unknown transaction: $path")?
+}
+
+fn nonce() -> str needs { Mac } {
+    let bytes = std.bytes.Bytes.zeroed(32)
+    Mac.nonce(mut bytes)
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+// Only a fully marked directory can ever become visible as pending.
+fn begin(root: str) needs { Mac, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let creating = "$root/.plex-sync-create-${nonce()}"
+    std.sys.Fs.create_dir_mode(creating, 0o700)?
+    errdefer {
+        try { std.sys.Fs.remove_tree(creating)? } catch {
+            std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Failed to clean up incomplete transaction at $path")
+        }
+    }
+    save("$creating/format", "plex-sync-1")?
+    // Reserve the rollback generation while there is still free space.
+    save("$creating/generation", "plex-sync-1:${nonce()}")?
+    Mac.flush()
+    relocate(creating, "$root/.plex-sync-pending")?
+}
+
+fn complete_backup(path: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed } {
+    owned(path)?
+    check(std.sys.Fs.stat("$path/journal.json")?.kind is .File &&
+          std.sys.Fs.stat("$path/old/iTunes/iTunesDB")?.kind is .File, "Incomplete previous backup")?
+}
+
+fn generation(path: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed } {
+    let value = std.sys.Fs.read_regular_bounded_nofollow(path, 76)?.into_str()?
+    check(value.len() == 76 && value.starts_with("plex-sync-1:"), "Unknown recovery generation")?
+}
+
+// A rollback can restore byte-identical databases. Invalidate reviews even
+// then, before retiring the pending directory.
+fn invalidate(root: str, pending: str) needs { Mac, std.sys.Fs }
+    fails { Failure, std.sys.IoError, std.Malformed } {
+    let path = "$root/.plex-sync-generation"
+    if std.sys.Fs.exists(path)? { generation(path)? }
+    let reserved = "$pending/generation"
+    if std.sys.Fs.exists(reserved)? {
+        generation(reserved)?
+        std.sys.Fs.rename(reserved, path)?
+        return
+    }
+    // Legacy transactions and retries after the generation was installed.
+    let id = nonce()
+    let tmp = "$pending/generation-$id"
+    save(tmp, "plex-sync-1:$id")?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+// A journal must describe exactly the change between the two ownership files.
+// In particular a valid-looking Pxxxxxxx filename alone never authorizes removal.
+fn ownership(dir: str) -> Set<str> needs { std.sys.Fs }
+    fails { Failure, std.sys.IoError, std.json.Bad } {
+    let paths = Set.new<str>()
+    let ids = Set.new<str>()
+    check(std.sys.Fs.stat("$dir/iTunesDB")?.kind is .File, "Recovery database missing: $dir")?
+    let sidecar = "$dir/PlexSync.json"
+    if std.sys.Fs.exists(sidecar)? {
+        let records = std.json.decode_bytes<Map<str,Owner>>(std.sys.Fs.read_regular_bounded_nofollow(sidecar, METADATA_LIMIT)?)?
+        for uid in records.keys_view() {
+            if records.lookup(uid) is .Some(record) {
+                let path = record.location.replace(":", "/")
+                check(path.starts_with("/iPod_Control/") && !record.id.trim().is_empty() &&
+                      ids.insert(record.id.clone()) && paths.insert(path[14..path.len()].clone()),
+                      "Invalid recovery ownership file: $sidecar")?
+            }
+        }
+    }
+    paths
+}
+
+// FAT leaves AppleDouble metadata for the temporary directories themselves.
+// A dot-underscore filename alone is insufficient evidence of metadata.
+fn apple_double(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    let buf = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, 0, 8, mut buf)?
+    let bytes = buf.view_of()
+    n == 8 && bytes[0] == 0 && bytes[1] == 5 && bytes[2] == 0x16 && bytes[3] == 7 &&
+        bytes[4] == 0 && bytes[5] == 2 && bytes[6] == 0 && bytes[7] == 0
+}
+
+// After the inverse moves there must be no original data left under old.
+// A missing journal is only safe to discard when this is already true.
+fn require_empty(dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return }
+    let files = std.sys.Fs.list_lossless(dir)?
+    check(files.invalid.is_empty(), "Unexpected recovery data: $dir")?
+    for child in files.entries {
+        if child.kind is .File && child.name.starts_with("._") && apple_double("$dir/${child.name}")? { continue }
+        check(child.kind is .Dir, "Unrestored backup file: $dir/${child.name}")?
+        require_empty("$dir/${child.name}")?
+    }
+}
+
+// For explicit unmanaged removals the original and replacement databases
+// supply the evidence missing from the two ownership sidecars.
+fn unmanaged_paths(original: str, replacement: str, ids: Vec<str>) -> Set<str>
+    needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError, std.json.Bad } {
+    let paths = Set.new<str>()
+    if ids.is_empty() { return paths }
+    let selected = Set.new<str>()
+    for uid in ids { check(selected.insert(uid.clone()), "Duplicate recovery UID")? }
+    for dir in [original.clone(), replacement.clone()] {
+        let db = "$dir/iTunesDB"
+        check(std.sys.Fs.stat(db)?.len <= DATABASE_LIMIT, "Oversized recovery database")?
+        let data = std.json.decode<Device>(bridge(["paths", db])?)?
+        for t in data.tracks {
+            if dir == original {
+                if selected.contains(t.uid) {
+                    check(paths.insert(relative_audio(t.location)?), "Ambiguous recovery path")?
+                }
+            } else {
+                check(!selected.contains(t.uid) &&
+                      !paths.contains(t.location.replace(":iPod_Control:", "").replace(":", "/")),
+                      "Removed audio still referenced")?
+            }
+        }
+    }
+    check(paths.len() == ids.len(), "Unknown recovery UID")?
+    paths
+}
+
+fn recover(root: str) needs { Mac, std.sys.Fs, std.sys.Process }
+    fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let pending = "$root/.plex-sync-pending"
+    if !std.sys.Fs.exists(pending)? { return }
+    owned(pending)?
+    let previous = "$pending/previous"
+    let backup = "$root/.plex-sync-backup"
+    if std.sys.Fs.exists(previous)? {
+        complete_backup(previous)?
+        check(!std.sys.Fs.exists(backup)?, "Ambiguous previous backup")?
+    }
+    let journal = "$pending/journal.json"
+    if std.sys.Fs.exists(journal)? {
+        let plan = std.json.decode_bytes<Journal>(std.sys.Fs.read_regular_bounded_nofollow(journal, METADATA_LIMIT)?)?
+        let stage = "$pending/iPod_Control"
+        let old = "$pending/old"
+        check(std.sys.Fs.stat("$stage/Device")?.kind is .Dir, "Missing recovery staging directory")?
+        for name in ["iTunes", "Artwork"] {
+            let installed = std.sys.Fs.exists("$root/$name")?
+            let staged = std.sys.Fs.exists("$stage/$name")?
+            let saved = std.sys.Fs.exists("$old/$name")?
+            if installed { tree("$root/$name", "")? }
+            // Older journals did not record whether Artwork existed initially.
+            let original = name == "iTunes" || (plan.hadArtwork ?? (saved || (installed && staged)))
+            if original {
+                check((saved && installed != staged) || (!saved && installed && staged),
+                      "Incomplete or ambiguous recovery: $name")?
+            } else {
+                check(!saved && installed != staged, "Unexpected recovery data: $name")?
+            }
+        }
+        let original = if std.sys.Fs.exists("$old/iTunes")? { "$old/iTunes" } else { "$root/iTunes" }
+        let replacement = if std.sys.Fs.exists("$stage/iTunes")? { "$stage/iTunes" } else { "$root/iTunes" }
+        let before = ownership(original)?
+        let after = ownership(replacement)?
+        let explicit = unmanaged_paths(original, replacement, plan.unmanaged)?
+        for rel in explicit.items_view() {
+            check(before.insert(rel.clone()), "Conflicting recovery ownership")?
+        }
+        let seen = Set.new<str>()
+        for rel in plan.remove {
+            if !explicit.contains(rel) { let _ = music(root, rel)? }
+            check(seen.insert(rel.clone()) && before.contains(rel) && !after.contains(rel) &&
+                  std.sys.Fs.exists(device_music(old, rel)?)? != std.sys.Fs.exists(device_music(root, rel)?)?,
+                  "Missing or ambiguous original audio: $rel")?
+        }
+        for rel in plan.add {
+            check(seen.insert(rel.clone()) && !before.contains(rel) && after.contains(rel) &&
+                  std.sys.Fs.exists(music(stage, rel)?)? != std.sys.Fs.exists(music(root, rel)?)?,
+                  "Missing or ambiguous new audio: $rel")?
+        }
+        for rel in before.items_view() {
+            check(after.contains(rel) || seen.contains(rel), "Unjournaled removal: $rel")?
+        }
+        for rel in after.items_view() {
+            check(before.contains(rel) || seen.contains(rel), "Unjournaled addition: $rel")?
+        }
+        // Each inverse move is restartable: missing staged entries were installed,
+        // and entries still in old have yet to be restored.
+        for rel in plan.remove {
+            let src = device_music(old, rel)?
+            if std.sys.Fs.exists(src)? { relocate(src, device_music(root, rel)?)? }
+        }
+        for name in ["iTunes", "Artwork"] {
+            if !std.sys.Fs.exists("$stage/$name")? {
+                relocate("$root/$name", "$stage/$name")?
+            }
+            if std.sys.Fs.exists("$old/$name")? { relocate("$old/$name", "$root/$name")? }
+        }
+        for rel in plan.add {
+            let dst = music(stage, rel)?
+            if !std.sys.Fs.exists(dst)? { relocate(music(root, rel)?, dst)? }
+        }
+        require_empty(old)?
+        Mac.flush()
+        std.sys.Fs.remove(journal)?
+    } else { require_empty("$pending/old")? }
+    if std.sys.Fs.exists(previous)? { relocate(previous, backup)? }
+    invalidate(root, pending)?
+    Mac.flush()
+    let discarded = "$root/.plex-sync-discard-${nonce()}"
+    relocate(pending, discarded)?
+    Mac.flush()
+    std.sys.Fs.remove_tree(discarded)?
+}
+
+fn publish(root: str, plan: Journal) needs { Mac, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError, std.Malformed } {
+    let pending = "$root/.plex-sync-pending"
+    let backup = "$root/.plex-sync-backup"
+    let stage = "$pending/iPod_Control"
+    let old = "$pending/old"
+    let rotate = std.sys.Fs.exists(backup)?
+    if rotate { complete_backup(backup)? }
+    save("$pending/journal.json", std.json.encode(plan))?
+    Mac.flush()
+    for rel in plan.add { relocate(music(stage, rel)?, music(root, rel)?)? }
+    for name in ["Artwork", "iTunes"] {
+        if std.sys.Fs.exists("$root/$name")? { relocate("$root/$name", "$old/$name")? }
+        relocate("$stage/$name", "$root/$name")?
+    }
+    for rel in plan.remove { relocate(device_music(root, rel)?, device_music(old, rel)?)? }
+    Mac.flush()
+    // Keep the old backup intact until the commit rename. Recovery can move
+    // it back, even after a crash between these two renames.
+    if rotate {
+        relocate(backup, "$pending/previous")?
+        Mac.flush()
+    }
+    relocate(pending, backup)?
+    Mac.flush()
+    // A crash during pruning leaves the new backup's own marker, journal
+    // and old data untouched. Next rotation also prunes any nested remnants.
+    if rotate {
+        try { std.sys.Fs.remove_tree("$backup/previous")? } catch {
+            std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Sync committed. Could not prune previous backup at $path")
+        }
+    }
+}

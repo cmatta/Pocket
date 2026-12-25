@@ -1,0 +1,353 @@
+namespace pocket
+
+const COPY_REQUESTS:u64 = 8
+const COPY_WINDOW:u64 = 16
+
+@derive(std.Json)
+struct PodAddition {
+    id:str, title:str, artist:str, album:str, albumArtist:str, genre:str,
+    year:u64, disc:u64, number:u64, duration:u64, path:str = "", art:str
+}
+
+@derive(std.Json)
+struct ConvertedAudio { path:str }
+
+struct PrepDownload {
+    started:u64, audio:u64, artwork:u64 = 0, cover_index:u64,
+    lane:u64 = 0, output:str = "", path:str = "", deferred:bool = false, failed:bool = false,
+    need_art:bool = false, retries:u64 = 0, retry_at:u64 = 0, problem:str = ""
+}
+
+struct PodPrep {
+    audio_limit:u64 = 2, fast_songs:u64 = 0, next_audio:u64 = 0,
+    staged:u64 = 0, submitted:Set<u64> = Set.new(), first_unsent:u64 = 0,
+    stopping:str = "", scope:str = "", save_failure:bool = false,
+    ready:Vec<PodAddition> = [], folder:str = "",
+    pending:Vec<PrepDownload> = [], covers:Map<str,u64> = Map.new()
+}
+
+struct PrepJobs {
+    first:Option<Connection> = .None, second:Option<Connection> = .None,
+    third:Option<Connection> = .None, fourth:Option<Connection> = .None,
+    fifth:Option<Connection> = .None, sixth:Option<Connection> = .None
+}
+
+fn close_prep(mut jobs:PrepJobs) needs { std.sys.Process } {
+    finish_prep(std.mem.replace(mut jobs,PrepJobs {}))
+}
+
+fn finish_prep(move jobs:PrepJobs) needs { std.sys.Process } {
+    let PrepJobs { first,second,third,fourth,fifth,sixth } = move jobs
+    if move first is .Some(child) { close_worker(move child) }
+    if move second is .Some(child) { close_worker(move child) }
+    if move third is .Some(child) { close_worker(move child) }
+    if move fourth is .Some(child) { close_worker(move child) }
+    if move fifth is .Some(child) { close_worker(move child) }
+    if move sixth is .Some(child) { close_worker(move child) }
+}
+
+fn addition_row(t:Track,folder:str,index:u64) -> PodAddition {
+    PodAddition { id:t.id.clone(), title:t.title.clone(), artist:t.artist.clone(),
+        album:t.album.clone(), albumArtist:t.albumArtist.clone(), genre:t.genre.clone(),
+        year:t.year, disc:t.disc, number:t.number, duration:t.duration,
+        art:if t.art.is_empty() { "" } else { thumbnail_path(folder,index) } }
+}
+
+fn prep_failed(mut d:Desktop,message:str) -> bool needs { std.sys.Fs } {
+    d.pod.cancelled = false
+    let folder = std.mem.take(mut d.pod.prep.folder)
+    d.pod.prep = PodPrep {}
+    d.pod.busy = false
+    d.pod.page = "Overview"
+    d.pod.message = message.clone()
+    if !folder.is_empty() {
+        try { std.sys.Fs.remove_tree(folder)? } catch {
+            std.sys.IoError { .. } => d.pod.message = "$message Temporary files remain until exit."
+        }
+    }
+    true
+}
+
+fn prep_convert(prep:PodPrep,t:Track,helper:str,slot:u64) -> Connection
+    needs { std.sys.Process,std.sys.Fs } fails { std.sys.IoError } {
+    let i = prep.ready.len()+slot
+    let dir = try { std.path.parent(helper)? } catch {
+        NotFound {} => fail std.sys.IoError { kind:.Invalid,path:helper.clone() }
+    }
+    // convert chooses a fresh UUID for each output in the shared folder.
+    let metadata = "${prep.folder}/track-$i.json"
+    std.sys.Fs.write_atomic(metadata,std.json.encode(addition_row(t,prep.folder,prep.pending[slot].cover_index)))?
+    let cmd = std.sys.command(std.path.join(dir,"convert"))
+    cmd.args = [audio_path(prep.folder,i),move metadata,prep.folder.clone()]
+    open_connection(cmd)?
+}
+
+struct PrepError { message:str }
+
+fn prep_cancel(p:PodPrep,mut worker:Connection) {
+    for job in p.pending {
+        if job.audio != 0 { cancel_request(mut worker,job.audio) }
+        if job.artwork != 0 { cancel_request(mut worker,job.artwork) }
+    }
+}
+
+// The first song using a cover owns its request. Other songs wait on it.
+fn prep_queue(mut p:PodPrep,art:str,mut next:u64,now:u64) -> bool {
+    // Acknowledged slots can still be behind a gap in the reviewed order.
+    // They no longer occupy download/conversion capacity.
+    if p.ready.len()+p.pending.len() >= p.staged+COPY_WINDOW { return false }
+    let slot = p.pending.len()
+    prep_request(mut p,slot,art,mut next,now)
+}
+
+fn prep_request(mut p:PodPrep,slot:u64,art:str,mut next:u64,now:u64) -> bool {
+    let retry_art = slot < p.pending.len() && p.pending[slot].need_art
+    let need_audio = slot == p.pending.len() || p.pending[slot].deferred
+    let requests = if need_audio { 1u64 } else { 0u64 }
+    let active = 0u64
+    if retry_art || (!art.is_empty() && !p.covers.contains(art)) { requests = requests+1 }
+    for current in p.pending {
+        if current.audio != 0 {
+            requests = requests+1
+            // A slow origin must not block every subsequent song. Its
+            // request still counts against the broker's absolute ceiling.
+            if now < current.started+8000 { active = active+1 }
+        }
+        if current.artwork != 0 { requests = requests+1 }
+    }
+    if requests > COPY_REQUESTS || (need_audio && active >= p.audio_limit) { return false }
+    let i = p.ready.len()+slot
+    let job = PrepDownload { started:now,audio:0,cover_index:i }
+    if slot < p.pending.len() { job.retries = p.pending[slot].retries }
+    if need_audio { job.audio = next; next = next+1 }
+    if retry_art { job.artwork = next; next = next+1 }
+    if !art.is_empty() {
+        if p.covers.lookup(art) is .Some(index) { job.cover_index = index }
+        else {
+            p.covers.insert(art.clone(),i)
+            job.artwork = next
+            next = next+1
+        }
+    }
+    if slot == p.pending.len() { p.pending.push(move job) }
+    else { p.pending[slot] = move job }
+    true
+}
+
+fn download_sample(mut p:PodPrep,ok:bool,elapsed:u64) {
+    if !ok || elapsed >= 8000 {
+        p.audio_limit = std.num.max(p.audio_limit/2,1u64)
+        p.fast_songs = 0
+    } else if p.audio_limit < COPY_REQUESTS {
+        p.fast_songs = p.fast_songs+1
+        if p.fast_songs >= p.audio_limit+1 {
+            p.audio_limit = p.audio_limit+1
+            p.fast_songs = 0
+        }
+    }
+}
+
+fn prep_reply(mut p:PodPrep,reply:Envelope,now:u64 = 0) -> bool {
+    if reply.id == 0 { return false }
+    let elapsed = 0u64
+    for job in mut p.pending {
+        let audio = job.audio == reply.id
+        if !audio && job.artwork != reply.id { continue }
+        if now > job.started { elapsed = now-job.started }
+        if audio { job.audio = 0; job.deferred = !reply.ok }
+        else { job.artwork = 0; job.need_art = !reply.ok }
+        if !reply.ok {
+            job.problem = reply.error.clone()
+            if reply.needsApproval || reply.error.starts_with("Access denied") ||
+               reply.error.starts_with("Cannot save") || job.retries >= 3 {
+                job.failed = true
+            } else if job.retry_at == 0 {
+                let delay = if job.retries == 0 { 2000u64 } else if job.retries == 1 { 5000u64 } else { 15000u64 }
+                job.retry_at = now+delay
+                job.retries = job.retries+1
+            }
+        }
+        if !audio { return true }
+        break
+    } else { return false }
+    download_sample(mut p,reply.ok,elapsed)
+    true
+}
+
+fn failed_audio(p:PodPrep) -> Option<u64> {
+    for slot in 0..p.pending.len() {
+        if p.pending[slot].failed { return .Some(p.ready.len()+slot) }
+    }
+    .None
+}
+
+// Pump the authorized worker even while the converter is running. Drain the
+// entire batch on failure so the parked desktop never loses its own replies.
+fn prep_download(mut d:Desktop,mut plex:Desktop,mut worker:Connection,home:str,now:u64) -> bool
+    needs { std.sys.Fs } fails { PrepError } {
+    if d.pod.prep.folder.is_empty() {
+        let folder = "${d.scratch}/add-$now"
+        try { std.sys.Fs.create_dir_mode(folder,0o700)? } catch {
+            std.sys.IoError { .. } => fail PrepError { message:"Cannot create temporary folder." }
+        }
+        d.pod.prep.folder = move folder
+    }
+    let received = false
+    for line in poll_replies(mut worker) {
+        let reply = try { std.json.decode<Envelope>(line)? } catch {
+            std.json.Bad { .. } => { session_error(mut plex,"Plex disconnected."); continue }
+        }
+        if prep_reply(mut d.pod.prep,reply,now) { received = true }
+        else {
+            receive_line(mut plex,line,home)
+            plex.session.viewport_dirty = true
+        }
+    }
+    if worker.disconnected && !plex.session.disconnect {
+        session_error(mut plex,"Plex disconnected. Try connecting again.")
+    }
+    if plex.session.disconnect { fail PrepError { message:"Reconnect to Plex and try again." } }
+    for job in d.pod.prep.pending {
+        if (job.audio != 0 || job.artwork != 0) && now > job.started+300000 {
+            fail PrepError { message:"Download timed out." }
+        }
+    }
+    // Count completed downloads and converting songs against the limit
+    // so a stalled converter cannot fill the scratch volume.
+    let queued = received
+    // Resume holes in the existing window before extending it.
+    let end = d.pod.prep.pending.len()+COPY_WINDOW
+    for slot in 0..end {
+        let i = d.pod.prep.ready.len()+slot
+        if i >= d.pod.additions.len() { break }
+        let t = d.pod.additions[i]
+        if slot < d.pod.prep.pending.len() {
+            let current = d.pod.prep.pending[slot]
+            if !(current.deferred || current.need_art) || current.failed || current.retry_at > now ||
+               current.audio != 0 || current.artwork != 0 { continue }
+            if current.deferred && now < d.pod.prep.next_audio { continue }
+            if !prep_request(mut d.pod.prep,slot,t.art,mut plex.session.next,now) { break }
+        } else if now < d.pod.prep.next_audio || !prep_queue(mut d.pod.prep,t.art,mut plex.session.next,now) { break }
+        let job = d.pod.prep.pending[slot]
+        if job.audio != 0 { d.pod.prep.next_audio = now+120 }
+        let folder = d.pod.prep.folder
+        if (job.audio != 0 && !send_request(mut worker,job.audio,["audio",t.id.clone(),audio_path(folder,i)])) ||
+           (job.artwork != 0 && !send_request(mut worker,job.artwork,["thumbnail",t.art.clone(),thumbnail_path(folder,i)])) {
+            session_error(mut plex,"Plex disconnected. Try connecting again.")
+            fail PrepError { message:"Reconnect to Plex and try again." }
+        }
+        queued = true
+    }
+    queued
+}
+
+fn prep_poll(mut prep:PrepDownload,mut child:Connection) -> bool fails { PrepError } {
+    for line in poll_replies(mut child) {
+        if !line.is_empty() { prep.output = line.clone() }
+    }
+    if !child.disconnected { return false }
+    let exit = try { child.child.try_wait()? } catch {
+        std.sys.IoError { .. } => fail PrepError { message:"Could not verify the conversion." }
+    }
+    let .Some(code) = exit else { return false }
+    if code != (std.sys.Exit.Code { code:0u8 }) {
+        fail PrepError { message:"Audio conversion failed. Check local storage." }
+    }
+    true
+}
+
+fn prepare_additions(mut d:Desktop,mut task:PrepJobs,helper:str,now:u64,
+             mut plex:Desktop,mut worker:Connection,home:str) -> bool
+    needs { std.sys.Process,std.sys.Fs } fails { PrepError } {
+    let i = d.pod.prep.ready.len()
+    let count = d.pod.additions.len()
+    if count == 0 || i > count || d.scratch.is_empty() {
+        fail PrepError { message:"No tracks or temporary folder available." }
+    }
+    let queued = prep_download(mut d,mut plex,mut worker,home,now)?
+    let a = prep_lane(mut d.pod,mut task.first,1,helper,now)?
+    let b = prep_lane(mut d.pod,mut task.second,2,helper,now)?
+    let c = prep_lane(mut d.pod,mut task.third,3,helper,now)?
+    let e = prep_lane(mut d.pod,mut task.fourth,4,helper,now)?
+    let f = prep_lane(mut d.pod,mut task.fifth,5,helper,now)?
+    let g = prep_lane(mut d.pod,mut task.sixth,6,helper,now)?
+    if !queued && !a && !b && !c && !e && !f && !g { return false }
+    prep_publish(mut d.pod)
+    true
+}
+
+fn prep_slot(p:PodPrep,lane:u64) -> Option<u64> {
+    for slot in 0..p.pending.len() {
+        if p.pending[slot].lane == lane { return .Some(slot) }
+    }
+    for slot in 0..p.pending.len() {
+        let job = p.pending[slot]
+        if job.deferred || job.lane != 0 || !job.path.is_empty() || job.audio != 0 { continue }
+        if job.cover_index >= p.ready.len() {
+            let owner = p.pending[job.cover_index-p.ready.len()]
+            if owner.artwork != 0 || owner.need_art { continue }
+        }
+        return .Some(slot)
+    }
+    .None
+}
+
+fn prep_lane(mut pod:PodState,mut task:Option<Connection>,lane:u64,helper:str,now:u64) -> bool
+    needs { std.sys.Process,std.sys.Fs } fails { PrepError } {
+    let .Some(slot) = prep_slot(pod.prep,lane) else { return false }
+    let i = pod.prep.ready.len()+slot
+    let t = pod.additions[i]
+    if task.take() is .Some(child) {
+        if now > pod.prep.pending[slot].started+300000 {
+            close_worker(move child)
+            fail PrepError { message:"Timed out preparing ${t.title}. Try again." }
+        }
+        let done = try { prep_poll(mut pod.prep.pending[slot],mut child)? } catch {
+            PrepError { message } => {
+                close_worker(move child)
+                fail PrepError { message:"${t.title}: $message" }
+            }
+        }
+        if !done {
+            if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+            return false
+        }
+        close_worker(move child)
+        let path = try { std.json.decode<ConvertedAudio>(pod.prep.pending[slot].output)?.path } catch {
+            std.json.Bad { .. } => fail PrepError { message:"Invalid conversion result for ${t.title}." }
+        }
+        if path.is_empty() { fail PrepError { message:"No converted audio for ${t.title}." } }
+        try {
+            std.sys.Fs.remove(audio_path(pod.prep.folder,i))?
+            std.sys.Fs.remove("${pod.prep.folder}/track-$i.json")?
+        } catch {
+            std.sys.IoError { .. } => fail PrepError { message:"Could not remove temporary audio." }
+        }
+        pod.prep.pending[slot].path = move path
+        pod.prep.pending[slot].lane = 0
+        return true
+    }
+    let child = try { prep_convert(pod.prep,t,helper,slot)? } catch {
+        std.sys.IoError { .. } => fail PrepError { message:"Could not prepare ${t.title}. Check local storage and helper installation." }
+    }
+    if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+    pod.prep.pending[slot].started = now
+    pod.prep.pending[slot].lane = lane
+    true
+}
+
+// Only retire the completed prefix. A running converter keeps its original
+// song index even when earlier entries leave the window.
+fn prep_publish(mut pod:PodState) {
+    if pod.prep.pending.is_empty() || pod.prep.pending[0].path.is_empty() { return }
+    let pending = std.mem.take(mut pod.prep.pending)
+    for job in move pending {
+        if !pod.prep.pending.is_empty() || job.path.is_empty() {
+            pod.prep.pending.push(move job)
+            continue
+        }
+        let row = addition_row(pod.additions[pod.prep.ready.len()],pod.prep.folder,job.cover_index)
+        row.path = move job.path
+        pod.prep.ready.push(move row)
+    }
+}

@@ -1,0 +1,96 @@
+namespace pocket
+
+@derive(std.Json)
+struct StageBatch { slots:Vec<u64> = [], tracks:Vec<PodAddition> = [] }
+
+// Indices are positions in the reviewed list, even when a later conversion
+// finishes first. Only one batch is in flight, so cancellation is bounded.
+fn stage_batch(p:PodState) -> StageBatch {
+    let batch = StageBatch {}
+    let base = p.prep.ready.len()
+    for i in p.prep.first_unsent..base+p.prep.pending.len() {
+        if p.prep.submitted.contains(i) { continue }
+        if i < base { batch.tracks.push(p.prep.ready[i].clone()) }
+        else {
+            let job = p.prep.pending[i-base]
+            if job.path.is_empty() { continue }
+            let row = addition_row(p.additions[i],p.prep.folder,job.cover_index)
+            row.path = job.path.clone()
+            batch.tracks.push(move row)
+        }
+        batch.slots.push(i)
+        if batch.slots.len() == 2 { break }
+    }
+    move batch
+}
+
+fn stage_submit(mut prep:PodPrep,slots:Vec<u64>) {
+    for i in slots { let _ = prep.submitted.insert(i) }
+    while prep.submitted.contains(prep.first_unsent) { prep.first_unsent = prep.first_unsent+1 }
+}
+
+fn stream_line(mut child:Connection,line:str) {
+    child.outgoing.push_str(line)
+    child.outgoing.push_str("\n")
+    flush_worker(mut child)
+}
+
+// Keep the same helper and volume lock from the first file through publication.
+fn stage_step(mut d:Desktop,mut task:Option<Connection>,helper:str,now:u64) -> bool
+    needs { std.sys.Fs,std.sys.Process } fails { PrepError } {
+    let changed = false
+    if task.take() is .Some(child) {
+        let invalid = false
+        for line in poll_replies(mut child) {
+            if line != "staged" || d.pod.prep.staged == d.pod.prep.submitted.len() { invalid = true }
+            else {
+                d.pod.prep.staged = d.pod.prep.submitted.len()
+                changed = true
+            }
+        }
+        let lost = child.disconnected
+        if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+        if invalid || lost { fail PrepError { message:"Couldn’t stage music. Check the iPod and free space, then refresh." } }
+    }
+    if d.pod.prep.staged != d.pod.prep.submitted.len() { return changed }
+    let complete = d.pod.prep.staged == d.pod.additions.len()
+    let batch = stage_batch(d.pod)
+    if !complete && batch.slots.is_empty() { return changed }
+    let child = if task.take() is .Some(active) { move active } else {
+        try { pod_start(d,helper,.Add,"","")? } catch {
+            std.sys.IoError { .. } => fail PrepError { message:"Couldn’t start the iPod transfer. Refresh and review again." }
+        }
+    }
+    if complete {
+        stream_line(mut child,"commit")
+        d.pod.running = .Add
+        d.pod.started = now
+        d.pod.message = "Adding tracks to iPod…"
+    } else {
+        stream_line(mut child,std.json.encode(batch))
+        stage_submit(mut d.pod.prep,batch.slots)
+    }
+    if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+    true
+}
+
+// Never kill a staging helper on normal close. It may still be copying a
+// pair of files and needs to roll back before we move local checkpoint files.
+fn stage_cancel(mut task:Option<Connection>) needs { std.sys.Process } {
+    if task.take() is .Some(child) {
+        stream_line(mut child,"cancel")
+        if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+    }
+}
+
+fn stage_drained(mut task:Option<Connection>) -> bool needs { std.sys.Process } {
+    let .Some(child) = task.take() else { return true }
+    let _ = poll_replies(mut child)
+    let exit = try { child.child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+    if exit.is_some() {
+        close_worker(move child)
+        return true
+    }
+    if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+    false
+}

@@ -1,0 +1,19 @@
+FFmpeg 8.1.4 — ffmpeg and ffprobe
+Copyright (c) 2000–2026 the FFmpeg developers
+https://ffmpeg.org/
+
+These standalone tools include statically linked FFmpeg libraries and are
+distributed under the GNU Lesser General Public License, version 2.1 or
+any later version. See COPYING.LGPLv2.1 in this directory. The tools
+are provided without warranty, including without any implied warranty
+of merchantability or fitness for a particular purpose.
+
+Upstream source (unmodified):
+https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+SHA-256: 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+
+The tools use Apple's system AudioToolbox framework for AAC encoding.
+Run either tool with -buildconf to see its configuration or -L to see
+its license. To rebuild, place the corresponding source archive in
+.build/ next to build-ffmpeg.sh and run sh build-ffmpeg.sh on an Apple
+silicon Mac with the Xcode Command Line Tools.

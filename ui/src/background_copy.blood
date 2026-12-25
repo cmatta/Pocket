@@ -1,0 +1,117 @@
+namespace pocket
+
+fn pod_copying(p:PodState) -> bool {
+    pod_preparing(p) || p.command is .Add || p.running is .Add
+}
+
+fn pod_can_leave(p:PodState) -> bool {
+    !pod_committing(p) || pod_copying(p)
+}
+
+fn cancel_downloads(p:PodPrep,mut link:Option<Connection>,mut jobs:PrepJobs) needs { std.sys.Process } {
+    if link.take() is .Some(worker) {
+        prep_cancel(p,mut worker)
+        if std.mem.replace(mut link,.Some(move worker)) is .Some(old) { close_worker(move old) }
+    }
+    close_prep(mut jobs)
+}
+
+fn checkpoint_copy(mut reader:Desktop,scope:str,home:str,mut link:Option<Connection>,mut jobs:PrepJobs) -> bool
+    needs { std.sys.Process,std.sys.Fs } {
+    if reader.pod.prep.save_failure {
+        let reason = std.mem.take(mut reader.pod.prep.stopping)
+        return finish_failed_copy(mut reader,reason,home)
+    }
+    if !pod_preparing(reader.pod) || reader.pod.cancelled || !reader.pod.prep.stopping.is_empty() ||
+       reader.device.identity != reader.pod.identity || reader.device.mount != reader.pod.mount { return true }
+    cancel_downloads(reader.pod.prep,mut link,mut jobs)
+    // Quitting must not turn a manual retry into an unattended publication.
+    reader.pod.prep.save_failure = failed_audio(reader.pod.prep).is_some()
+    try { pause_copy(reader,home,scope)?; true } catch {
+        std.sys.IoError { .. } => {
+            let _ = prep_failed(mut reader,"Couldn’t save copy progress. Check local storage and retry.")
+            false
+        }
+    }
+}
+
+fn finish_failed_copy(mut reader:Desktop,reason:str,home:str) -> bool needs { std.sys.Fs } {
+    if reader.pod.prep.save_failure {
+        let count = copy_counts(reader.pod).converted
+        let saved = try { pause_copy(reader,home,reader.pod.prep.scope)?; true } catch {
+            std.sys.IoError { .. } => false
+        }
+        if saved { return prep_failed(mut reader,"$reason Saved $count conversions. Review additions to retry.") }
+        return prep_failed(mut reader,"$reason Couldn’t save progress.")
+    }
+    prep_failed(mut reader,reason)
+}
+
+// The confirmed selection and all converter state stay with the device.
+// Plex owns the request ID counter and the only authorized connection.
+fn copy_step(mut reader:Desktop,mut plex:Desktop,mut link:Option<Connection>,mut jobs:PrepJobs,mut task:Option<Connection>,
+             helper:str,now:u64,home:str) -> bool needs { std.sys.Process,std.sys.Fs } {
+    if !reader.pod.prep.stopping.is_empty() {
+        if !stage_drained(mut task) { return false }
+        let reason = std.mem.take(mut reader.pod.prep.stopping)
+        return finish_failed_copy(mut reader,reason,home)
+    }
+    // The monitor sees our own pending marker while the stream owns the lock.
+    let reason = ""
+    let changed = false
+    if reader.pod.cancelled { reason = "Copy cancelled. No songs were added." }
+    else if reader.device.identity != reader.pod.identity || reader.device.mount != reader.pod.mount ||
+            (task.is_none() && reader.device.pending) { reason = "iPod changed. Reconnect and refresh." }
+    else if link.is_none() || plex.session.disconnect { reason = "Reconnect to Plex and try again." }
+    else if link.take() is .Some(worker) {
+        send_pending(mut plex,mut worker)
+        try {
+            changed = prepare_additions(mut reader,mut jobs,helper,now,mut plex,mut worker,home)?
+            if stage_step(mut reader,mut task,helper,now)? { changed = true }
+        } catch { PrepError { message } => reason = move message }
+        if std.mem.replace(mut link,.Some(move worker)) is .Some(old) { close_worker(move old) }
+    }
+    if !reason.is_empty() {
+        reader.pod.prep.save_failure = !reader.pod.cancelled && !reader.pod.prep.scope.is_empty() &&
+            !home.is_empty() && copy_counts(reader.pod).converted > 0
+        cancel_downloads(reader.pod.prep,mut link,mut jobs)
+        if task.is_none() { return finish_failed_copy(mut reader,reason,home) }
+        stage_cancel(mut task)
+        reader.pod.prep.stopping = move reason
+        reader.pod.cancelled = true
+        reader.pod.message = "Removing staged files… Keep the iPod connected."
+        return true
+    }
+    if changed && pod_preparing(reader.pod) {
+        reader.pod.message = "${reader.pod.prep.staged} of ${reader.pod.additions.len()} staged"
+    }
+    changed || plex.session.viewport_dirty
+}
+
+fn background_step(mut plex:Desktop,mut background:Option<Desktop>,mut link:Option<Connection>,
+                   mut jobs:PrepJobs,mut task:Option<Connection>,helper:str,now:u64,home:str) -> bool
+    needs { std.sys.Process,std.sys.Fs } {
+    let .Some(reader) = background.take() else { return false }
+    reader.device = plex.device.clone()
+    let changed = if pod_preparing(reader.pod) {
+        copy_step(mut reader,mut plex,mut link,mut jobs,mut task,helper,now,home)
+    } else {
+        pod_step(mut reader,mut task,helper,now,plex.core.chosen)
+    }
+    if pod_copying(reader.pod) {
+        plex.copy_status = reader.pod.message.clone()
+        plex.transfer = transfer_display(reader.pod)
+        background = .Some(move reader)
+        return changed
+    }
+    // The normal preload will read the newly published database.
+    plex.copy_status = ""
+    plex.transfer = TransferDisplay {}
+    plex.session.viewport_dirty = true
+    plex.status = if reader.pod.command is .Library { "Copied ${reader.pod.additions.len()} songs to iPod." }
+                  else { reader.pod.message.clone() }
+    try { std.sys.Fs.remove_tree(reader.scratch)? } catch {
+        std.sys.IoError { .. } => plex.status = "${plex.status} Temporary files remain until exit."
+    }
+    true
+}

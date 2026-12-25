@@ -1,0 +1,97 @@
+namespace pocket
+
+@derive(std.Json)
+struct Inspection { tracks: Vec<std.json.Value> }
+
+@derive(std.Json)
+struct Inventory {
+    ids: Vec<str> = [], titles: Vec<str> = [], metadata: Vec<std.json.Value> = [], unmanaged: u64 = 0
+}
+
+fn job_text(track: std.json.Value, key: str) -> str {
+    let field = try { track.get(key)? } catch { NotFound {} => return "" }
+    field.as_str() ?? ""
+}
+
+fn inventory(info: Inspection) -> Inventory {
+    let result = Inventory {}
+    for track in info.tracks {
+        let id = job_text(track,"id")
+        if id == "" {
+            result.unmanaged = result.unmanaged + 1
+            continue
+        }
+        let artist = job_text(track,"artist")
+        let title = job_text(track,"title")
+        result.ids.push(move id)
+        result.titles.push("${artist} — ${title}")
+        let item = std.json.object()
+        if track is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                if key != "albumId" && key != "art" { item.push(key, values.get(i)) }
+            }
+        }
+        item.push("albumId", .Str { value: "" })
+        item.push("art", .Str { value: "" })
+        result.metadata.push(item.finish())
+    }
+    result
+}
+
+fn copy_job(mut output: [u8], text: [u8]) {
+    for i in 0..text.len { output[i] = text[i] }
+}
+
+// Return the required capacity without writing a partial inventory.
+@export("pocket_job_inspect")
+pub fn job_inspect(data: [u8], mut output: [u8]) -> u64 {
+    let info = try { std.json.decode<Inspection>(std.text.from_utf8_slice(data)?)? }
+        catch { std.json.Bad { .. } => return 0, std.Malformed {} => return 0 }
+    let text = std.json.encode(inventory(info))
+    if text.len() <= output.len {
+        copy_job(mut output,text)
+    }
+    text.len()
+}
+
+@derive(std.Json)
+struct JobTrack { id: str }
+@derive(std.Json)
+struct Transfer { ids: Vec<str>, tracks: Vec<JobTrack> }
+
+// Zero means reuse the existing file. Only conversions advance progress.
+fn additions(request: Transfer) -> Vec<u64> {
+    let existing = Set.new<str>()
+    for id in request.ids { let _ = existing.insert(id.clone()) }
+    let steps = Vec.new<u64>()
+    let count = 0u64
+    for track in request.tracks {
+        if existing.contains(track.id) { steps.push(0) }
+        else {
+            count = count + 1
+            steps.push(count)
+        }
+    }
+    steps
+}
+
+@export("pocket_job_transfer")
+pub fn job_transfer(data: [u8], mut output: [u64]) -> i32 {
+    let request = try { std.json.decode<Transfer>(std.text.from_utf8_slice(data)?)? }
+        catch { std.json.Bad { .. } => return 0, std.Malformed {} => return 0 }
+    if output.len != request.tracks.len() { return 0 }
+    // Reject the entire plan before preparing any files, matching device validation.
+    let seen = Set.new<str>()
+    for track in request.tracks {
+        if track.id.trim().is_empty() || !seen.insert(track.id.clone()) { return 0 }
+    }
+    let steps = additions(request)
+    for i in 0..steps.len() { output[i] = steps[i] }
+    1
+}
+
+@export("pocket_job_digest")
+pub fn job_digest(data: [u8], mut output: [u8]) {
+    if output.len == 64 { copy_job(mut output,std.enc.hex_32(std.crypto.sha256(data))) }
+}

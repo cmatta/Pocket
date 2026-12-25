@@ -1,0 +1,134 @@
+namespace pocket
+
+const SEARCH_HEADING:f32 = 48.0
+
+@derive(Copy)
+struct SearchShelf { bucket:u64, top:f32, height:f32, count:u64 }
+struct SearchLayout { shelves:Vec<SearchShelf> = [], side:f32, height:f32 = 0.0, hint:str = "" }
+
+// Keep captions, song menu anchors and visible artwork on the same coordinates.
+fn search_layout(d:Desktop,width:f32) -> SearchLayout {
+    let room = (width-56.0).max(1.0)
+    let columns = std.num.max(1u64,((room+18.0)/150.0).to_u64())
+    let layout = SearchLayout { side:((room+18.0)/columns.to_f32()-18.0).min(176.0) }
+    let loading = d.find.waiting
+    let failed = false
+    for i in 0..d.find.buckets.len() {
+        let b = d.find.buckets[i]
+        loading = loading || b.job != 0
+        failed = failed || b.failed
+        if b.rows.is_empty() || d.find.waiting { continue }
+        let songs = b.section == "Songs"
+        let count = std.num.min(b.rows.len(),if songs { 6u64 } else { columns })
+        let body = if songs { count.to_f32()*50.0 }
+            else if b.section == "Albums" { layout.side+48.0 } else { layout.side+29.0 }
+        let height = SEARCH_HEADING+body+16.0
+        layout.shelves.push(SearchShelf { bucket:i,top:layout.height,height,count })
+        layout.height = layout.height+height
+    }
+    if loading { layout.hint = "Searching…" }
+    else if failed { layout.hint = if layout.shelves.is_empty() { "Search failed. Try again." } else { "Some results couldn’t be loaded." } }
+    else if layout.shelves.is_empty() { layout.hint = if d.find.query.is_empty() { "Search your library" } else { "No results found" } }
+    if !layout.hint.is_empty() { layout.height = layout.height+64.0 }
+    move layout
+}
+
+fn search_song_y(d:Desktop,i:u64,width:f32) -> f32 {
+    let layout = search_layout(d,width)
+    for shelf in layout.shelves {
+        if d.find.buckets[shelf.bucket].section == "Songs" {
+            return shelf.top+SEARCH_HEADING+i.to_f32()*50.0-d.find.y
+        }
+    }
+    0.0
+}
+
+fn search_covers(d:Desktop,width:f32,height:f32) -> Vec<str> {
+    let keys:Vec<str> = []
+    if width <= 0.0 || height <= 0.0 { return move keys }
+    let layout = search_layout(d,width)
+    let y = d.find.y.min(layout.height-height).max(0.0)
+    for shelf in layout.shelves {
+        let b = d.find.buckets[shelf.bucket]
+        let songs = b.section == "Songs"
+        if songs && width < 360.0 { continue }
+        let side = if songs { 36.0f32 } else { layout.side }
+        for i in 0..shelf.count {
+            let top = shelf.top+SEARCH_HEADING+if songs { i.to_f32()*50.0+7.0 } else { 0.0f32 }
+            if top < y+height && top+side > y { want_cover(mut keys,b.rows[i].art) }
+        }
+    }
+    move keys
+}
+
+priv fn search_heading(mut v:ui.View<UiMsg>,b:SearchBucket,count:u64,header:Row) {
+    let songs = b.section == "Songs"
+    v.row("heading",ui.Box { h:.Fixed(SEARCH_HEADING),align:.Center,gap:10.0,
+        pad:ui.Insets { left:if songs { 34.0 } else { 28.0 },right:28.0 } }) { mut v =>
+        if songs { canvas_check(mut v,header,"listAll") }
+        let title = v.style(ui.Style { font:ui.Font.sized(20.0,ui.FACE_BOLD),color:.Some(canvas_rgb(0x202024)) })
+        v.text_box("section",b.section,.Fill,.Fixed(30.0),title)
+        if b.total > count {
+            let more = v.style(ui.Style { font:ui.Font.aligned(14.0,ui.FACE_MEDIUM,.Center),
+                color:.Some(canvas_rgb(0xd62246)),radius:6.0,bg:.Some(ui.Color.clear()),
+                hover_bg:.Some(ui.Color.from_rgb(0xe92449,0.08)),pressed_opacity:.Some(0.65) })
+            v.button_box("all","See All",.Fixed(84.0),.Fixed(28.0),more,.Action("findAll",b.section.clone()))
+        }
+    }
+}
+
+priv fn search_cards(mut v:ui.View<UiMsg>,b:SearchBucket,count:u64,side:f32,covers:Covers) {
+    let portrait = b.section == "Artists"
+    v.row("cards",ui.Box { h:.Fill,gap:18.0,pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
+        for i in 0..count {
+            let row = b.rows[i]
+            v.col_ix(i,ui.Box { w:.Fixed(side),h:.Fill }) { mut v =>
+                v.stack("card",ui.Box { h:.Fill }) { mut v =>
+                    v.col("face",ui.Box { h:.Fill }) { mut v =>
+                        draw_sleeve(mut v,row,side,portrait,covers)
+                        v.spacer("gap",.Fixed(1.0),.Fixed(6.0))
+                        canvas_label(mut v,"name",row.title,side,23.0,14.0,ui.FACE_SEMIBOLD,0x202024,
+                            if portrait { .Center } else { .Left })
+                        if b.section == "Albums" {
+                            canvas_label(mut v,"artist",row.subtitle,side,19.0,13.0,ui.FACE_REGULAR,0x727277)
+                        }
+                    }
+                    canvas_target(mut v,row,"findOpen${b.section}")
+                }
+            }
+        }
+    }
+}
+
+fn draw_search(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let layout = search_layout(d,width)
+    let limit = (layout.height-height).max(0.0)
+    let scroll = ListScroll { y:d.find.y.max(0.0).min(limit),limit }
+    let style = v.style(ui.Style { clip_children:true })
+    let count = layout.shelves.len()+if layout.hint.is_empty() { 0u64 } else { 1u64 }
+    let at = ui.ListAt { first:0,anchor:0,top:-scroll.y,sticky:.None,end:count,count }
+    v.list("results",ui.Box { w:.Fixed(width),h:.Fixed(height),style },at) { mut v =>
+        for shelf in layout.shelves {
+            let b = d.find.buckets[shelf.bucket]
+            v.col(b.section,ui.Box { h:.Fixed(shelf.height),pad:ui.Insets { bottom:16.0 } }) { mut v =>
+                search_heading(mut v,b,shelf.count,d.find.header)
+                if b.section == "Songs" {
+                    for i in 0..shelf.count {
+                        canvas_song(mut v,b.rows[i],width,i,d.selected,d.covers,scroll)
+                    }
+                } else { search_cards(mut v,b,shelf.count,layout.side,d.covers) }
+            }
+        }
+        if !layout.hint.is_empty() {
+            canvas_label(mut v,"hint",layout.hint,width,64.0,15.0,ui.FACE_REGULAR,0x727279,.Center)
+        }
+    }
+    v.on_input() { move ev =>
+        match ev.kind {
+            .Wheel { dy,.. } => .Send(wheel_scroll(scroll,dy)),
+            _ => .Pass,
+        }
+    }
+    scroll_rail(mut v,scroll.y,scroll.limit,height)
+}

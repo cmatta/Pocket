@@ -1,0 +1,112 @@
+namespace pocket
+
+// Store the playing order independently of the visible section and search.
+// On refresh keep it if the current track still belongs to the profile.
+fn install_catalog(mut s: State, move catalog: Catalog) -> bool {
+    let lib = organize(move catalog)
+    let queue: Vec<u64> = []
+    let current: Option<u64> = .None
+    for i in 0..s.queue.len() {
+        let id = s.lib.tracks[s.queue[i]].id.clone()
+        if lib.by_id.lookup(id) is .Some(j) {
+            if i == s.position { current = .Some(queue.len()) }
+            queue.push(j)
+        }
+    }
+    let stopped = !s.queue.is_empty() && current.is_none()
+    if stopped { queue.clear() }
+    s.queue = move queue
+    s.position = current ?? 0
+    s.lib = move lib
+    s.chosen.totals = .None
+    refresh_totals(s.lib,mut s.chosen)
+    invalidate_memberships(mut s)
+    s.remote = .None
+    s.results.clear()
+    s.loaded = true
+    s.artist = .None
+    s.group = .None
+    s.page = 0
+    stopped
+}
+
+fn play(s: State) needs { Mac } {
+    if s.position < s.queue.len() {
+        Mac.send("play", std.json.encode(s.lib.tracks[s.queue[s.position]]))
+    }
+}
+
+fn enqueue(mut s: State, index: u64, next: bool) {
+    s.queue.push(index)
+    if next {
+        let j = s.queue.len()-1
+        while j > s.position+1 {
+            s.queue[j] = s.queue[j-1]
+            j = j-1
+        }
+        s.queue[j] = index
+    }
+}
+
+fn order_for_playback(s: State) -> Vec<u64> {
+    if !grid(s) { return s.results.clone() }
+    if s.remote.is_some() { return [] }
+    let queue: Vec<u64> = []
+    let seen = Set.new<u64>()
+    for i in s.results {
+        for j in groups(s)[i].tracks {
+            if seen.insert(j) { queue.push(j) }
+        }
+    }
+    queue
+}
+
+fn start_queue(mut s: State, at: u64, shuffle: bool) needs { Mac } {
+    let queue = order_for_playback(s)
+    begin_queue(mut s,move queue,at,shuffle)
+}
+
+fn begin_queue(mut s: State, move queue: Vec<u64>, at: u64, shuffle: bool) needs { Mac } {
+    if at >= queue.len() { return }
+    if shuffle {
+        let n = queue.len()
+        while n > 1 {
+            let i = Mac.random(n)
+            n = n - 1
+            let temp = queue[n]
+            queue[n] = queue[i]
+            queue[i] = temp
+        }
+    }
+    s.queue = move queue
+    s.position = at
+    play(s)
+}
+
+fn advance(mut s: State, action: str) -> bool {
+    if s.queue.is_empty() { return false }
+    if action == "previous" {
+        if s.position > 0 { s.position = s.position - 1 }
+    } else if action == "ended" && s.repeat == "song" {
+        return true
+    } else if s.position + 1 < s.queue.len() {
+        s.position = s.position + 1
+    } else if s.repeat == "all" {
+        s.position = 0
+    } else { return false }
+    true
+}
+
+@derive(std.Json)
+pub struct Upcoming { index: u64, title: str, artist: str }
+
+fn upcoming(s: State) -> Vec<Upcoming> {
+    let rows: Vec<Upcoming> = []
+    let limit = std.num.min(s.position + 26, s.queue.len())
+    if s.position >= limit { return rows }
+    for i in s.position..limit {
+        let track = s.lib.tracks[s.queue[i]]
+        rows.push(Upcoming { index: i, title: track.title.clone(), artist: track.artist.clone() })
+    }
+    rows
+}

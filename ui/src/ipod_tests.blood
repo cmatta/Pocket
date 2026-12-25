@@ -1,0 +1,130 @@
+namespace pocket
+
+test "a paused addition cannot transfer to a replacement mount, Plex scope, changed database or edited selection" {
+    provide { std.sys.MemFs } {
+        let plex = preview_state()
+        plex.session.live = true
+        plex.session.scope = "one"
+        preview_action(mut plex,"group","0")
+        let reader = test_pod(true)
+        reader.scratch = "/scratch"
+        std.sys.Fs.make_dir_all(reader.scratch)?
+        plex.device = reader.device.clone()
+        plex.device.available = 5000000000
+        pod_collection(mut reader.pod,plex)
+        pod_compare(mut reader.pod,plex.core.chosen)
+        let key = resume_key("one",reader.pod.token)
+        let dir = "${resume_root("/home")}/$key"
+        pause_copy(reader,"/home","one")?
+        plex.device.identity = "other"
+        assert !restore_copy(mut reader,plex,dir,key)?
+        plex.device.identity = "original"
+        plex.session.scope = "two"
+        assert !restore_copy(mut reader,plex,dir,key)?
+        plex.session.scope = "one"
+        reader.pod.token = "different"
+        assert !restore_copy(mut reader,plex,dir,key)?
+        reader.pod.token = "snapshot"
+        preview_action(mut plex,"track","0")
+        assert !restore_copy(mut reader,plex,dir,key)?
+        assert !reader.pod.busy && !reader.pod.begin_copy
+    }
+}
+
+fn test_pod(writable:bool) -> Desktop {
+    let plex = preview_state()
+    plex.session.live = true
+    plex.device = DeviceNotice { title:"Mock",identity:"original",mount:"/mock" }
+    plex.core.chosen.insert("managed")
+    let d = pod_desktop(plex)
+    let tracks:Vec<PodTrack> = []
+    for i in 0..105 {
+        tracks.push(PodTrack { uid:"${i+1}",id:if i == 0 { "managed" } else { "" },
+            title:"Track $i",artist:"Band",albumArtist:"Band",album:"Album",duration:1000,
+            genre:"Jazz",disc:1,year:2001,number:i+1,size:40000,artwork:if i == 1 { 1 } else { 0 } })
+    }
+    let data = PodLibrary { name:"Test",model:"iPod",token:"snapshot",writable,tracks:move tracks,
+        playlists:[PodList { title:"Favorites",ids:["2","1","2"] }] }
+    d.pod.running = .Library
+    d.pod.command = .Idle
+    d.pod.reply = std.json.encode(data)
+    pod_finish(mut d,true,plex.core.chosen)
+    assert d.core.loaded && d.pod.matched == 1 && d.pod.managed == 1
+    assert plex.core.chosen.contains("managed") && d.core.chosen.is_empty()
+    move d
+}
+
+test "iPod navigation keeps device IDs, reversible removal choices and separate playback" {
+    let d = test_pod(true)
+    desktop_action(mut d,"section","Albums")
+    assert d.model.rows[0].art == "2"
+    desktop_action(mut d,"open","0")
+    desktop_action(mut d,"page","1")
+    assert d.model.rows.len() == 5 && d.model.rows[0].index == 100
+    desktop_action(mut d,"track","100")
+    assert d.core.chosen.contains("101") && !d.session.dirty
+    desktop_action(mut d,"section","Playlists")
+    desktop_action(mut d,"open","0")
+    desktop_action(mut d,"playGroup","0")
+    assert d.core.queue == [1,0,1] && d.session.pending.is_empty()
+    desktop_action(mut d,"section","Songs")
+    desktop_action(mut d,"podFilter","")
+    assert d.model.total == 104 && d.core.results[0] == 1
+    desktop_action(mut d,"podReview","")
+    assert d.pod.page == "Review" && !pod_committing(d.pod)
+    desktop_action(mut d,"track","0")
+    let .Some(change) = d.pod.review else { assert false; return }
+    assert change.remove == ["101"] && change.token == "snapshot"
+    desktop_action(mut d,"podCancel","")
+    desktop_action(mut d,"podApply","")
+    assert !pod_committing(d.pod) && d.pod.review.is_none()
+}
+
+test "additions never start from an unsolicited confirmation or with pending edits" {
+    let d = test_pod(true)
+    d.device.available = 1000000000
+    d.pod.collection = [sample().tracks[0].clone()]
+    d.pod.additions = d.pod.collection.clone()
+    desktop_action(mut d,"podCopy","")
+    assert !d.pod.busy
+    desktop_action(mut d,"podName","Changed")
+    desktop_action(mut d,"podAdd","")
+    assert d.pod.page == "Overview"
+    desktop_action(mut d,"podName","Test")
+    desktop_action(mut d,"podAdd","")
+    assert d.pod.page == "Add"
+    desktop_action(mut d,"podCopy","")
+    assert pod_preparing(d.pod) && !pod_committing(d.pod)
+    desktop_action(mut d,"podStop","")
+    assert d.pod.cancelled
+    d.pod.command = .Add
+    assert pod_committing(d.pod) && !pod_preparing(d.pod)
+}
+
+test "unknown iPod model cannot enqueue writes or accept an unsolicited confirmation" {
+    let d = test_pod(false)
+    desktop_action(mut d,"section","Songs")
+    assert d.model.rows[0].read_only
+    desktop_action(mut d,"listAll","")
+    desktop_action(mut d,"track","0")
+    desktop_action(mut d,"podName","Changed")
+    desktop_action(mut d,"podReview","")
+    desktop_action(mut d,"podApply","")
+    desktop_action(mut d,"podConfirmEject","")
+    assert !pod_committing(d.pod) && d.pod.draft == "Test" && d.core.chosen.is_empty()
+}
+
+test "device list header only edits the removal selection across pages" {
+    let d = test_pod(true)
+    desktop_action(mut d,"section","Songs")
+    desktop_action(mut d,"podFilter","")
+    desktop_action(mut d,"page","1")
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.len() == 104 && !d.core.chosen.contains("1")
+    assert !pod_committing(d.pod) && !d.session.dirty
+    desktop_action(mut d,"section","Collection")
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.is_empty() && d.model.restore_all
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.len() == 104 && d.model.header.mark == 1
+}

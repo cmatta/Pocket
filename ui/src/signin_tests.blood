@@ -1,0 +1,94 @@
+namespace pocket
+
+fn signin_probe(d:Desktop, mut v:ui.View<UiMsg>) {
+    draw_signin(d,mut v,695.0,430.0)
+}
+
+fn signin_probe_update(mut d:Desktop, move msg:UiMsg, move cmds:ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> {
+    if move msg is .Action(action,arg) { signin_action(mut d,action,arg) }
+    move cmds
+}
+
+test "Plex browser confirmation is clickable at minimum window size" {
+    let d = preview_state()
+    signin_action(mut d,"login","")
+    let w = ui.Scene.open<UiMsg>(512,695.0,430.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},signin_probe)
+    w.input_with(mut d,.Down { x:346.0,y:245.0 },signin_probe,signin_probe_update)
+    w.input_with(mut d,.Up { x:346.0,y:245.0 },signin_probe,signin_probe_update)
+    assert d.signin.stage is .Login
+}
+
+test "Plex sign-in requires confirmation and ignores out-of-order actions" {
+    let d = preview_state()
+    signin_action(mut d,"signinConfirm","")
+    assert !d.signin.active
+    signin_action(mut d,"login","")
+    signin_action(mut d,"login","")
+    signin_action(mut d,"signinLibrary","0")
+    assert d.signin.active && d.signin.stage is .Confirm
+    signin_action(mut d,"signinCancel","")
+    assert !d.signin.active
+    signin_action(mut d,"login","")
+    signin_action(mut d,"signinConfirm","")
+    assert d.signin.stage is .Login
+    signin_action(mut d,"signinCancel","")
+    assert d.signin.cancel
+}
+
+test "Plex Home accepts four digits and connects only after library success" {
+    let d = preview_state()
+    d.signin = SignIn { active:true,stage:.Login }
+    d.signin.output.push_str("[{\"id\":\"42\",\"title\":\"Test\",\"protected\":true}]")
+    assert signin_choices(mut d.signin)
+    signin_action(mut d,"signinProfile","2")
+    assert d.signin.stage is .Profiles
+    signin_action(mut d,"signinProfile","0")
+    signin_action(mut d,"signinDigit","01")
+    signin_action(mut d,"signinDigit","\n")
+    signin_action(mut d,"signinSubmit","")
+    assert d.signin.stage is .Pin && d.signin.pin.is_empty()
+    for digit in ["0","1","2","3","4"] { signin_action(mut d,"signinDigit",digit) }
+    signin_action(mut d,"signinSubmit","")
+    assert d.signin.stage is .Profile && d.signin.pin == "0123" && d.signin.id == "42"
+    d.signin.output.push_str("[{\"id\":\"scope\",\"title\":\"Music\"},{\"id\":\"other\",\"title\":\"Other\"}]\n")
+    assert signin_choices(mut d.signin)
+    assert d.signin.stage is .Libraries
+    signin_action(mut d,"signinLibrary","0")
+    assert d.signin.stage is .Library && d.signin.id == "scope"
+    assert signin_result(mut d,true)
+    assert !d.signin.active && d.signin.pin.is_empty()
+}
+
+test "Plex profile pages and failed setup discard only temporary sign-in state" {
+    let d = preview_state()
+    d.signin = SignIn { active:true,stage:.Profiles }
+    for i in 0..6 { d.signin.profiles.push(HomeProfile { id:"$i",title:"Profile $i",protected:false }) }
+    signin_action(mut d,"signinProfile","5")
+    assert d.signin.stage is .Profiles
+    signin_action(mut d,"signinNext","")
+    signin_action(mut d,"signinProfile","5")
+    assert d.signin.stage is .Profile && d.signin.pin.is_empty()
+    d.signin.output.push_str("[]")
+    assert !signin_choices(mut d.signin)
+    assert !signin_result(mut d,false)
+    assert !d.signin.active
+    d.signin = SignIn { active:true,stage:.Login }
+    d.signin.output.push_str("invalid")
+    assert !signin_choices(mut d.signin)
+    assert !signin_result(mut d,false)
+    assert !d.signin.active && d.status.contains("failed")
+}
+
+test "Plex choices cannot inject another input line" {
+    assert !signin_id("42\n0000",true)
+    assert !signin_id("42\r",true)
+    assert !signin_id("not-a-number",true)
+    assert !signin_id("abc\n",false)
+    assert !signin_id("",false)
+    let id = ""
+    for _ in 0..4097 { id.push("1") }
+    assert !signin_id(id,true) && !signin_id(id,false)
+}

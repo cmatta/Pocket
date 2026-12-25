@@ -1,0 +1,38 @@
+namespace pocket
+
+test "sidebar permits recovery before load and only cancellation during transfer" {
+    let s = SidebarState { connected:true, demo:false, busy:false, loaded:false,
+        pending:false }
+    assert !sidebar_controls(s).sync && sidebar_controls(s).eject
+    s.pending = true
+    assert sidebar_controls(s).sync && sidebar_controls(s).title == "Recover iPod…"
+    s.pending = false
+    s.loaded = true
+    assert sidebar_controls(s).sync && sidebar_controls(s).title == "Review Sync…"
+    s.demo = true
+    assert !sidebar_controls(s).device && !sidebar_controls(s).sync && !sidebar_controls(s).refresh
+    s.demo = false
+    s.busy = true
+    assert !sidebar_controls(s).sync && !sidebar_controls(s).eject
+    let spec = interface_spec()
+    assert spec.sidebar.len() == 32 && spec.sidebar[17].sync && !spec.sidebar[21].sync
+    assert spec.transfers.len() == 4
+    assert !spec.transfers[0].sync && spec.transfers[0].title == "Writing to iPod…"
+    assert spec.transfers[1].sync && spec.transfers[1].title == "Cancel Sync"
+    assert !spec.transfers[3].sync && spec.transfers[3].title == "Canceling…"
+}
+
+test "review orders changes and requires confirmation for outside or empty selections" {
+    let p = Plan { mount:"Mock iPod", token:"", additions:1, removals:1, unmanaged:3, outside:0,
+        tracks:sample().tracks, bytes:5, free:9, remove:["Old"], update:["Café"], add:["New"] }
+    let r = sync_review(p)
+    assert r.summary == "Add: 1    Update metadata: 1    Remove: 1\n3 unmanaged songs will stay on the iPod."
+    assert r.warning == ""
+    assert r.changes[0] == "−  Old" && r.changes[1] == "Update  Café" && r.changes[2] == "+  New"
+    p.outside = 1
+    assert sync_review(p).warning == "Remove songs outside this library?"
+    p.tracks = []
+    assert sync_review(p).warning == "Remove all songs synced by Pocket?"
+    p.outside = 0
+    assert sync_review(p).warning == "Remove all songs synced by Pocket?"
+}

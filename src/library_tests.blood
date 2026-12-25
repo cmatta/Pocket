@@ -1,0 +1,154 @@
+namespace pocket
+
+test "continuous artist grid reaches the final artist and preserves marks" {
+    let s = initial()
+    let tracks = sample().tracks
+    let title = album_artist(tracks[0])
+    let _ = s.chosen.insert(tracks[0].id.clone())
+    let _ = s.chosen.insert(tracks[1].id.clone())
+    let _ = remember(mut s,[tracks[0].clone(),tracks[1].clone()])
+    let p = Browse { section:"Artists", query:"", page:0, total:1881, grid:true,
+        header:Node {}, rows:[], tracks:[], back:"Artists" }
+    for i in 0..1881 { p.rows.push(Node { id:"a$i", kind:"artist", title:"Name $i" }) }
+    p.rows[1880].title = title.clone()
+    p.rows[1880].count = 2
+    accept_page(mut s,move p)
+    let model = screen(s)
+    assert model.continuous
+    assert model.rows[1880].mark == 1 && model.rows[1880].index == 1880
+    let layout = compose(model,true,915)
+    assert layout.height > 100000
+    let sparse = Browse { section:"Artists", query:"", page:0, total:1881, grid:true,
+        header:Node {}, rows:[Node { id:"a1880", kind:"artist", slot:1880 }], tracks:[], back:"Artists" }
+    accept_page(mut s,move sparse)
+    let partial = compose(screen(s),true,915)
+    assert partial.height == layout.height
+    assert partial.controls[2].rect.y == partial.gridTop+(1880/partial.columns)*partial.stride
+}
+
+test "lazy pages preserve a previous selection and queue through duplicate entries" {
+    let s = initial()
+    let tracks = sample().tracks
+    let p = Browse { section:"Songs", query:"", page:0, total:200, grid:false,
+        header:Node {}, rows:[], tracks:[tracks[0].clone(),tracks[1].clone()], back:"Songs" }
+    accept_page(mut s,move p)
+    let _ = s.chosen.insert(tracks[0].id.clone())
+    s.queue = [0,1]
+    let second = Browse { section:"Songs", query:"", page:1, total:200, grid:false,
+        header:Node {}, rows:[], tracks:[tracks[2].clone(),tracks[2].clone()], back:"Songs" }
+    accept_page(mut s,move second)
+    assert s.lib.tracks.len() == 3 && s.results.len() == 2
+    assert screen(s).page == 1 && screen(s).rows[0].index == 0
+    enqueue(mut s,2,true)
+    assert s.queue[1] == 2 && s.queue[2] == 1
+    let d = Device { mount:"/test", ids:[], free:10000000, unmanaged:0, token:"" }
+    assert plan(s,d).tracks[0].id == tracks[0].id
+}
+
+test "album selections snapshot the current library and survive a metadata refresh" {
+    let cat = sample()
+    let saved = std.json.encode(cat)
+    let lib = organize(std.json.decode<Catalog>(saved)?)
+    let chosen = Chosen {}
+    let tracks = lib.albums[0].tracks
+    toggle(lib, mut chosen, tracks)
+    assert chosen.len() == 5
+    assert membership(lib,chosen,tracks) == 1
+    assert membership(lib,chosen,lib.artists[0].tracks) == 2
+    let added = cat.tracks[0].clone()
+    added.id = "new"
+    added.number = 6
+    cat.tracks.push(move added)
+    let updated = organize(move cat)
+    assert membership(updated,chosen,updated.albums[0].tracks) == 2
+    assert !chosen.contains("new")
+}
+
+test "playlist repeats and overlap never duplicate sync entries" {
+    let s = initial()
+    let cat = sample()
+    cat.playlists[0].ids.push("demo:0:0")
+    s.lib = organize(move cat)
+    toggle(s.lib,mut s.chosen,s.lib.lists[0].tracks)
+    assert s.chosen.len() == 15
+    toggle(s.lib,mut s.chosen,s.lib.albums[0].tracks)
+    assert s.chosen.len() == 19
+    let d = Device { mount: "/test", ids: ["demo:0:0","missing"], free: 100000000, unmanaged: 3, token: "" }
+    let p = plan(s,d)
+    assert p.additions == 18
+    assert p.removals == 1
+    assert p.unmanaged == 3
+    assert p.tracks.len() == 19
+}
+
+test "empty library and duplicate identifiers" {
+    let s = initial()
+    assert screen(s).total == 0
+    let cat = sample()
+    let copy = cat.tracks[0].clone()
+    cat.tracks.push(move copy)
+    let lib = organize(move cat)
+    assert lib.tracks.len() == 75
+    assert duration(185000) == "3:05"
+}
+
+test "metadata changes do not recopy audio" {
+    let s = initial()
+    s.lib = organize(sample())
+    let original = s.lib.tracks[0].clone()
+    let _ = s.chosen.insert(original.id.clone())
+    s.lib.tracks[0].title = "Corrected title"
+    let d = Device { mount: "/test", ids: [original.id.clone()], metadata: [original.clone()],
+        free: 0, unmanaged: 0, token: "t" }
+    let p = plan(s,d)
+    assert p.additions == 0 && p.removals == 0
+    assert p.update.len() == 1 && p.bytes == 0
+}
+
+test "queue follows stable IDs through refresh, repeat and manual skips" {
+    let s = initial()
+    assert !install_catalog(mut s,sample())
+    s.queue = [2,1,0]
+    s.position = 1
+    let catalog = sample()
+    catalog.tracks[2].id = "replacement"
+    assert !install_catalog(mut s,move catalog)
+    assert s.position == 0 && s.queue.len() == 2
+    assert upcoming(s)[0].title == "Morning Light"
+    s.repeat = "song"
+    assert advance(mut s,"ended") && s.position == 0
+    assert advance(mut s,"next") && s.position == 1
+    assert !advance(mut s,"next")
+    s.repeat = "all"
+    assert advance(mut s,"ended") && s.position == 0
+    assert install_catalog(mut s,Catalog { tracks: [], playlists: [] })
+    assert s.queue.is_empty()
+}
+
+test "large catalogs retain Unicode labels and page boundaries" {
+    let fixture = sample()
+    let tracks: Vec<Track> = []
+    for i in 0..12001 {
+        let track = fixture.tracks[i % 75].clone()
+        track.id = "id:$i"
+        track.albumId = "album:${i / 12}"
+        track.album = "日本語 – Élégie ${i / 12}"
+        track.artist = "Artist ${i / 24}"
+        track.albumArtist = track.artist.clone()
+        tracks.push(move track)
+    }
+    let encoded = std.json.encode(Catalog { tracks: move tracks, playlists: [] })
+    let s = initial()
+    s.lib = organize(std.json.decode<Catalog>(encoded)?)
+    assert s.lib.artists.len() == 501
+    assert s.lib.albums.len() == 1001
+    assert s.lib.tracks.len() == 12001
+    s.section = "Songs"
+    for i in 0..12001 { s.results.push(i) }
+    s.page = 120
+    let view_model = screen(s)
+    assert view_model.pages == 121
+    assert view_model.rows.len() == 1
+    assert view_model.rows[0].index == 12000
+    assert view_model.rows[0].subtitle.contains("日本語")
+}

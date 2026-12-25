@@ -1,0 +1,6 @@
+Package {
+    caps: [.Fs, .Process, .Env, .Stdio]
+    name: "trackaudio"
+    entry: "trackaudio.main"
+    toolchain: "0.0.22"
+}

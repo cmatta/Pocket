@@ -1,0 +1,105 @@
+namespace pocket
+
+@derive(std.Json)
+pub struct SectionLink { name: str, icon: str }
+
+fn configure_interface() needs { Mac } {
+    Mac.send("interface",std.json.encode(interface_spec()))
+}
+
+fn interface_spec() -> Interface {
+    let links: Vec<SectionLink> = [
+        SectionLink { name:"Playlists", icon:"list.bullet" },
+        SectionLink { name:"Artists", icon:"music.mic" },
+        SectionLink { name:"Albums", icon:"square.stack" },
+        SectionLink { name:"Songs", icon:"music.note" },
+        SectionLink { name:"Genres", icon:"guitars" },
+        SectionLink { name:"Collection", icon:"checklist" }
+    ]
+    // Device notifications and progress callbacks need synchronous updates,
+    // even while a modal dialog is running. Supply the small state tables once.
+    let sidebar: Vec<SidebarControls> = []
+    for flags in 0..32 {
+        sidebar.push(sidebar_controls(SidebarState {
+            connected:flags%2 == 1, demo:flags/2%2 == 1, busy:flags/4%2 == 1,
+            loaded:flags/8%2 == 1, pending:flags/16 == 1
+        }))
+    }
+    let transfers: Vec<TransferButton> = []
+    for flags in 0..4 { transfers.push(transfer_button(flags%2 == 1,flags/2 == 1)) }
+    Interface { links:move links, sidebar:move sidebar, transfers:move transfers,
+        songs:[
+            SongCommand { title:"Play", action:"play", icon:"play" },
+            SongCommand { title:"Play Next", action:"playNext", icon:"text.line.first.and.arrowtriangle.forward", separator:true },
+            SongCommand { title:"Add to Queue", action:"enqueue", icon:"text.append" },
+            SongCommand { title:"Add to Collection", selected:"Remove from Collection", action:"track", icon:"checklist", separator:true },
+            SongCommand { title:"Get Info", action:"info", icon:"info.circle", separator:true },
+            SongCommand { title:"Copy", action:"copy", icon:"doc.on.doc" }
+        ] }
+}
+
+@derive(std.Json)
+struct SongCommand { title: str, action: str, icon: str, selected: str = "", separator: bool = false }
+@derive(std.Json)
+struct Interface {
+    links: Vec<SectionLink>, sidebar: Vec<SidebarControls>, transfers: Vec<TransferButton>, songs: Vec<SongCommand>
+}
+
+@derive(std.Json)
+struct SongInfo { title: str, details: str }
+
+fn song_info(t: Track) -> SongInfo {
+    SongInfo { title:t.title.clone(),
+        details:"Artist: ${t.artist}\nAlbum: ${t.album}\nAlbum Artist: ${t.albumArtist}\nGenre: ${t.genre}\nYear: ${t.year}\nDisc: ${t.disc}    Track: ${t.number}\nTime: ${duration(t.duration)}" }
+}
+
+@derive(Copy)
+pub struct SidebarState {
+    connected: bool, demo: bool, busy: bool, loaded: bool, pending: bool
+}
+
+@derive(std.Json)
+pub struct SidebarControls {
+    device: bool, summary: bool, eject: bool, refresh: bool, sync: bool, title: str
+}
+
+fn sidebar_controls(s: SidebarState) -> SidebarControls {
+    let device = s.connected && !s.demo
+    let idle = device && !s.busy
+    SidebarControls {
+        device, summary:s.loaded, eject:idle, refresh:!s.busy && !s.demo,
+        sync:idle && (s.loaded || s.pending),
+        title:if s.pending { "Recover iPod…" } else { "Review Sync…" }
+    }
+}
+
+@derive(std.Json)
+struct TransferButton { sync: bool, title: str }
+
+priv fn transfer_button(cancellable: bool, cancelled: bool) -> TransferButton {
+    TransferButton {
+        sync:cancellable && !cancelled,
+        title:if cancelled { "Canceling…" } else if cancellable { "Cancel Sync" } else { "Writing to iPod…" }
+    }
+}
+
+@derive(std.Json)
+pub struct SyncReview {
+    summary: str, changes: Vec<str>, warning: str = "", explanation: str = ""
+}
+
+fn sync_review(p: Plan) -> SyncReview {
+    let review = SyncReview {
+        changes:[],
+        summary:"Add: ${p.additions}    Update metadata: ${p.update.len()}    Remove: ${p.removals}\n${p.unmanaged} unmanaged songs will stay on the iPod."
+    }
+    for title in p.remove { review.changes.push("−  $title") }
+    for title in p.update { review.changes.push("Update  $title") }
+    for title in p.add { review.changes.push("+  $title") }
+    if p.outside > 0 || p.tracks.is_empty() {
+        review.warning = if p.tracks.is_empty() { "Remove all songs synced by Pocket?" }
+            else { "Remove songs outside this library?" }
+        review.explanation = "${p.outside} songs to be removed are missing from this library or belong to another Plex profile. Check that you selected the correct profile and iPod."
+    }
+    review
+}

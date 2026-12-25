@@ -1,0 +1,102 @@
+namespace pocket
+
+@derive(Copy,Eq)
+enum PodFinish { Neutral, White, Black, U2 }
+
+// Original casing colors from libgpod's VIDEO_2 table. The library helper
+// normalizes both SysInfo and hardware identification to M-prefixed codes.
+fn pod_finish_color(model:str) -> PodFinish {
+    match model {
+        "MA444" | "MA448" => .White,
+        "MA446" | "MA450" => .Black,
+        "MA664" => .U2,
+        _ => .Neutral,
+    }
+}
+
+priv fn transfer_ipod(mut v:ui.View<UiMsg>,x:f32,finish:PodFinish) {
+    let dark = finish == .Black || finish == .U2
+    let face = canvas_rgb(if dark { 0x1b1b20 } else if finish == .White { 0xfafafa } else { 0xe5e6ea })
+    let wheel = canvas_rgb(if finish == .U2 { 0xd31732 } else if dark { 0x37373b } else { 0xffffff })
+    let rim = canvas_rgb(if dark { 0x101014 } else { 0xc5c7ce })
+    sleeve_shape(mut v,1.0,x-11.5,2.0,23.0,36.0,4.0,canvas_rgb(0x828590))
+    sleeve_shape(mut v,1.0,x-10.5,3.0,21.0,34.0,3.0,face)
+    sleeve_shape(mut v,1.0,x-9.0,5.0,18.0,13.0,1.5,canvas_rgb(0x262932))
+    sleeve_shape(mut v,1.0,x-8.0,6.0,16.0,11.0,0.8,canvas_rgb(0xc8d9e8))
+    sleeve_shape(mut v,1.0,x-8.0,9.0,16.0,2.5,0.0,canvas_rgb(0x598ec4))
+    sleeve_disc(mut v,1.0,x,27.5,7.6,rim)
+    sleeve_disc(mut v,1.0,x,27.5,7.0,wheel)
+    sleeve_disc(mut v,1.0,x,27.5,3.0,rim)
+    sleeve_disc(mut v,1.0,x,27.5,2.4,face)
+}
+
+priv fn transfer_chevron(mut c:ui.canvas.Ctx) {
+    let orange = canvas_rgb(0xffb000)
+    let tip = ui.canvas.Pt.new(72.0,20.0)
+    let notch = ui.canvas.Pt.new(64.5,20.0)
+    for i in 0..2 {
+        let y = if i == 0 { 9.0f32 } else { 31.0f32 }
+        let a = ui.canvas.Pt.new(57.5,y)
+        let b = ui.canvas.Pt.new(65.0,y)
+        c.tri_solid(a,b,tip,orange,ui.engine.TRI_SHARP_CA)
+        c.tri_solid(a,tip,notch,orange,ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC)
+    }
+}
+
+priv fn transfer_arrow(mut c:ui.canvas.Ctx,x:f32,angle:f32,ink:ui.Color) {
+    let line = ui.canvas.StrokeStyle { width:2.8,ink,caps:ui.CAP_ROUND }
+    c.arc(ui.canvas.Pt.new(x,20.0),12.0,angle-2.2,angle,line)
+    // Rotate the head in the same radial/tangential basis as the arc.
+    let dx = angle.cos()
+    let dy = angle.sin()
+    let end = ui.canvas.Pt.new(x+12.0*dx,20.0+12.0*dy)
+    c.tri_solid(ui.canvas.Pt.new(x+7.0*dx,20.0+7.0*dy),
+        ui.canvas.Pt.new(x+17.0*dx,20.0+17.0*dy),
+        ui.canvas.Pt.new(end.x-6.0*dy,end.y+6.0*dx),ink,0u32)
+}
+
+priv fn transfer_note(mut c:ui.canvas.Ctx,x:f32,y:f32,paired:bool,ink:ui.Color) {
+    let stem = ui.canvas.StrokeStyle { width:1.7,ink,caps:ui.CAP_ROUND }
+    let head = ui.canvas.StrokeStyle { width:4.2,ink,caps:ui.CAP_ROUND }
+    let beam = ui.canvas.StrokeStyle { width:2.7,ink,caps:ui.CAP_ROUND }
+    let top = ui.canvas.Pt.new(x,y-4.0)
+    c.line(ui.canvas.Pt.new(x-3.0,y+5.0),ui.canvas.Pt.new(x-1.2,y+4.3),head)
+    c.line(ui.canvas.Pt.new(x,y+4.0),top,stem)
+    if paired {
+        let right = ui.canvas.Pt.new(x+7.0,y-5.5)
+        c.line(top,right,beam)
+        c.line(right,ui.canvas.Pt.new(x+7.0,y+2.5),stem)
+        c.line(ui.canvas.Pt.new(x+4.0,y+3.5),ui.canvas.Pt.new(x+5.8,y+2.8),head)
+    } else {
+        c.line(top,ui.canvas.Pt.new(x+3.5,y-5.2),beam)
+    }
+}
+
+priv fn transfer_flight(mut c:ui.canvas.Ctx,start:f32,end:f32,phase:f32,active:bool,rgb:u32) {
+    for i in 0..4 {
+        let u = i.to_f32()*0.25+if active { phase } else { 0.125 }
+        if u >= 1.0 { u = u-1.0 }
+        let lift = 4.0*u*(1.0-u)
+        let alpha = if active { (lift*1.8).min(1.0)*0.9 } else { 0.18 }
+        transfer_note(mut c,start+(end-start)*u,28.0-17.0*lift,i%2 == 1,
+            ui.Color.from_rgb(if active { rgb } else { 0x727481 },alpha))
+    }
+}
+
+fn transfer_art(mut v:ui.View<UiMsg>,w:f32,tick:u64,counts:CopyCounts,total:u64,finishing:bool,finish:PodFinish) {
+    let mid = w/2.0
+    let downloading = !finishing && counts.downloaded < total
+    let converting = !finishing && counts.converted < counts.downloaded
+    let moving = !finishing && counts.moved < counts.converted
+    sleeve_disc(mut v,1.0,64.0,20.0,17.5,canvas_rgb(0x212229))
+    transfer_ipod(mut v,w-64.0,finish)
+    v.canvas_static("transfer",ui.Size { w,h:40.0 }) { mut c =>
+        transfer_chevron(mut c)
+        let angle = if converting { (tick%2200).to_f32()/2200.0*6.2831853 } else { 0.0f32 }
+        let ink = canvas_rgb(if converting { 0xda244f } else { 0x888996 })
+        transfer_arrow(mut c,mid,angle-0.25,ink)
+        transfer_arrow(mut c,mid,angle+2.8915927,ink)
+        transfer_flight(mut c,91.0,mid-28.0,(tick%2400).to_f32()/2400.0,downloading,0xce7b08)
+        transfer_flight(mut c,mid+26.0,w-87.0,(tick%2100).to_f32()/2100.0,moving,0xda244f)
+    }
+}

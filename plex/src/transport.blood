@@ -1,0 +1,127 @@
+namespace plexcatalog
+
+// Borrowed Objective-C objects. Foundation convenience constructors return
+// autoreleased objects; the caller retains the session and active tasks.
+extern service URLSession {
+    @objc_class("NSString") fn strings() -> std.ffi.Ptr<()>;
+    @objc("stringWithUTF8String:") fn text(cls: std.ffi.Ptr<()>, value: std.ffi.CStr) -> std.ffi.Ptr<()>;
+    @objc("isEqualToString:") fn equal(s: std.ffi.Ptr<()>, other: std.ffi.Ptr<()>) -> bool;
+    @objc("length") fn length(s: std.ffi.Ptr<()>) -> u64;
+    @objc("scheme") fn scheme(url: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
+    @objc("host") fn host(url: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
+    @objc("user") fn user(url: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
+    @objc("password") fn password(url: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
+    @objc("path") fn path(url: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("pathComponents") fn components(url: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("containsObject:") fn contains(parts: std.ffi.Ptr<()>, name: std.ffi.Ptr<()>) -> bool;
+
+    @objc_class("NSURLSessionConfiguration") fn configurations() -> std.ffi.Ptr<()>;
+    @objc("ephemeralSessionConfiguration") fn ephemeral(cls: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("setURLCache:") fn cache(cfg: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>);
+    @objc("setHTTPCookieStorage:") fn cookies(cfg: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>);
+    @objc("setURLCredentialStorage:") fn credentials(cfg: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>);
+    @objc_class("NSURLSession") fn sessions() -> std.ffi.Ptr<()>;
+    @objc("sessionWithConfiguration:delegate:delegateQueue:")
+    fn session(cls: std.ffi.Ptr<()>, cfg: std.ffi.Ptr<()>, delegate: std.ffi.Ptr<()>,
+               queue: Option<std.ffi.Ptr<()>>) -> std.ffi.Ptr<()>;
+
+    @objc_class("NSMutableURLRequest") fn requests() -> std.ffi.Ptr<()>;
+    @objc("requestWithURL:") fn request(cls: std.ffi.Ptr<()>, url: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("setHTTPMethod:") fn method(req: std.ffi.Ptr<()>, name: std.ffi.Ptr<()>);
+    @objc("setTimeoutInterval:") fn timeout(req: std.ffi.Ptr<()>, seconds: f64);
+    @objc("setValue:forHTTPHeaderField:")
+    fn header(req: std.ffi.Ptr<()>, value: std.ffi.Ptr<()>, field: std.ffi.Ptr<()>);
+    @objc("dataTaskWithRequest:") fn stream(session: std.ffi.Ptr<()>, req: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("setDelegate:") fn delegate(task: std.ffi.Ptr<()>, reader: std.ffi.Ptr<()>);
+    @objc("dataTaskWithRequest:completionHandler:")
+    fn data(session: std.ffi.Ptr<()>, req: std.ffi.Ptr<()>, block: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("downloadTaskWithRequest:completionHandler:")
+    fn download(session: std.ffi.Ptr<()>, req: std.ffi.Ptr<()>, block: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("resume") fn resume(task: std.ffi.Ptr<()>);
+    @objc("cancel") fn cancel(task: std.ffi.Ptr<()>);
+}
+
+fn ns(value: std.ffi.CStr) -> std.ffi.Ptr<()> needs { URLSession } {
+    URLSession.text(URLSession.strings(), value)
+}
+
+@export("plex_https_session")
+pub fn https_session(delegate: std.ffi.Ptr<()>) -> std.ffi.Ptr<()> {
+    provide { URLSession } {
+        let config = URLSession.ephemeral(URLSession.configurations())
+        URLSession.cache(config, .None)
+        URLSession.cookies(config, .None)
+        URLSession.credentials(config, .None)
+        return URLSession.session(URLSession.sessions(), config, delegate, .None)
+    }
+}
+
+@export("plex_https_valid")
+pub fn https_valid(value: Option<std.ffi.Ptr<()>>) -> bool {
+    let .Some(url) = value else { return false }
+    provide { URLSession } {
+        let .Some(scheme) = URLSession.scheme(url) else { return false }
+        let .Some(host) = URLSession.host(url) else { return false }
+        return URLSession.equal(scheme, ns(c"https")) && URLSession.length(host) > 0 &&
+            URLSession.user(url) is .None && URLSession.password(url) is .None
+    }
+}
+
+fn image_url(url: std.ffi.Ptr<()>) -> bool needs { URLSession } {
+    let parts = URLSession.components(url)
+    URLSession.equal(URLSession.path(url), ns(c"/photo/:/transcode")) ||
+        URLSession.contains(parts, ns(c"thumb")) || URLSession.contains(parts, ns(c"art")) ||
+        URLSession.contains(parts, ns(c"composite"))
+}
+
+@derive(Copy) @repr(C)
+pub struct HttpOptions { post: bool, xml: bool, download: bool, thumbnail: bool }
+
+// The callback is a task delegate for bounded thumbnails, otherwise a
+// Foundation completion block. NSURLSession takes ownership before resume.
+@export("plex_https_start")
+pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, client: std.ffi.Ptr<()>,
+                   token: Option<std.ffi.Ptr<()>>, options: HttpOptions, timeout: f64,
+                   range: Option<std.ffi.Ptr<()>>, validator: Option<std.ffi.Ptr<()>>,
+                   callback: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> {
+    let HttpOptions { post, xml, download, thumbnail } = options
+    if !https_valid(value) { return .None }
+    let .Some(url) = value else { return .None }
+    provide { URLSession } {
+        let req = URLSession.request(URLSession.requests(), url)
+        URLSession.method(req, if post { ns(c"POST") } else { ns(c"GET") })
+        URLSession.timeout(req, timeout)
+        URLSession.header(req, client, ns(c"X-Plex-Client-Identifier"))
+        URLSession.header(req, ns(c"Plex iPod Sync"), ns(c"X-Plex-Product"))
+        URLSession.header(req, ns(c"1.0"), ns(c"X-Plex-Version"))
+        URLSession.header(req, ns(c"macOS"), ns(c"X-Plex-Platform"))
+        URLSession.header(req, ns(c"Mac"), ns(c"X-Plex-Device"))
+        let accept = if xml { ns(c"application/xml") }
+            else if download || image_url(url) { ns(c"*/*") } else { ns(c"application/json") }
+        URLSession.header(req, accept, ns(c"Accept"))
+        if download {
+            URLSession.header(req, ns(c"identity"), ns(c"Accept-Encoding"))
+            if range is .Some(bytes) { URLSession.header(req, bytes, ns(c"Range")) }
+            if validator is .Some(tag) { URLSession.header(req, tag, ns(c"If-Range")) }
+        }
+        if token is .Some(key) { URLSession.header(req, key, ns(c"X-Plex-Token")) }
+        let task = if thumbnail {
+            let stream = URLSession.stream(session, req)
+            URLSession.delegate(stream, callback)
+            stream
+        } else if download {
+            URLSession.download(session, req, callback)
+        } else {
+            URLSession.data(session, req, callback)
+        }
+        URLSession.resume(task)
+        return .Some(task)
+    }
+}
+
+@export("plex_https_cancel")
+pub fn https_cancel(task: Option<std.ffi.Ptr<()>>) {
+    if task is .Some(active) {
+        provide { URLSession } { URLSession.cancel(active) }
+    }
+}

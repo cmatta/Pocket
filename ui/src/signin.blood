@@ -1,0 +1,242 @@
+namespace pocket
+
+@derive(std.Json)
+struct HomeProfile { id:str, title:str, protected:bool }
+
+@derive(Copy,Eq)
+enum SignInStage { Confirm, Login, Profiles, Pin, Profile, Libraries, Library }
+
+struct SignIn {
+    active:bool = false, stage:SignInStage = .Confirm,
+    profiles:Vec<HomeProfile> = [], libraries:Vec<LibraryChoice> = [],
+    first:u64 = 0, id:str = "", pin:str = "",
+    output:std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent:u64 = 0, cancel:bool = false
+}
+
+fn signin_action(mut d:Desktop, action:str, arg:str) {
+    if !d.signin.active {
+        if action == "login" { d.signin = SignIn { active:true } }
+        return
+    }
+    let stage = d.signin.stage
+    if stage is .Library || d.signin.cancel { return }
+    if action == "signinCancel" {
+        if stage is .Confirm { d.signin = SignIn {} }
+        else { d.signin.cancel = true; d.signin.pin = "" }
+    } else if stage is .Confirm && action == "signinConfirm" {
+        d.signin.stage = .Login
+        d.status = "Signing in to Plex…"
+    } else if stage is .Pin {
+        if action == "signinClear" { d.signin.pin = "" }
+        if action == "signinDigit" && d.signin.pin.len() < 4 && arg.len() == 1 && "0123456789".contains(arg) {
+            d.signin.pin.push(arg)
+        }
+        if action == "signinSubmit" && d.signin.pin.len() == 4 { d.signin.stage = .Profile }
+    } else if stage is .Profiles || stage is .Libraries {
+        let count = if stage is .Profiles { d.signin.profiles.len() } else { d.signin.libraries.len() }
+        if action == "signinNext" && d.signin.first + 5 < count { d.signin.first = d.signin.first + 5 }
+        if action == "signinPrev" && d.signin.first >= 5 { d.signin.first = d.signin.first - 5 }
+        let i = try { number(arg)? } catch { std.json.Bad { .. } => return }
+        if i >= count || i < d.signin.first || i >= d.signin.first + 5 { return }
+        if action == "signinProfile" && stage is .Profiles {
+            d.signin.id = d.signin.profiles[i].id.clone()
+            d.signin.stage = if d.signin.profiles[i].protected { .Pin } else { .Profile }
+        } else if action == "signinLibrary" && stage is .Libraries {
+            d.signin.id = d.signin.libraries[i].id.clone()
+            d.signin.stage = .Library
+        }
+    }
+}
+
+fn signin_id(id:str, profile:bool) -> bool {
+    if id.is_empty() || id.len() > (if profile { 64u64 } else { 4096u64 }) { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b >= 48 && b <= 57 { continue }
+        if profile || b < 33 || b > 126 { return false }
+    }
+    true
+}
+
+fn signin_choices(mut s:SignIn) -> bool {
+    if s.stage is .Login {
+        s.profiles = try { std.json.decode_bytes<Vec<HomeProfile>>(s.output.view_of())? }
+            catch { std.json.Bad { .. } => return false }
+        if s.profiles.is_empty() { return false }
+        for p in s.profiles { if !signin_id(p.id,true) || p.title.is_empty() { return false } }
+        s.stage = .Profiles
+    } else if s.stage is .Profile {
+        s.libraries = try { std.json.decode_bytes<Vec<LibraryChoice>>(s.output.view_of())? }
+            catch { std.json.Bad { .. } => return false }
+        if s.libraries.is_empty() { return false }
+        for lib in s.libraries { if !signin_id(lib.id,false) || lib.title.is_empty() { return false } }
+        s.stage = .Libraries
+    } else { return false }
+    s.output.clear()
+    s.first = 0
+    true
+}
+
+fn signin_result(mut d:Desktop, ok:bool) -> bool {
+    let success = ok && d.signin.stage is .Library
+    d.status = if success { "Connecting to Plex…" }
+        else if d.signin.cancel { "Sign-in canceled." }
+        else if d.signin.stage is .Profile { "Check the profile PIN, music access and server connection." }
+        else if d.signin.stage is .Library { "Could not save the library. Check Keychain or retry sign-in." }
+        else { "Plex sign-in failed or timed out." }
+    d.signin = SignIn {}
+    success
+}
+
+// Only the current choice is sent. Retain its offset across short writes;
+// drop the PIN as soon as both lines have reached the helper.
+fn signin_send(mut s:SignIn, mut child:std.sys.IoChild) -> bool {
+    let input = std.bytes.Bytes.new()
+    input.push_str(s.id)
+    input.push_str("\n")
+    if s.stage is .Profile {
+        input.push_str(s.pin)
+        input.push_str("\n")
+    }
+    let bytes = input.view_of()
+    let n = try { child.write_some(bytes[s.sent..bytes.len])? } catch {
+        std.sys.IoError { kind } => return kind is .WouldBlock
+    }
+    s.sent = s.sent + n
+    if s.sent == bytes.len {
+        s.id = ""
+        s.pin = ""
+        s.sent = 0
+    }
+    true
+}
+
+// One flushed JSON line per list. The same child waits on stdin while the
+// user chooses; only successful exit after the library line means a commit.
+fn signin_poll(mut s:SignIn, mut child:std.sys.IoChild) -> Option<bool> {
+    if (s.stage is .Profile || s.stage is .Library) && !s.id.is_empty() {
+        if !signin_send(mut s,mut child) { return .Some(false) }
+        if !s.id.is_empty() { return .None }
+    }
+    for _ in 0..8 {
+        let start = s.output.len()
+        let n = try { child.read_stdout_within(mut s.output,0)? } catch {
+            std.sys.IoError { kind } => {
+                if kind is .TimedOut || kind is .WouldBlock { return .None }
+                return .Some(false)
+            }
+        }
+        if s.output.len() > 1048576 { return .Some(false) }
+        if n == 0 {
+            let exit = try { child.try_wait()? } catch { std.sys.IoError { .. } => return .Some(false) }
+            if exit is .Some(code) { return .Some(s.stage is .Library && code == .Code { code:0 }) }
+            return .None
+        }
+        let end = std.bytes.find_byte(s.output.view_of(),start,s.output.len(),10)
+        if end < s.output.len() {
+            if end + 1 != s.output.len() || !signin_choices(mut s) { return .Some(false) }
+            return .None
+        }
+    }
+    .None
+}
+
+fn signin_step(mut d:Desktop, mut task:Option<std.sys.IoChild>, helper:str) -> bool needs { std.sys.Process } {
+    if !d.signin.active || d.signin.cancel {
+        match task.take() {
+            .Some(child) => std.sys.IoChild.abort(move child),
+            .None => {},
+        }
+        if d.signin.cancel { return signin_result(mut d,false) }
+        return false
+    }
+    if d.signin.stage is .Confirm { return false }
+    let child = match task.take() {
+        .Some(running) => move running,
+        .None => {
+            if !(d.signin.stage is .Login) { return signin_result(mut d,false) }
+            let cmd = std.sys.command(helper)
+            cmd.args.push("signin")
+            try { std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+                stdin:.Pipe,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true
+            })? } catch { std.sys.IoError { .. } => {
+                d.signin = SignIn {}
+                d.status = "Could not start the Plex helper."
+                return false
+            } }
+        },
+    }
+    if signin_poll(mut d.signin,mut child) is .Some(ok) {
+        std.sys.IoChild.abort(move child)
+        return signin_result(mut d,ok)
+    }
+    match std.mem.replace<Option<std.sys.IoChild>>(mut task,.Some(move child)) {
+        .Some(old) => std.sys.IoChild.abort(move old),
+        .None => {},
+    }
+    false
+}
+
+fn signin_button(mut v:ui.View<UiMsg>, key:str, title:str, action:ButtonAction, w:f32, primary:bool = false) {
+    let style = v.style(ui.Style { radius:7.0,font:ui.Font.aligned(14.0,ui.FACE_SEMIBOLD,.Center),
+        color:.Some(canvas_rgb(if primary { 0xffffff } else { 0x27272a })),
+        bg:.Some(canvas_rgb(if primary { 0xe92449 } else { 0xf4f4f6 })),
+        hover_bg:.Some(canvas_rgb(if primary { 0xd51c3e } else { 0xeaeaec })),clip_children:true })
+    v.button_box(key,title,.Fixed(w),.Fixed(34.0),style,.Action(action.name.clone(),action.arg.clone()))
+}
+
+fn draw_signin(d:Desktop, mut v:ui.View<UiMsg>, width:f32, height:f32) {
+    let s = d.signin
+    let title = match s.stage {
+        .Confirm => "Sign in to Plex",
+        .Login => "Complete sign-in in your browser…",
+        .Profiles => "Choose a Plex Home profile",
+        .Pin => "Enter your four-digit profile PIN",
+        .Profile => "Finding music libraries…",
+        .Libraries => "Choose a music library",
+        .Library => "Connecting to your library…",
+    }
+    v.col("signin",ui.Box { w:.Fixed(width),h:.Fixed(height),align:.Center,justify:.Center,gap:10.0 }) { mut v =>
+        canvas_label(mut v,"title",title,width,36.0,22.0,ui.FACE_SEMIBOLD,0x202024,.Center)
+        if s.stage is .Confirm {
+            canvas_label(mut v,"shared","Sign in through your browser, then choose a profile and library.",width,22.0,15.0,ui.FACE_MEDIUM,0x202024,.Center)
+            canvas_label(mut v,"warning","This preview uses its own Plex session. Your legacy Pocket session stays unchanged.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
+            signin_button(mut v,"confirm","Continue in browser",ButtonAction { name:"signinConfirm" },200.0,true)
+        } else if s.stage is .Profiles || s.stage is .Libraries {
+            let profiles = s.stage is .Profiles
+            if !profiles {
+                canvas_label(mut v,"replace","Choosing a library saves this preview’s Plex session in Keychain.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
+            }
+            let count = if profiles { s.profiles.len() } else { s.libraries.len() }
+            let end = if count < s.first + 5 { count } else { s.first + 5 }
+            for i in s.first..end {
+                let label = if profiles { s.profiles[i].title } else { s.libraries[i].title }
+                signin_button(mut v,"choice$i",label,ButtonAction {
+                    name:if profiles { "signinProfile" } else { "signinLibrary" },arg:"$i" },400.0)
+            }
+            if count > 5 {
+                v.row("pages",ui.Box { h:.Fixed(34.0),justify:.Center,gap:8.0 }) { mut v =>
+                    if s.first > 0 { signin_button(mut v,"previous","Previous",ButtonAction { name:"signinPrev" },110.0) }
+                    if s.first + 5 < count { signin_button(mut v,"next","Next",ButtonAction { name:"signinNext" },110.0) }
+                }
+            }
+        } else if s.stage is .Pin {
+            // FieldSpec has no secure mode. Keep the PIN out of editable text and accessibility labels.
+            let mask = ""
+            for _ in 0..s.pin.len() { mask.push("● ") }
+            canvas_label(mut v,"mask",mask,width,24.0,18.0,ui.FACE_MEDIUM,0x202024,.Center)
+            for row in 0..2 {
+                v.row("digits$row",ui.Box { h:.Fixed(34.0),justify:.Center,gap:8.0 }) { mut v =>
+                    for col in 0..5 {
+                        let digit = "${(row*5+col+1)%10}"
+                        signin_button(mut v,digit,digit,ButtonAction { name:"signinDigit",arg:digit.clone() },50.0)
+                    }
+                }
+            }
+            signin_button(mut v,"clear","Clear",ButtonAction { name:"signinClear" },110.0)
+            if s.pin.len() == 4 { signin_button(mut v,"submit","Continue",ButtonAction { name:"signinSubmit" },140.0,true) }
+        }
+        if !(s.stage is .Library) { signin_button(mut v,"cancel","Cancel",ButtonAction { name:"signinCancel" },110.0) }
+    }
+}

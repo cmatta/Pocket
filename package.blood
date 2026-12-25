@@ -1,0 +1,8 @@
+Package {
+    caps: [.Fs]
+    name: "pocket"
+    ffi: Ffi {
+        symbols: ["pocket_*"]
+    }
+    toolchain: "0.0.22"
+}

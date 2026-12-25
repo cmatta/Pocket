@@ -1,0 +1,117 @@
+namespace pocket
+
+@derive(std.Json)
+pub struct Track {
+    id: str, title: str, artist: str, album: str, albumArtist: str,
+    genre: str, year: u64, disc: u64, number: u64, duration: u64, art: str, albumId: str = ""
+}
+
+@derive(std.Json)
+pub struct Playlist { title: str, art: str, ids: Vec<str> }
+@derive(std.Json)
+pub struct Catalog { tracks: Vec<Track>, playlists: Vec<Playlist> }
+
+pub struct Group {
+    title: str, subtitle: str, art: str, tracks: Vec<u64>
+}
+pub struct Library {
+    tracks: Vec<Track>, albums: Vec<Group>, artists: Vec<Group>, lists: Vec<Group>,
+    genres: Vec<Group>, by_id: Map<str,u64>
+}
+
+fn album_artist(t: Track) -> str {
+    if t.albumArtist.is_empty() { t.artist.clone() } else { t.albumArtist.clone() }
+}
+
+fn add_group(mut index: Map<str,u64>, mut groups: Vec<Group>, key: str,
+             title: str, track: u64, source: Track, album: bool) {
+    let g = index.lookup(key) ?? groups.len()
+    if g == groups.len() {
+        index.insert(key.clone(), g)
+        groups.push(Group { title: title.clone(), subtitle: if album { album_artist(source) } else { "" },
+            art: source.art.clone(), tracks: [] })
+    }
+    groups[g].tracks.push(track)
+}
+
+fn order(mut groups: Vec<Group>) {
+    groups.sort_by { a, b => a.title.cmp(b.title) }
+}
+
+fn organize(move catalog: Catalog) -> Library {
+    let lib = Library { tracks: [], albums: [], artists: [], lists: [], genres: [], by_id: Map.new() }
+    let albums = Map.new<str,u64>()
+    let artists = Map.new<str,u64>()
+    let genres = Map.new<str,u64>()
+    for t in move catalog.tracks {
+        if t.id.is_empty() || lib.by_id.contains(t.id) { continue }
+        let i = lib.tracks.len()
+        lib.by_id.insert(t.id.clone(), i)
+        let artist = album_artist(t)
+        let key = if t.albumId.is_empty() { "${artist.len()}:$artist:${t.album}:${t.year}" }
+            else { "plex:${t.albumId}" }
+        add_group(mut albums, mut lib.albums, key, t.album, i, t, true)
+        add_group(mut artists, mut lib.artists, artist, artist, i, t, false)
+        if !t.genre.is_empty() {
+            add_group(mut genres, mut lib.genres, t.genre, t.genre, i, t, false)
+        }
+        lib.tracks.push(move t)
+    }
+    order(mut lib.albums)
+    order(mut lib.artists)
+    order(mut lib.genres)
+    let sorted = std.mem.take(mut lib.albums)
+    for a in mut sorted {
+        a.tracks.sort_by { i, j =>
+            let x = lib.tracks[i]
+            let y = lib.tracks[j]
+            if x.disc == y.disc { x.number.cmp(y.number) } else { x.disc.cmp(y.disc) }
+        }
+    }
+    lib.albums = move sorted
+    for p in catalog.playlists {
+        let group = Group { title: p.title.clone(), subtitle: "Playlist", art: p.art.clone(), tracks: [] }
+        for id in p.ids {
+            if lib.by_id.lookup(id) is .Some(i) { group.tracks.push(i) }
+        }
+        lib.lists.push(move group)
+    }
+    lib
+}
+
+fn membership(lib: Library, chosen: Chosen, tracks: Vec<u64>) -> u64 {
+    let count = 0u64
+    for i in tracks {
+        if chosen.contains(lib.tracks[i].id) { count = count + 1 }
+    }
+    if count == 0 { 0 } else if count == tracks.len() { 1 } else { 2 }
+}
+
+fn toggle(lib: Library, mut chosen: Chosen, tracks: Vec<u64>) {
+    let remove = membership(lib, chosen, tracks) == 1
+    refresh_totals(lib,mut chosen)
+    for i in tracks {
+        let t = lib.tracks[i]
+        let changed = if remove { chosen.ids.remove(t.id) } else { chosen.ids.insert(t.id.clone()) }
+        if changed { adjust_totals(mut chosen,t,remove) }
+    }
+    refresh_totals(lib,mut chosen)
+}
+
+fn duration(ms: u64) -> str {
+    let minutes = ms / 60000
+    let seconds = ms / 1000 % 60
+    if seconds < 10 { "$minutes:0$seconds" } else { "$minutes:$seconds" }
+}
+
+// libgpod stores milliseconds in a signed 32-bit field. An impossible
+// duration makes the estimate unavailable, including for restored metadata.
+fn estimate(t: Track) -> u64 {
+    if t.duration > std.i32.MAX.to_u64() { return std.u64.MAX }
+    t.duration * 32 + 150000
+}
+
+fn size_label(bytes: u64) -> str {
+    if bytes < 1000000000 { "${bytes / 1000000} MB" }
+    else { "${bytes / 1000000000}.${bytes / 100000000 % 10} GB" }
+}

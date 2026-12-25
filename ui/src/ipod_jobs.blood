@@ -1,0 +1,213 @@
+namespace pocket
+
+fn pod_desktop(previous:Desktop,preload:bool = false) -> Desktop {
+    let core = initial()
+    let model = screen(core)
+    let notice = previous.device
+    let pod = PodState { active:true, mount:notice.mount.clone(),identity:notice.identity.clone(),
+        busy:!notice.pending,command:if notice.pending { .Idle } else { .Library },
+        message:if notice.pending { "Recovery required before opening the library." } else { "Reading iPod…" } }
+    if !preload { pod_collection(mut pod,previous) }
+    Desktop { core:move core,model:move model,device:notice.clone(),pod:move pod,
+        place:Location { section:"Albums" },saved:Map.new(),links:previous.links.clone(),
+        scratch:"${previous.scratch}/ipod",status:"iPod" }
+}
+
+fn pod_collection(mut pod:PodState,previous:Desktop) {
+    pod.collection.clear()
+    pod.comparing = previous.session.live
+    if pod.comparing {
+        pod.wanted = previous.core.chosen.len()
+        for id in previous.core.chosen.items_view() {
+            if previous.core.lib.by_id.lookup(id) is .Some(i) {
+                pod.collection.push(previous.core.lib.tracks[i].clone())
+            }
+        }
+    }
+}
+
+fn preload_matches(warm:Desktop,notice:DeviceNotice) -> bool {
+    !notice.pending && !notice.identity.is_empty() && !notice.mount.is_empty() &&
+        warm.pod.identity == notice.identity && warm.pod.mount == notice.mount
+}
+
+fn preload_step(mut d:Desktop,mut warm:Option<Desktop>,mut task:Option<Connection>,helper:str,now:u64) -> bool
+    needs { std.sys.Process,std.sys.Fs } {
+    if warm is .Some(old) && !preload_matches(old,d.device) {
+        if task.take() is .Some(job) { close_worker(move job) }
+        warm = .None
+        d.device_name = ""
+        d.device_status = ""
+    }
+    if d.device.pending || d.device.mount.is_empty() || d.device.identity.is_empty() { return false }
+    if warm.is_none() {
+        warm = .Some(pod_desktop(d,true))
+        d.device_status = "Reading iPod…"
+    }
+    if warm.take() is .Some(reader) {
+        let changed = reader.pod.busy && pod_step(mut reader,mut task,helper,now,d.core.chosen)
+        if changed && !reader.pod.busy {
+            d.device_name = reader.pod.name.clone()
+            d.device_status = if reader.core.loaded { "${reader.core.lib.tracks.len()} songs" } else { "Read failed" }
+        }
+        warm = .Some(move reader)
+        return changed
+    }
+    false
+}
+
+fn pod_start(d:Desktop,helper:str,job:PodJob,uid:str,path:str) -> Connection
+    needs { std.sys.Process,std.sys.Fs } fails { std.sys.IoError } {
+    let dir = try { std.path.parent(helper)? } catch {
+        NotFound {} => fail std.sys.IoError { kind:.Invalid,path:helper.clone() }
+    }
+    let mount = d.pod.mount
+    // The monitor can briefly retain the transaction marker after publication.
+    // The library helper checks the actual marker under the volume lock.
+    if mount.is_empty() || d.device.identity != d.pod.identity || d.device.mount != mount ||
+       (d.device.pending && !(job is .Library)) {
+        fail std.sys.IoError { kind:.Invalid,path:mount.clone() }
+    }
+    let cmd = std.sys.command(std.path.join(dir,if job is .Eject { "volumes" } else { "ipod" }))
+    cmd.args = match job {
+        .Library => {
+            std.sys.Fs.make_dir_all(d.scratch)?
+            ["library",mount.clone()]
+        },
+        .Manage => {
+            let .Some(change) = d.pod.review else { fail std.sys.IoError { kind:.Invalid,path:"review" } }
+            if !d.pod.writable || change.token != d.pod.token || change.token.is_empty() {
+                fail std.sys.IoError { kind:.Invalid,path:"review" }
+            }
+            let manifest = "${d.scratch}/review.json"
+            std.sys.Fs.write_atomic(manifest,std.json.encode(change))?
+            ["manage",mount.clone(),move manifest]
+        },
+        .Eject => ["eject",mount.clone(),d.pod.identity.clone()],
+        .Add => {
+            if !pod_can_add(d) || !pod_preparing(d.pod) {
+                fail std.sys.IoError { kind:.Invalid,path:"additions" }
+            }
+            let ids:Vec<str> = []
+            for track in d.pod.additions { ids.push(track.id.clone()) }
+            let manifest = "${d.scratch}/add.json"
+            let request = PodTransfer { token:d.pod.token.clone(),ids:move ids }
+            std.sys.Fs.write_atomic(manifest,std.json.encode(request))?
+            ["stream",mount.clone(),move manifest]
+        },
+        .Cover => ["art",mount.clone(),uid.clone(),path.clone()],
+        .Audio => ["audio",mount.clone(),uid.clone(),path.clone()],
+        .Idle => fail std.sys.IoError { kind:.Invalid,path:"command" },
+    }
+    open_connection(cmd)?
+}
+
+fn pod_finish(mut d:Desktop,ok:bool,chosen:Chosen) {
+    let id = d.pod.request
+    let job = d.pod.running
+    d.pod.running = .Idle
+    d.pod.busy = d.pod.command != .Idle
+    let reply = std.mem.take(mut d.pod.reply)
+    if job is .Cover {
+        for c in mut d.covers.jobs { if c.id == id { c.done = .Some(ok) } }
+    } else if job is .Audio {
+        let _ = playback_reply(mut d,id,"{\"id\":$id,\"ok\":$ok,\"error\":\"Cannot read audio from the iPod.\"}")
+    } else if job is .Library {
+        if !ok || !pod_install(mut d,reply,chosen) {
+            d.core.loaded = false
+            d.pod.writable = false
+            d.pod.message = "Can’t read the iPod. Check Files and Folders → Removable Volumes for Pocket, then refresh."
+        } else { d.pod.message = "" }
+    } else if job is .Manage || job is .Add {
+        d.pod.page = "Overview"
+        d.pod.review = .None
+        d.pod.writable = false
+        if ok {
+            d.pod.command = .Library
+            d.pod.busy = true
+            d.pod.message = "Reading updated library…"
+        } else {
+            d.pod.message = "Could not verify the update. Refresh and review the iPod again."
+        }
+    } else if job is .Eject {
+        d.pod.page = "Overview"
+        let ejected = try { std.json.decode<CoverReply>(reply)?.ok } catch { std.json.Bad { .. } => false }
+        if ok && ejected { d.pod.leave = true }
+        else { d.pod.message = "Could not eject safely. Close other apps using the iPod and retry." }
+    }
+}
+
+fn pod_step(mut d:Desktop,mut task:Option<Connection>,helper:str,now:u64,chosen:Chosen) -> bool
+    needs { std.sys.Process,std.sys.Fs } {
+    // Only one operation holds the device at a time. Never abort a committed
+    // write or eject because of a timeout, UI close or volume notification.
+    if !d.pod.prep.folder.is_empty() && !(d.pod.command is .Add || d.pod.running is .Add) {
+        let folder = std.mem.take(mut d.pod.prep.folder)
+        d.pod.prep = PodPrep {}
+        try { std.sys.Fs.remove_tree(folder)? } catch {
+            std.sys.IoError { .. } => d.status = "Temporary files remain until exit."
+        }
+    }
+    if task.take() is .Some(child) {
+        let job = d.pod.running
+        let stop = d.pod.command != .Idle || (job is .Audio && d.playback.job != d.pod.request) ||
+            (job is .Cover && d.playback.job != 0) || now > d.pod.started+60000
+        if stop && !(job is .Manage || job is .Eject || job is .Add) {
+            close_worker(move child)
+            if job is .Cover && d.playback.job != 0 {
+                for c in mut d.covers.jobs {
+                    if c.id == d.pod.request { c.cancelled = true; c.done = .Some(false) }
+                }
+                d.pod.running = .Idle
+            }
+            else { pod_finish(mut d,false,chosen) }
+            return true
+        }
+        for line in poll_replies(mut child) {
+            if !line.is_empty() { d.pod.reply = line.clone() }
+        }
+        let exit = try { child.child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+        if child.disconnected && exit is .Some(code) {
+            close_worker(move child)
+            pod_finish(mut d,code == .Code { code:0 },chosen)
+            return true
+        }
+        if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+        return false
+    }
+    let job = d.pod.command
+    let uid = ""
+    let path = ""
+    let id = 0u64
+    if job is .Idle {
+        if d.playback.job != 0 {
+            let .Some(track) = d.playback.track else { return false }
+            uid = track.id.clone()
+            id = d.playback.job
+            path = d.playback.path.clone()
+            job = .Audio
+        } else {
+            for c in mut d.covers.jobs {
+                if c.done.is_some() { continue }
+                if c.cancelled { c.done = .Some(false); continue }
+                if d.pod.page != "Library" { continue }
+                uid = c.key.clone()
+                path = c.path.clone()
+                id = c.id
+                job = .Cover
+                break
+            }
+        }
+    }
+    if job is .Idle { return false }
+    d.pod.command = .Idle
+    d.pod.running = job
+    d.pod.started = now
+    d.pod.request = id
+    d.pod.reply = ""
+    let child = try { pod_start(d,helper,job,uid,path)? } catch {
+        std.sys.IoError { .. } => { pod_finish(mut d,false,chosen); return true }
+    }
+    if std.mem.replace(mut task,.Some(move child)) is .Some(old) { close_worker(move old) }
+    true
+}

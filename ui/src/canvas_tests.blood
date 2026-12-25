@@ -1,0 +1,201 @@
+namespace pocket
+
+test "search clear button restores the section without changing selection" {
+    let d = preview_state()
+    desktop_action(mut d,"group","0")
+    let chosen = d.core.chosen.len()
+    let total = d.model.total
+    desktop_action(mut d,"search","Hours")
+    assert d.model.total == 1
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:496.0,y:27.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:496.0,y:27.0 },desktop_draw,route_desktop)
+    assert d.place.query.is_empty() && d.model.total == total && d.core.chosen.len() == chosen
+}
+
+test "clearing Plex search supersedes pending typing and stale filtered results" {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_action(mut d,"section","Artists")
+    remote_answer(mut d,2,[Node { id:"1",title:"One" },Node { id:"2",title:"Two" }],[])
+    remote_action(mut d,"search","one")
+    let stale = d.remote.loading
+    desktop_action(mut d,"search","ones")
+    desktop_action(mut d,"search","")
+    assert d.place.query.is_empty() && d.session.query.is_none() && d.remote.loading != stale
+    remote_answer(mut d,2,[Node { id:"1",title:"One" },Node { id:"2",title:"Two" }],[])
+    remote_reply(mut d,stale,"{}")
+    assert d.model.total == 2 && d.model.query.is_empty() && d.status.is_empty()
+}
+
+test "Collection scrolls with the wheel over metadata, artwork and controls" {
+    let d = preview_state()
+    desktop_action(mut d,"section","Songs")
+    desktop_action(mut d,"listAll","")
+    desktop_action(mut d,"section","Collection")
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Wheel { x:785.0,y:376.0,dy:80.0 },desktop_draw,route_desktop)
+    assert d.place.y == 80.0
+    w.input_with(mut d,.Wheel { x:287.0,y:255.0,dy:40.0 },desktop_draw,route_desktop)
+    assert d.place.y == 120.0
+    w.input_with(mut d,.Wheel { x:248.0,y:255.0,dy:-25.0 },desktop_draw,route_desktop)
+    assert d.place.y == 95.0
+    w.input_with(mut d,.Wheel { x:1070.0,y:255.0,dy:-200.0 },desktop_draw,route_desktop)
+    assert d.place.y == 0.0 && d.selected.is_empty() && d.menu.is_none()
+    w.input_with(mut d,.Pan { x:785.0,y:376.0,dy:34.5 },desktop_draw,route_desktop)
+    assert d.place.y == 34.5
+}
+
+test "album footer uses complete durations and validates release dates" {
+    let d = preview_state()
+    preview_action(mut d,"open","0")
+    assert d.model.runtime == 1010000 && album_length(d.model.runtime) == "16 min 50 sec"
+    d.model.release = "2024-02-29"
+    assert album_date(d.model) == "February 29, 2024"
+    d.model.release = "2023-02-29"
+    assert album_date(d.model) == "2000"
+    d.model.total = 105
+    album_info(mut d.model,d.core,Node {})
+    assert d.model.runtime == 0
+    album_info(mut d.model,d.core,Node { duration:4200000 })
+    assert album_length(d.model.runtime) == "1 hr 10 min"
+}
+
+test "Blood desktop retains album, offset and search when switching sections" {
+    let d = preview_state()
+    preview_action(mut d,"search","Hours")
+    assert d.model.total == 1
+    d.place.y = 121.0
+    preview_action(mut d,"open","0")
+    preview_action(mut d,"more","2")
+    assert d.menu == .Some(2)
+    preview_action(mut d,"track","2")
+    assert d.menu.is_none() && d.model.rows[2].mark == 1
+    preview_action(mut d,"section","Collection")
+    assert d.model.total == 1
+    preview_action(mut d,"section","Albums")
+    assert d.model.detail && d.model.header.title == "After Hours"
+    preview_action(mut d,"back","")
+    assert d.place.y == 121.0 && d.model.query == "Hours"
+}
+
+struct CanvasProbe {
+    model:Screen, offset:f32 = 0.0, action:str = "", arg:str = ""
+}
+
+fn probe_draw(p:CanvasProbe, mut v:ui.View<UiMsg>) {
+    let w = v.width()
+    let h = v.height()
+    draw_library(p.model,mut v,p.offset,"",w,h)
+}
+
+fn probe_update(mut p:CanvasProbe, move msg:UiMsg, move cmds:ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> {
+    match move msg {
+        .PlayRow(i) => { p.action = "playRow"; p.arg = "$i" },
+        .PlayGroup => p.action = "play",
+        .ShuffleGroup => p.action = "shuffle",
+        .Scroll(y) => p.offset = y,
+        .Action(a,i) => { p.action = move a; p.arg = move i }
+    }
+    move cmds
+}
+
+fn probe_click(mut w:ui.Scene<UiMsg>, mut p:CanvasProbe, x:f32, y:f32) {
+    w.input_with(mut p,.Down { x,y },probe_draw,probe_update)
+    w.input_with(mut p,.Up { x,y },probe_draw,probe_update)
+}
+
+test "canvas sparse grid jumps preserve response indices and clamp wheel input" {
+    let s = initial()
+    s.lib = organize(sample())
+    s.results = [0,1]
+    let p = CanvasProbe { model:screen(s) }
+    p.model.continuous = true
+    p.model.total = 100000
+    p.model.rows[1].slot = 99999
+    let w = ui.Scene.open<UiMsg>(512,800.0,400.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p,mut sh,ui.OutlineText {},probe_draw)
+    probe_click(mut w,mut p,90.0,120.0)
+    assert p.action == "open" && p.arg == "0"
+    w.input_with(mut p,.Wheel { x:90.0,y:120.0,dy:80.0 },probe_draw,probe_update)
+    assert p.offset == 80.0
+    w.input_with(mut p,.Wheel { x:90.0,y:120.0,dy:9000000.0 },probe_draw,probe_update)
+    assert p.offset == library_max_scroll(p.model,800.0,400.0)
+    let _ = w.step_with(p,mut sh,ui.OutlineText {},probe_draw)
+    probe_click(mut w,mut p,690.0,200.0)
+    assert p.action == "open" && p.arg == "1"
+}
+
+test "canvas detail and song actions remain independently clickable" {
+    let s = initial()
+    s.lib = organize(sample())
+    s.group = .Some(0)
+    s.results = [0,1,2,3,4]
+    let p = CanvasProbe { model:screen(s) }
+    let w = ui.Scene.open<UiMsg>(512,800.0,600.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p,mut sh,ui.OutlineText {},probe_draw)
+    probe_click(mut w,mut p,275.0,161.0)
+    assert p.action == "play"
+    probe_click(mut w,mut p,388.0,161.0)
+    assert p.action == "shuffle"
+    probe_click(mut w,mut p,43.0,235.0)
+    assert p.action == "listAll"
+    probe_click(mut w,mut p,43.0,307.0)
+    assert p.action == "track" && p.arg == "1"
+    probe_click(mut w,mut p,145.0,345.0)
+    assert p.action == "select" && p.arg == "2"
+    probe_click(mut w,mut p,752.0,383.0)
+    assert p.action == "more" && p.arg == "3"
+}
+
+test "Collection header clears and restores all matching songs" {
+    let d = preview_state()
+    desktop_action(mut d,"section","Songs")
+    desktop_action(mut d,"track","0")
+    assert d.model.header.mark == 2
+    desktop_action(mut d,"listAll","")
+    assert d.model.header.mark == 1
+    let total = d.core.chosen.len()
+    desktop_action(mut d,"section","Collection")
+    desktop_action(mut d,"search","Hours")
+    assert d.model.total > 0 && d.model.total < total
+    let count = d.model.total
+    let p = CanvasProbe { model:d.model.clone() }
+    let w = ui.Scene.open<UiMsg>(1024,800.0,600.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p,mut sh,ui.OutlineText {},probe_draw)
+    probe_click(mut w,mut p,43.0,81.0)
+    assert p.action == "listAll"
+    desktop_action(mut d,p.action,p.arg)
+    assert d.model.total == 0 && d.model.restore_all && d.core.chosen.len() == total-count
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.len() == total && d.model.header.mark == 1 && !d.model.restore_all
+}
+
+test "canvas compact artist detail routes header and album selection separately" {
+    let s = initial()
+    s.lib = organize(sample())
+    s.section = "Artists"
+    s.artist = .Some(0)
+    s.results = [0,5,10]
+    let p = CanvasProbe { model:screen(s) }
+    let w = ui.Scene.open<UiMsg>(512,400.0,700.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p,mut sh,ui.OutlineText {},probe_draw)
+    probe_click(mut w,mut p,293.0,198.0)
+    assert p.action == "artist" && p.arg == "0"
+    probe_click(mut w,mut p,362.0,434.0)
+    assert p.action == "group" && p.arg == "5"
+}

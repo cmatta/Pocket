@@ -1,0 +1,13 @@
+namespace pocket
+
+test "reconnect requires the original scoped library, even when only one is offered" {
+    let r = LibraryRequest { profile:"Home", reconnect:true, expected:"original",
+        choices:[LibraryChoice { id:"other", title:"Music" }] }
+    let denied = choose_library(r.clone())
+    assert !denied.error.is_empty() && denied.id.is_empty() && denied.choices.is_empty()
+    r.choices.push(LibraryChoice { id:"original", title:"Music" })
+    assert choose_library(r.clone()).id == "original"
+    r.reconnect = false
+    assert choose_library(move r).choices.len() == 2
+    assert !library_response("invalid").error.is_empty()
+}

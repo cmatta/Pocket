@@ -1,0 +1,69 @@
+namespace pocket
+
+test "an unsolicited scope cannot replace a live collection" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.live = true
+        d.session.scope = "original"
+        receive_line(mut d,"{\"ok\":true,\"id\":0,\"data\":\"other\"}","/home")
+        assert d.session.disconnect && d.session.scope == "original"
+    }
+}
+
+test "worker media destinations depend only on scratch and serial" {
+    let audio = worker_args(.Audio { track:"../outside",serial:5 },"/private/session")
+    assert audio == ["listen","../outside","/private/session/audio-5"]
+    assert worker_args(.Stream { track:"id" },"/private/session") == ["stream","id"]
+    let thumb = worker_args(.Thumbnail { key:"/absolute",serial:6 },"/private/session")
+    assert thumb == ["thumbnail","/absolute","/private/session/thumb-6.jpg"]
+}
+
+test "collections are partitioned by Plex scope and damaged files survive reconnect" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.scope = "one"
+        preview_action(mut d,"group","0")
+        collection_changed(mut d)
+        save_pending(mut d,"/home")
+        assert !d.session.saveError && !d.session.dirty
+        let other = initial()
+        restore_collection(mut other,"/home","two")?
+        assert other.chosen.len() == 0
+        restore_collection(mut other,"/home","one")?
+        assert other.chosen.len() == 5 && other.lib.tracks.len() == 5
+        let path = collection_path("/home","one")
+        std.sys.write_text(path,"corrupt")?
+        let fresh = preview_state()
+        fresh.session.handshake = 1
+        receive_line(mut fresh,"{\"ok\":true,\"id\":1,\"data\":\"one\"}","/home")
+        assert !fresh.session.live && fresh.session.disconnect
+        assert std.sys.Fs.read_text(path)? == "corrupt"
+    }
+}
+
+test "close refuses to discard edits until saved or explicitly discarded" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.scope = "one"
+        collection_changed(mut d)
+        std.sys.write_text("/blocked","file")?
+        assert !close_ready(mut d,"/blocked")
+        assert d.session.closing && d.session.dirty && d.session.saveError
+        desktop_action(mut d,"save","")
+        assert close_ready(mut d,"/home")
+        assert !d.session.dirty
+        collection_changed(mut d)
+        assert !close_ready(mut d,"/blocked")
+        desktop_action(mut d,"discard","")
+        assert close_ready(mut d,"/blocked")
+    }
+}
+
+test "worker replies preserve split UTF-8 and multiple messages" {
+    let line = std.bytes.Bytes.new()
+    let replies:Vec<str> = []
+    assert worker_lines(mut line,[0xc3u8],mut replies)
+    assert replies.is_empty()
+    assert worker_lines(mut line,[0xa9u8,10u8,97u8,10u8],mut replies)
+    assert replies.len() == 2 && replies[0] == "é" && replies[1] == "a"
+}

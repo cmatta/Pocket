@@ -1,0 +1,110 @@
+namespace pocket
+
+fn album_background(s:Screen,covers:Covers) -> ui.Color {
+    if album_detail(s) {
+        if cached_cover(covers,s.header.art) is .Some(t) { return t.average }
+        return canvas_rgb(0xf3f3f5)
+    }
+    canvas_rgb(0xffffff)
+}
+
+// ui.Color stores linear sRGB. Choose the higher-contrast text color.
+fn album_ink(bg:ui.Color) -> u32 {
+    if bg.r*0.2126+bg.g*0.7152+bg.b*0.0722 < 0.179 { 0xffffff } else { 0x000000 }
+}
+
+fn album_song(mut v:ui.View<UiMsg>,s:Screen,row:Row,g:LibraryGeometry,line:u64,selected:str,ink:u32,scroll:ListScroll) {
+    let active = selected == "${row.index}"
+    let paper = if ink == 0xffffff { 0xeeeeeeu32 } else { 0x303030u32 }
+    let text = if active { album_ink(canvas_rgb(paper)) } else { ink }
+    let style = v.style(ui.Style { radius:6.0,bg:.Some(if active { canvas_rgb(paper) }
+        else { ui.Color.from_rgb(0x000000,if line%2 == 0 { 0.055 } else { 0.0 }) }) })
+    let number = if row.number != 0 { row.number } else { s.page*browse_limit(false)+line+1 }
+    v.row_ix(line,ui.Box { h:.Fixed(g.stride),pad:ui.Insets.xy(24.0,0.0) }) { mut v =>
+        v.row("track",ui.Box { h:.Fill,align:.Center,pad:ui.Insets.xy(10.0,0.0),gap:10.0,style }) { mut v =>
+            canvas_check(mut v,row,"track")
+            v.stack("song",ui.Box { h:.Fill }) { mut v =>
+                v.row("metadata",ui.Box { h:.Fill,align:.Center,gap:10.0 }) { mut v =>
+                    canvas_label(mut v,"number","$number",30.0,22.0,13.0,ui.FACE_REGULAR,text,.Center)
+                    canvas_label(mut v,"title",row.title,(g.width-236.0).max(1.0),22.0,14.0,ui.FACE_MEDIUM,text)
+                    if row.time != "0:00" {
+                        canvas_label(mut v,"time",row.time,50.0,22.0,13.0,ui.FACE_REGULAR,text,.Right)
+                    }
+                }
+                canvas_target(mut v,row,"select",scroll)
+            }
+            song_button(mut v,"more","More",row.index,active,text)
+        }
+    }
+}
+
+fn album_length(ms:u64) -> str {
+    let minutes = ms/60000
+    if minutes == 0 { return "${ms/1000} sec" }
+    if minutes < 60 { return "$minutes min ${ms/1000%60} sec" }
+    if minutes%60 == 0 { return "${minutes/60} hr" }
+    "${minutes/60} hr ${minutes%60} min"
+}
+
+fn date_digits(date:str,start:u64,end:u64) -> u64 {
+    let n = 0u64
+    for i in start..end {
+        let digit = date.byte(i)
+        if digit < 48 || digit > 57 { return 0 }
+        n = n*10+(digit-48).to_u64()
+    }
+    n
+}
+
+fn album_date(s:Screen) -> str {
+    let date = s.release
+    if date.len() == 10 && date.byte(4) == 45 && date.byte(7) == 45 {
+        let months = ["January","February","March","April","May","June","July","August",
+            "September","October","November","December"]
+        let year = date_digits(date,0,4)
+        let m = date_digits(date,5,7)
+        let day = date_digits(date,8,10)
+        let leap = year%4 == 0 && (year%100 != 0 || year%400 == 0)
+        let days:Vec<u64> = [31,if leap { 29 } else { 28 },31,30,31,30,31,31,30,31,30,31]
+        if year > 0 && m >= 1 && m <= 12 && day >= 1 && day <= days[m-1] {
+            return "${months[m-1]} $day, $year"
+        }
+    }
+    if s.year > 0 { "${s.year}" } else { "" }
+}
+
+@derive(Copy,Eq)
+enum AlbumNotes { Inline, BesideTransfer }
+
+fn album_notes(d:Desktop,width:f32) -> AlbumNotes {
+    // The panel needs three 128pt captions plus 32pt padding.
+    if d.transfer.total > 0 && width >= 856.0 && !d.signin.active && !showing_results(d.find) &&
+       album_detail(d.model) && !d.model.rows.is_empty() { return .BesideTransfer }
+    .Inline
+}
+
+fn album_footer_height(s:Screen,notes:AlbumNotes = .Inline) -> f32 {
+    if !album_detail(s) || s.rows.is_empty() { return 0.0 }
+    if notes == .BesideTransfer { return if s.copyright.is_empty() { 0.0 } else { 40.0 } }
+    let h = 40.0f32
+    if !s.release.is_empty() || s.year != 0 { h = h+20.0 }
+    if !s.copyright.is_empty() { h = h+20.0 }
+    h
+}
+
+fn album_summary(mut v:ui.View<UiMsg>,s:Screen,width:f32,ink:u32) {
+    let date = album_date(s)
+    let count = if s.total == 1 { "1 song" } else { "${s.total} songs" }
+    let info = if s.runtime == 0 { count.clone() } else { "$count, ${album_length(s.runtime)}" }
+    if !date.is_empty() { canvas_label(mut v,"date",date,width,20.0,13.0,ui.FACE_MEDIUM,ink) }
+    canvas_label(mut v,"length",info,width,20.0,13.0,ui.FACE_REGULAR,ink)
+}
+
+fn album_footer(mut v:ui.View<UiMsg>,s:Screen,width:f32,ink:u32,notes:AlbumNotes) {
+    v.col("footer",ui.Box { h:.Fixed(album_footer_height(s,notes)),pad:ui.Insets { left:28.0,top:16.0 } }) { mut v =>
+        if notes == .Inline { album_summary(mut v,s,width-56.0,ink) }
+        if !s.copyright.is_empty() {
+            canvas_label(mut v,"rights",s.copyright,width-56.0,20.0,12.0,ui.FACE_REGULAR,ink)
+        }
+    }
+}

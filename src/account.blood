@@ -1,0 +1,45 @@
+namespace pocket
+
+// The Home PIN and Plex session stay out of UI events. Only the public
+// profile name and scoped library choices are needed to decide what to show.
+@derive(std.Json)
+struct LibraryChoice { id: str, title: str }
+
+@derive(std.Json)
+struct LibraryRequest {
+    profile: str, reconnect: bool, expected: str, choices: Vec<LibraryChoice>
+}
+
+@derive(std.Json)
+struct LibraryDecision { id: str = "", error: str = "", profile: str, choices: Vec<LibraryChoice> = [] }
+
+fn choose_library(move request: LibraryRequest) -> LibraryDecision {
+    let decision = LibraryDecision { profile:request.profile.clone() }
+    if request.reconnect {
+        // Never bind an existing collection to a different server/profile,
+        // including when the server only offers a single alternative.
+        for choice in request.choices {
+            if !choice.id.is_empty() && choice.id == request.expected {
+                decision.id = choice.id.clone()
+                return decision
+            }
+        }
+        decision.error = "This profile cannot access your saved music library. Choose the original Plex Home profile to reconnect."
+    } else if request.choices.is_empty() {
+        decision.error = "No music library was reachable for this user. Check Plex Home music access, the server’s secure connections and macOS Local Network permission."
+    } else if request.choices.len() == 1 {
+        decision.id = request.choices[0].id.clone()
+    } else {
+        decision.choices = request.choices.clone()
+    }
+    decision
+}
+
+fn library_response(data: str) -> LibraryDecision {
+    try {
+        let request = std.json.decode<LibraryRequest>(data)?
+        return choose_library(move request)
+    } catch {
+        std.json.Bad { .. } => LibraryDecision { profile:"", error:"Plex returned an unreadable library list." },
+    }
+}

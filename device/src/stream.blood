@@ -1,0 +1,106 @@
+namespace ipodsync
+
+@derive(std.Json)
+struct StreamPlan { token: str, ids: Vec<str> }
+@derive(std.Json)
+struct Batch { slots: Vec<u64>, tracks: Vec<Row> }
+
+fn stage_batch(pending: str, plan: StreamPlan, move batch: Batch, mut ready: Map<str,Row>)
+    needs { Mac, std.sys.Fs, std.tasks.Tasks } fails { Failure, std.sys.IoError } {
+    let count = batch.tracks.len()
+    check(count >= 1 && count <= 2 && count == batch.slots.len(), "Expected one or two tracks and matching slots")?
+    let _ = validate(batch.tracks)?
+    let destinations: Vec<str> = []
+    for i in 0u64..count {
+        let slot = batch.slots[i]
+        let row = batch.tracks[i]
+        check(slot < plan.ids.len() && row.id == plan.ids[slot] && !ready.contains(row.id),
+              "Unexpected or repeated stream slot")?
+        let ext = audio_extension(mut batch.tracks[i])?
+        destinations.push("$pending/slot-$slot.$ext")
+    }
+    if count == 2 {
+        let _ = all { stage_audio(batch.tracks[0], destinations[0])?, stage_audio(batch.tracks[1], destinations[1])? }
+    } else { stage_audio(batch.tracks[0], destinations[0])? }
+    for i in 0u64..count {
+        let row = batch.tracks[i].clone()
+        row.path = destinations[i].clone()
+        if !row.art.is_empty() {
+            check(row.art.starts_with("/"), "Expected absolute artwork path")?
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(row.art, COVER_LIMIT)?
+            check(bytes.len() > 0, "Invalid artwork size")?
+            let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+            row.art = "$pending/covers/$hash.jpg"
+            if !std.sys.Fs.exists(row.art)? { save(row.art, bytes.view_of())? }
+        }
+        ready.insert(row.id.clone(), move row)
+    }
+}
+
+// Before commit there are no journaled moves. Retire our private copies
+// without changing the live recovery generation or the previous backup.
+fn discard_stream(root: str, pending: str) needs { Mac, std.sys.Fs }
+    fails { Failure, std.sys.IoError, std.Malformed } {
+    owned(pending)?
+    check(!std.sys.Fs.exists("$pending/journal.json")? && !std.sys.Fs.exists("$pending/previous")?,
+          "Unexpected transaction data")?
+    require_empty("$pending/old")?
+    let discarded = "$root/.plex-sync-discard-${nonce()}"
+    relocate(pending, discarded)?
+    std.sys.Fs.remove_tree(discarded)?
+}
+
+fn receive(mount: str, device: Device, plan: StreamPlan) -> Vec<Row>
+    needs { Mac, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let ids = Set.new<str>()
+    check(!plan.ids.is_empty(), "Empty stream plan")?
+    for id in plan.ids {
+        check(!id.trim().is_empty() && !id.contains("\0") && ids.insert(id.clone()), "Invalid or duplicate Plex ID")?
+    }
+    for t in device.tracks { check(!ids.contains(t.id), "Plex ID already on iPod: ${t.id}")? }
+    check(Mac.ignore_sigpipe() == 0, "Cannot handle closed stream")?
+    let root = "$mount/iPod_Control"
+    let pending = "$root/.plex-sync-pending"
+    begin(root)?
+    errdefer {
+        try { discard_stream(root, pending)? } catch {
+            Failure { .. } | std.sys.IoError { .. } | std.Malformed { .. } =>
+                std.sys.Stdio.eprintln("Stream cleanup failed. Run ipod recover MOUNT.")
+        }
+    }
+    std.sys.Fs.create_dir_mode("$pending/covers", 0o700)?
+    let ready = Map.new<str,Row>()
+    let line = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let total = 0u64
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in_max(mut chunk, 16384)?
+        check(n > 0, "Stream ended before commit")?
+        let bytes = chunk.view_of()
+        let start = 0u64
+        while start < n {
+            let end = std.bytes.find_byte(bytes, start, n, 10)
+            total = total + (end - start)
+            check(total <= METADATA_LIMIT, "Stream manifest too large")?
+            line.push_bytes(bytes[start..end])
+            if end == n { break }
+            let text = line.to_str()?
+            line.clear()
+            start = end + 1
+            check(text != "cancel", "Stream cancelled")?
+            if text == "commit" {
+                check(ready.len() == ids.len(), "Incomplete stream")?
+                check(plan.token == identity(mount)?, "The iPod changed. Review your sync again.")?
+                let ordered: Vec<Row> = []
+                for id in plan.ids {
+                    if ready.lookup(id) is .Some(row) { ordered.push(row.clone()) }
+                }
+                return ordered
+            }
+            stage_batch(pending, plan, std.json.decode<Batch>(text)?, mut ready)?
+            std.sys.Stdio.write_out("staged\n")?
+        }
+    }
+}

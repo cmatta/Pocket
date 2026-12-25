@@ -1,0 +1,261 @@
+namespace pocket
+
+priv fn pod_link(mut v:ui.View<UiMsg>, title:str, icon:str, action:ButtonAction, selected:bool, enabled:bool) {
+    let face = v.style(ui.Style { radius:8.0,opacity:if enabled { 1.0 } else { 0.45 },
+        bg:.Some(canvas_rgb(if selected { 0xfcdce5 } else { 0xf2f2f5 })) })
+    v.stack(if action.name == "section" { action.arg } else { action.name },ui.Box { h:.Fixed(34.0),style:face }) { mut v =>
+        v.row("face",ui.Box { h:.Fill,align:.Center,gap:7.0,pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+            v.system_symbol("icon",icon,19.0,15.0,0u8,.Color { color:canvas_rgb(0xda244f) })
+            canvas_label(mut v,"title",title,135.0,24.0,if action.arg == "Collection" { 12.0 } else { 14.0 },
+                ui.FACE_MEDIUM,if selected { 0xda244f } else { 0x202024 })
+        }
+        if enabled {
+            let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                radius:8.0,hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
+            v.button_box("choose",title,.Fill,.Fill,hit,.Action(action.name.clone(),action.arg.clone()))
+        }
+    }
+}
+
+fn ipod_sidebar(d:Desktop,mut v:ui.View<UiMsg>) {
+    let enabled = !d.pod.busy && d.pod.page != "Review" && d.pod.page != "Eject" && d.pod.page != "Add"
+    let rail = v.style(ui.Style { bg:.Some(canvas_rgb(0xf2f2f5)) })
+    v.col("ipodSidebar",ui.Box { w:.Fixed(205.0),h:.Fill,gap:4.0,style:rail }.with_pad_all(14.0)) { mut v =>
+        v.spacer("top",.Fixed(1.0),.Fixed(18.0))
+        pod_link(mut v,"Back to Plex","chevron.left",ButtonAction { name:"podExit" },false,pod_can_leave(d.pod))
+        let name = if d.pod.name.is_empty() { d.device.title } else { d.pod.name }
+        canvas_label(mut v,"device","  $name",177.0,32.0,13.0,ui.FACE_SEMIBOLD,0x64646c)
+        pod_link(mut v,"Overview","ipod",ButtonAction { name:"podOverview" },d.pod.page == "Overview",!d.pod.busy)
+        canvas_label(mut v,"library","  On This iPod",177.0,28.0,12.0,ui.FACE_SEMIBOLD,0x64646c)
+        for link in d.links {
+            let removal = link.name == "Collection"
+            pod_link(mut v,if removal { "Selected for Removal" } else { link.name },
+                if removal { "trash" } else { link.icon },ButtonAction { name:"section",arg:link.name.clone() },
+                d.pod.page == "Library" && d.place.section == link.name,enabled && d.core.loaded && (!removal || d.pod.writable))
+        }
+        v.spacer("space",.Fixed(1.0),.Fill)
+        pod_link(mut v,"Review Changes","checklist",ButtonAction { name:"podReview" },d.pod.page == "Review",
+            enabled && d.core.loaded && d.pod.writable && (d.pod.draft != d.pod.name || !d.core.chosen.is_empty()))
+        pod_link(mut v,"Eject iPod","eject",ButtonAction { name:"podEject" },d.pod.page == "Eject",enabled && !d.device.pending)
+    }
+}
+
+priv fn pod_stat(mut v:ui.View<UiMsg>, key:str, title:str, value:str, width:f32) {
+    v.col(key,ui.Box { w:.Fixed(width),h:.Fixed(58.0) }) { mut v =>
+        canvas_label(mut v,"value",value,width,32.0,23.0,ui.FACE_SEMIBOLD,0x202024)
+        canvas_label(mut v,"label",title,width,22.0,13.0,ui.FACE_MEDIUM,0x68686f)
+    }
+}
+
+priv fn pod_overview(d:Desktop,mut v:ui.View<UiMsg>,w:f32) {
+    let p = d.pod
+    v.row("device",ui.Box { h:.Fixed(86.0),gap:14.0,align:.Center }) { mut v =>
+        v.system_symbol("icon","ipod",58.0,48.0,0u8,.Color { color:canvas_rgb(0xda244f) })
+        v.col("identity",ui.Box { h:.Fixed(64.0) }) { mut v =>
+            let name = if p.name.is_empty() { d.device.title } else { p.name }
+            canvas_label(mut v,"title",name,w-112.0,38.0,29.0,ui.FACE_BOLD,0x202024)
+            let model = if d.core.loaded { p.model } else if p.busy { "Reading iPod…" } else { "iPod library unavailable" }
+            canvas_label(mut v,"model",model,w-112.0,24.0,14.0,ui.FACE_MEDIUM,0x68686f)
+        }
+        deck_button(mut v,"podRefresh","Refresh iPod","arrow.clockwise",16.0,if p.busy { .Disabled } else { .Normal })
+    }
+    if !d.core.loaded {
+        if d.device.pending {
+            canvas_label(mut v,"recovery","Keep the iPod connected. Use Pocket’s recovery command before refreshing.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
+        } else if !p.busy {
+            canvas_label(mut v,"unavailable","Refresh to try again, or eject the iPod before disconnecting it.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
+        }
+        return
+    }
+    canvas_label(mut v,"nameLabel","iPod library name",w,28.0,14.0,ui.FACE_SEMIBOLD,0x202024)
+    let field = v.style(ui.Style { radius:8.0,bg:.Some(canvas_rgb(0xf3f3f6)) })
+    v.row("name",ui.Box { h:.Fixed(36.0),align:.Center,style:field }.with_pad_xy(12.0,6.0)) { mut v =>
+        if p.busy || !p.writable { canvas_label(mut v,"draft",p.name,w-24.0,22.0,14.0,ui.FACE_MEDIUM,0x68686f) }
+        else {
+            let input = v.style(ui.Style { font:ui.Font.sized(14.0,ui.FACE_MEDIUM),
+                color:.Some(canvas_rgb(0x202024)),bg:.Some(ui.Color.clear()) })
+            v.field("libraryName","Library name",p.draft,ui.FieldSpec { h:.Fixed(22.0),style:input },
+                |move name| .Action("podName",move name))
+        }
+    }
+    if !p.writable {
+        canvas_label(mut v,"readOnly","Read-only iPod. You can browse music, but can’t rename the library or remove songs.",
+            w,28.0,13.0,ui.FACE_REGULAR,0x68686f)
+    }
+    canvas_label(mut v,"storage","Storage",w,44.0,19.0,ui.FACE_SEMIBOLD,0x202024)
+    v.row("stats",ui.Box { h:.Fixed(62.0) }) { mut v =>
+        pod_stat(mut v,"songs","Songs","${d.core.lib.tracks.len()}",w/4.0)
+        pod_stat(mut v,"music","Music",size_label(p.bytes),w/4.0)
+        pod_stat(mut v,"free","Available",size_label(d.device.available),w/4.0)
+        pod_stat(mut v,"total","Capacity",size_label(d.device.capacity),w/4.0)
+    }
+    canvas_label(mut v,"compare","Compare with Plex Collection",w,44.0,19.0,ui.FACE_SEMIBOLD,0x202024)
+    if !p.comparing {
+        canvas_label(mut v,"offline","Connect to Plex to compare this iPod with your collection.",w,28.0,14.0,ui.FACE_REGULAR,0x68686f)
+        return
+    }
+    v.row("comparison",ui.Box { h:.Fixed(62.0) }) { mut v =>
+        pod_stat(mut v,"managed","Managed by Pocket","${p.managed}",w/3.0)
+        pod_stat(mut v,"matches","In both libraries","${p.matched}",w/3.0)
+        pod_stat(mut v,"wanted","In Plex Collection","${p.wanted}",w/3.0)
+    }
+    canvas_label(mut v,"hint","Matches use Pocket’s saved Plex IDs. See Songs → No Plex Match for the rest.",w,24.0,13.0,ui.FACE_REGULAR,0x68686f)
+}
+
+// Preserve fractional trackpad motion across the string action boundary.
+priv fn pod_scroll(y:f32,limit:f32) -> UiMsg {
+    let units = (y.max(0.0).min(limit)*64.0+0.5).to_u64()
+    .Action("podScroll","$units")
+}
+
+priv fn pod_thumb(mut v:ui.View<UiMsg>,height:f32,y:f32,limit:f32,grip:f32) {
+    let size = (height*height/(height+limit)).max(32.0)
+    let travel = height-size
+    let top = travel*y/limit
+    v.stack("rail",ui.Box { w:.Fixed(14.0),h:.Fill }) { mut v =>
+        sleeve_shape(mut v,1.0,4.0,top+2.0,6.0,size-4.0,3.0,ui.Color.from_rgb(0x36363c,0.34))
+    }
+    v.on_drag() { ev =>
+        if ev.kind is .Cancel { return .None }
+        let local = ev.y-ev.rect.y
+        if ev.kind is .Start {
+            let hit = local-top
+            let offset = if hit >= 0.0 && hit <= size { hit } else { size*0.5 }
+            return .Some(.Action("podGrip","${(offset*64.0+0.5).to_u64()}"))
+        }
+        .Some(pod_scroll((local-grip)/travel*limit,limit))
+    }
+    v.key(.Home,ui.Mods {},pod_scroll(0.0,limit))
+    v.key(.End,ui.Mods {},pod_scroll(limit,limit))
+    v.key(.PageUp,ui.Mods {},pod_scroll(y-height*0.9,limit))
+    v.key(.PageDown,ui.Mods {},pod_scroll(y+height*0.9,limit))
+}
+
+priv fn pod_changes(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32,ids:Vec<str>) {
+    let adding = d.pod.page == "Add"
+    let count = if adding { d.pod.additions.len() } else { ids.len() }
+    if count == 0 { return }
+    canvas_label(mut v,"count",if adding { "From Plex Collection ($count)" } else { "Selected for Removal ($count)" },
+        width,42.0,16.0,ui.FACE_SEMIBOLD,0xd62246)
+    let limit = (count.to_f32()*32.0-height).max(0.0)
+    let y = d.pod.review_y.max(0.0).min(limit)
+    let visible = grid_slots(0.0,32.0,1,count,y.to_f64(),height.to_f64())
+    let at = ui.ListAt { first:visible.first,anchor:visible.first,top:visible.first.to_f32()*32.0-y,
+        sticky:.None,end:visible.end,count }
+    let scrollable = limit > 0.0 && height >= 48.0
+    let w = if scrollable { width-14.0 } else { width }
+    let style = v.style(ui.Style { clip_children:true })
+    v.row("changes",ui.Box { h:.Fixed(height) }) { mut v =>
+        v.list("tracks",ui.Box { w:.Fixed(w),h:.Fixed(height),style },at) { mut v =>
+            for i in visible.first..visible.end {
+                pod_change_row(d,mut v,w,ids,i,adding)
+            }
+        }
+        if scrollable { pod_thumb(mut v,height,y,limit,d.pod.review_grip) }
+    }
+    v.on_input() { move ev =>
+        match ev.kind {
+            .Wheel { dy,.. } => .Send(pod_scroll(y+dy,limit)),
+            .Down { .. } => .Take,
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn pod_change_row(d:Desktop,mut v:ui.View<UiMsg>,w:f32,ids:Vec<str>,i:u64,adding:bool) {
+    let stripe = v.style(ui.Style { radius:6.0,bg:.Some(canvas_rgb(if i%2 == 0 { 0xf6f6f8 } else { 0xffffff })) })
+    v.row_ix(i,ui.Box { h:.Fixed(32.0),style:stripe,align:.Center,pad:ui.Insets.xy(10.0,0.0) }) { mut v =>
+        let index:Option<u64> = if adding { .Some(i) } else { d.core.lib.by_id.lookup(ids[i]) }
+        if index is .Some(j) {
+            let t = if adding { d.pod.additions[j] } else { d.core.lib.tracks[j] }
+            canvas_label(mut v,"title",t.title,w*0.5-10.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
+            canvas_label(mut v,"artist",t.artist,w*0.25,22.0,13.0,ui.FACE_REGULAR,0x48484d)
+            canvas_label(mut v,"album",t.album,w*0.25-10.0,22.0,13.0,ui.FACE_REGULAR,0x68686f)
+        } else { canvas_label(mut v,"missing","Unavailable: ${ids[i]}",w-20.0,22.0,14.0,ui.FACE_MEDIUM,0xd62246) }
+    }
+}
+
+fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
+    let p = d.pod
+    let w = width-56.0
+    let writable = d.core.loaded && p.writable
+    let eject = p.page == "Eject"
+    let adding = p.page == "Add"
+    let copying = adding && p.busy
+    let review = p.page == "Review" && writable && p.review.is_some()
+    let count = d.core.chosen.len()
+    let rename = writable && p.name != p.draft
+    if review && p.review is .Some(change) {
+        count = change.remove.len()
+        rename = !change.name.is_empty()
+    }
+    v.col("ipod",ui.Box { w:.Fixed(width),h:.Fixed(height),pad:ui.Insets.xy(28.0,16.0) }) { mut v =>
+        if eject || review || adding {
+            if !p.busy { v.key(.Escape,ui.Mods {},.Action("podCancel","")) }
+            let heading = if copying { "Copying to iPod" } else if eject { "Eject iPod?" }
+                else if adding { "Review Additions" } else { "Review Changes" }
+            canvas_label(mut v,"heading",heading,w,56.0,29.0,ui.FACE_BOLD,0x202024)
+            let target = if p.name.is_empty() { "Finder volume: ${d.device.title}" } else { "${p.name}  ·  Finder volume: ${d.device.title}" }
+            canvas_label(mut v,"target",target,w,26.0,15.0,ui.FACE_MEDIUM,0x48484d)
+            // Insets, heading, target, count, warning, status and action row stay fixed.
+            let list_height = height-32.0-56.0-26.0-42.0-32.0-32.0-38.0
+            if copying {
+                copy_progress(p,mut v,w,d.transfer_tick)
+            } else if adding {
+                pod_changes(d,mut v,w,list_height,[])
+                canvas_label(mut v,"estimate","About ${size_label(p.estimate)} · ${size_label(d.device.available)} free · No songs will be removed.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
+            } else if eject {
+                canvas_label(mut v,"warning","Wait for ejection to finish before disconnecting the cable.",w,36.0,14.0,ui.FACE_REGULAR,0x48484d)
+                if rename || count > 0 {
+                    canvas_label(mut v,"pending","Ejecting won’t apply your pending changes.",w,28.0,14.0,ui.FACE_MEDIUM,0xd62246)
+                }
+            } else if p.review is .Some(change) {
+                if rename {
+                    canvas_label(mut v,"rename","Rename iPod library to “${change.name}”",w,32.0,15.0,ui.FACE_SEMIBOLD,0x202024)
+                }
+                if count > 0 {
+                    pod_changes(d,mut v,w,if rename { list_height-32.0 } else { list_height },change.remove)
+                    canvas_label(mut v,"warning","These songs will be deleted from this iPod. Plex won’t change.",w,32.0,14.0,ui.FACE_SEMIBOLD,0xd62246)
+                }
+            }
+        } else { pod_overview(d,mut v,w) }
+        v.spacer("space",.Fixed(1.0),.Fill)
+        if !copying { canvas_label(mut v,"message",p.message,w,32.0,13.0,ui.FACE_MEDIUM,0x48484d) }
+        if pod_preparing(p) && !p.cancelled {
+            v.row("copyActions",ui.Box { h:.Fixed(38.0),gap:10.0,align:.Center }) { mut v =>
+                signin_button(mut v,"stop","Cancel Copy",ButtonAction { name:"podStop" },132.0)
+                if failed_audio(p.prep).is_some() {
+                    signin_button(mut v,"retry","Retry Downloads",ButtonAction { name:"podRetry" },166.0,true)
+                }
+            }
+        } else if !p.busy {
+            // Keep confirmation away from the button that opened the review.
+            v.row("actions",ui.Box { h:.Fixed(38.0),gap:10.0,align:.Center,justify:if review || eject || adding { .Start } else { .End } }) { mut v =>
+                if eject || review || adding {
+                    signin_button(mut v,"cancel","Cancel",ButtonAction { name:"podCancel" },94.0)
+                    if adding {
+                        if pod_can_add(d) && p.estimate <= d.device.available {
+                            signin_button(mut v,"copy","Add to iPod",ButtonAction { name:"podCopy" },152.0,true)
+                        }
+                    } else if eject { signin_button(mut v,"eject","Eject iPod",ButtonAction { name:"podConfirmEject" },120.0,true) }
+                    else if count > 0 {
+                        let unit = if count == 1 { "Song" } else { "Songs" }
+                        let label = if rename { "Rename & Delete $count $unit" } else { "Delete $count $unit from iPod" }
+                        signin_button(mut v,"delete",label,ButtonAction { name:"podApply" },260.0,true)
+                    } else if rename { signin_button(mut v,"rename","Rename Library",ButtonAction { name:"podApply" },158.0,true) }
+                } else if d.device.pending {
+                    signin_button(mut v,"exit","Back to Plex",ButtonAction { name:"podExit" },120.0)
+                } else if !d.core.loaded {
+                    signin_button(mut v,"eject","Eject iPod…",ButtonAction { name:"podEject" },120.0)
+                } else if pod_can_add(d) {
+                    signin_button(mut v,"browse","Browse Songs",ButtonAction { name:"section",arg:"Songs" },150.0)
+                    signin_button(mut v,"add","Review Additions (${p.additions.len()})…",ButtonAction { name:"podAdd" },218.0,true)
+                } else {
+                    if writable { canvas_label(mut v,"selected","$count selected for removal",w-178.0,24.0,14.0,ui.FACE_MEDIUM,0x68686f) }
+                    if writable && (rename || count > 0) { signin_button(mut v,"review","Review Changes…",ButtonAction { name:"podReview" },168.0,true) }
+                    else { signin_button(mut v,"browse","Browse Songs",ButtonAction { name:"section",arg:"Songs" },168.0) }
+                }
+            }
+        }
+    }
+}

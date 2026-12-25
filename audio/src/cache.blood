@@ -1,0 +1,194 @@
+namespace trackaudio
+
+fn digest(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+// Sort the catalog's top-level fields so dictionary serialization order is immaterial.
+fn metadata(track: std.json.Value) -> str {
+    let fields = Vec.new<str>()
+    if track is .Object { keys, values } {
+        for i in 0..keys.len() {
+            fields.push("${std.json.encode(keys.get(i))}:${std.json.encode(values.get(i))}")
+        }
+    }
+    fields.sort()
+    std.text.join(fields, ",")
+}
+
+fn ready(track: std.json.Value, path: str, art: str) -> str {
+    let obj = std.json.object()
+    if track is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if key != "art" && key != "path" { obj.push(key, values.get(i)) }
+        }
+    }
+    obj.push("art", .Str { value: art.clone() })
+    obj.push("path", .Str { value: path.clone() })
+    std.json.encode(obj.finish())
+}
+
+@derive(std.Json)
+struct Index { path: str, art: str, bytes: u64, artBytes: u64, sha256: str }
+
+fn audio_digest(path: str, expected: u64) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, Failure } {
+    let input = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move input)?
+    let info = std.sys.Fs.stat_fd(input)?
+    if info.kind != .File || info.len != expected {
+        fail Failure { message: "unexpected prepared audio file: $path" }
+    }
+    let hash = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    let total = 0u64
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(input, mut buf)?
+        if n == 0 { break }
+        total = total + n
+        if total > expected { break }
+        hash.update(buf.view_of())
+    }
+    if total != expected { fail Failure { message: "prepared audio changed while hashing: $path" } }
+    std.enc.hex_32(hash.finish())
+}
+
+// Only descend into real directories. Fs.stat does not follow symlinks.
+fn directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    std.sys.Fs.make_dir_all(path)?
+    if std.sys.Fs.stat(path)?.kind != .Dir {
+        fail Failure { message: "unsafe cache directory: $path" }
+    }
+}
+
+fn size(path: str) -> u64 needs { std.sys.Fs } {
+    if path.is_empty() { return 0 }
+    let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return 0 }
+    if stat.kind == .File { stat.len } else { 0 }
+}
+
+fn cached(folder: str, art: str) -> str needs { std.sys.Fs } {
+    let index = "$folder/index.json"
+    let hit = try { std.json.decode_bytes<Index>(std.sys.Fs.read_regular_bounded_nofollow(index,65536)?)? } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } => return "",
+    }
+    let parent = try { std.path.parent(hit.path)? } catch { NotFound {} => return "" }
+    if parent != folder || !(hit.path.ends_with(".m4a") || hit.path.ends_with(".mp3")) ||
+        hit.bytes == 0 || size(hit.path) != hit.bytes || hit.art != art ||
+        hit.artBytes != size(art) || (!art.is_empty() && hit.artBytes == 0) { return "" }
+    let resolved = try { std.sys.Fs.resolve(hit.path)? } catch { std.sys.IoError { .. } => return "" }
+    if resolved != hit.path || hit.sha256.len() != 64 { return "" }
+    let actual = try { audio_digest(hit.path, hit.bytes)? } catch {
+        std.sys.IoError { .. } | Failure { .. } => return "",
+    }
+    if actual == hit.sha256 { hit.path } else { "" }
+}
+
+fn broker_fetch(request: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, Failure } {
+    // Write directly to stderr, then consume exactly one two-byte reply.
+    let json = std.json.encode(request)
+    std.sys.Stdio.write_err_bytes("POCKET_FETCH:$json\n")?
+    let reply = std.bytes.Bytes.new()
+    while reply.len() < 2 {
+        let remaining = 2u64 - reply.len()
+        if std.sys.Stdio.read_in_max(mut reply, remaining)? == 0 {
+            fail Failure { message: "fetch broker closed stdin" }
+        }
+    }
+    let bytes = reply.view_of()
+    if bytes[0] == '0' && bytes[1] == '\n' {
+        fail Failure { message: "broker ${request[0]} fetch failed" }
+    }
+    if bytes[0] != '1' || bytes[1] != '\n' {
+        fail Failure { message: "invalid fetch broker reply" }
+    }
+}
+
+fn fetch(kind: str, id: str, dest: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, Failure } {
+    let request: Vec<str> = [kind.clone(), id.clone(), dest.clone()]
+    if (std.sys.Env.var("POCKET_BROKER") ?? "") == "1" {
+        broker_fetch(request)?
+    } else {
+        let cmd = sibling("plex")?
+        cmd.args = request
+        try { let _ = run(cmd)? } catch {
+            std.sys.IoError { .. } => fail Failure { message: "cannot launch plex helper: ${cmd.program}" },
+            Failure { message } => fail Failure { message: "plex $kind failed: $message" },
+        }
+    }
+    if size(dest) == 0 { fail Failure { message: "plex returned empty $kind" } }
+}
+
+fn cleanup(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot remove temporary file: $path") }
+}
+
+struct Cover { path: str, refreshed: bool }
+
+fn cover(base: str, id: str) -> Cover
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, Failure } {
+    if id.is_empty() { return Cover { path: "", refreshed: false } }
+    let dir = "$base/covers"
+    directory(dir)?
+    let path = "$dir/${digest(id)}.jpg"
+    let stamp = "$path.sha256"
+    if size(path) > 0 && size(path) <= 33554432 && size(stamp) == 64 {
+        let valid = try {
+            digest(std.sys.Fs.read_regular_bounded_nofollow(path,33554432)?) ==
+                std.sys.Fs.read_regular_bounded_nofollow(stamp,64)?.into_str()?
+        } catch { std.sys.IoError { .. } | std.Malformed { .. } => false }
+        if valid { return Cover { path, refreshed: false } }
+    }
+    let tmp = "$dir/${run(std.sys.command("/usr/bin/uuidgen"))?.trim()}.jpg"
+    defer cleanup(tmp)
+    fetch("cover", id, tmp)?
+    if size(tmp) > 33554432 { fail Failure { message: "invalid cover: JPEG exceeds 32 MiB" } }
+    let check = tool("ffmpeg")?
+    add(mut check, ["-nostdin", "-xerror", "-protocol_whitelist", "file", "-f", "mjpeg",
+        "-i", tmp.clone(), "-map", "0:v:0", "-frames:v", "1", "-abort_on", "empty_output", "-f", "null", "-"])
+    try { let _ = run(check)? } catch {
+        Failure { message } => fail Failure { message: "invalid cover: $message" },
+        _ => ?,
+    }
+    let hash = digest(std.sys.Fs.read_regular_bounded_nofollow(tmp,33554432)?)
+    std.sys.Fs.rename(tmp, path)?
+    std.sys.Fs.write_atomic(stamp, hash)?
+    Cover { path, refreshed: true }
+}
+
+fn prepare(track: std.json.Value, root: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, Failure, std.json.Bad } {
+    let id = field(track, "id")
+    if id.is_empty() { fail Failure { message: "missing Plex track id" } }
+    if !root.starts_with("/") || !std.sys.Fs.exists(root)? {
+        fail Failure { message: "expected an existing absolute cache root" }
+    }
+    let base = std.path.join(std.sys.Fs.resolve(root)?, "AAC-v2")
+    directory(base)?
+    let folder = "$base/${digest(metadata(track))}"
+    directory(folder)?
+    let image = cover(base, field(track, "art"))?
+    let art = image.path
+    let hit = if image.refreshed { "" } else { cached(folder, art) }
+    if !hit.is_empty() { return ready(track, hit, art) }
+
+    let source = "$folder/${run(std.sys.command("/usr/bin/uuidgen"))?.trim()}"
+    defer cleanup(source)
+    fetch("audio", id, source)?
+    let path = render(source, track, art, folder)?
+    errdefer cleanup(path)
+    let bytes = size(path)
+    let artBytes = size(art)
+    if bytes == 0 || (!art.is_empty() && artBytes == 0) {
+        fail Failure { message: "missing or empty converted media" }
+    }
+    let sha256 = audio_digest(path, bytes)?
+    let index = Index { path: path.clone(), art: art.clone(), bytes, artBytes, sha256 }
+    std.sys.Fs.write_atomic("$folder/index.json", std.json.encode(index))?
+    ready(track, path, art)
+}

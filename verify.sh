@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+python3 tests/effects.py
+tests/traps.sh
+POCKET_UI_TEST=1 ./build.sh
+TEST_FIXTURE=1 device/build.sh
+POCKET_DEVICE_APP="$PWD/build/Pocket.app" python3 ui/test.py
+for package in . plex device audio; do
+  (
+    cd "$package"
+    blood check
+    blood lint
+    case "$package" in
+      .|plex|audio) blood test --release --guard ;;
+    esac
+  )
+done
+audio/build.sh
+plex/build.sh
+python3 plex/test.py
+audio/test.sh
+device/test.sh
+python3 tests/qa_portable.py
+tests/playback.sh
+python3 tests/qa_appkit.py
+python3 tests/pipeline.py
+python3 tests/pipeline.py --app

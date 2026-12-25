@@ -1,0 +1,36 @@
+namespace plexcatalog
+
+test "Home fallback excludes authentication failures and outages" {
+    assert home_fallback(403) && home_fallback(404) && home_fallback(405)
+    assert !home_fallback(401) && !home_fallback(0) && !home_fallback(503)
+}
+
+test "standalone requires explicit non-Home status and no restrictions or PIN" {
+    let rows = std.json.decode<Vec<std.json.Value>>(
+        "[{\"id\":42,\"home\":false},{\"id\":42,\"home\":true},{\"id\":42},
+          {\"id\":42,\"home\":false,\"restricted\":\"1\"},
+          {\"id\":42,\"home\":false,\"protected\":true},
+          {\"id\":42,\"home\":false,\"pin\":0},
+          {\"id\":false,\"home\":false},{\"id\":42,\"home\":\"false\"},
+          {\"id\":42,\"home\":false,\"restricted\":{}}]")?
+    assert standalone_account(rows[0])
+    for i in 1..rows.len() { assert !standalone_account(rows[i]) }
+}
+
+test "profile picker exposes only public fields and ignores nonnumeric IDs" {
+    let response = std.json.decode<std.json.Value>(
+        "{\"MediaContainer\":{\"User\":[{\"id\":42,\"username\":\"Home\",\"protected\":\"1\",
+          \"authenticationToken\":\"private\",\"pin\":\"private\"},{\"id\":\"bad\"}]}}")?
+    let rows = public_profiles(home_users(response))
+    assert rows.len() == 1 && rows[0].protected && rows[0].title == "Home"
+    assert !std.json.encode(rows).contains("private")
+}
+
+test "discovery requires an exact server capability, connections and access" {
+    let resources = std.json.decode<Vec<std.json.Value>>(
+        "[{\"provides\":\"player,server\",\"clientIdentifier\":\"a\",\"accessToken\":\"x\",\"connections\":[]},
+          {\"provides\":\"server2\",\"clientIdentifier\":\"b\",\"accessToken\":\"x\",\"connections\":[]},
+          {\"provides\":\"server\",\"clientIdentifier\":\"c\",\"connections\":[]}]")?
+    let servers = music_servers(resources)
+    assert servers.len() == 1 && servers[0].clientIdentifier == "a"
+}

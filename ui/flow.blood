@@ -1,0 +1,276 @@
+namespace pocket
+
+fn device_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.Env} {
+    if stage == 0 {
+        if d.device_name.is_empty() { return false }
+        assert d.device_name == "Test" && !d.pod.active
+        desktop_action(mut d,"podOpen","")
+    } else if stage == 1 {
+        if !d.pod.active || d.pod.busy { return false }
+        assert d.core.loaded && d.pod.name == "Test" && d.pod.writable
+        desktop_action(mut d,"podName","New Name")
+        if std.sys.Env.var_non_empty("MOCK_CLI").is_some() {
+            desktop_action(mut d,"section","Songs")
+        } else {
+            desktop_action(mut d,"section","Playlists")
+            desktop_action(mut d,"open","0")
+        }
+        assert d.model.total == 2
+    } else if stage == 2 {
+        if d.covers.entries.is_empty() { return false }
+        assert !d.covers.entries[0].texture.image.is_none()
+        desktop_action(mut d,"play","1")
+    } else if stage == 3 {
+        if d.playback.media.loading != 0 || d.playback.reset { return false }
+        assert d.deck.playing && d.core.position == 1
+        desktop_action(mut d,"pause","")
+        desktop_action(mut d,"track","1")
+        assert d.core.chosen.len() == 1
+        desktop_action(mut d,"podReview","")
+        assert d.pod.page == "Review"
+    } else if stage == 4 {
+        desktop_action(mut d,"podApply","")
+        assert pod_committing(d.pod)
+    } else if stage == 5 {
+        if d.pod.busy { return false }
+        assert d.core.loaded && d.core.chosen.is_empty()
+        desktop_action(mut d,"podEject","")
+    } else if stage == 6 {
+        desktop_action(mut d,"podConfirmEject","")
+    } else {
+        if d.pod.active { return false }
+        assert d.core.chosen.is_empty() && d.model.total == 15
+        return true
+    }
+    stage = stage+1
+    std.sys.Stdio.eprintln("Device flow: $stage")
+    false
+}
+
+fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.Env} {
+    let total = if std.sys.Env.var_non_empty("POCKET_STRESS_COPY").is_some() { 211u64 } else { 10u64 }
+    if stage == 0 {
+        if !d.session.needsApproval { return false }
+        desktop_action(mut d,"connect","")
+        stage = 10
+        return false
+    }
+    if stage == 10 {
+        if std.sys.Env.var_non_empty("RESUME_COPY").is_some() {
+            if d.transfer.total == 0 { return false }
+            assert d.transfer.counts.converted > 0 && !d.pod.active
+            stage = 5
+            return false
+        }
+        if !d.session.live || !d.core.loaded || d.device.title.is_empty() { return false }
+        assert d.transfer.total == 0
+        stage = 0
+        assert d.core.chosen.len() == total
+        desktop_action(mut d,"podOpen","")
+    } else if stage == 1 {
+        if !d.pod.active || d.pod.busy { return false }
+        assert pod_can_add(d) && d.pod.additions.len() == total
+        desktop_action(mut d,"podCopy","")
+        assert !d.pod.busy
+        desktop_action(mut d,"podAdd","")
+        assert d.pod.page == "Add" && !d.pod.busy
+    } else if stage == 2 {
+        desktop_action(mut d,"podCopy","")
+        assert pod_preparing(d.pod)
+    } else if stage == 3 {
+        if std.sys.Env.var_non_empty("STAGE_FAILURE").is_some() {
+            if d.transfer.total != 0 { return false }
+            assert !d.pod.active && d.status.starts_with("Couldn’t stage music")
+            return true
+        }
+        if !d.pod.active {
+            assert d.transfer.total == total && d.session.live
+            if std.sys.Env.var_non_empty("BACKGROUND_COPY").is_some() || std.sys.Env.var_non_empty("PAUSE_COPY").is_some() {
+                assert d.transfer.counts.converted > 0
+            }
+            desktop_action(mut d,"podOpen","")
+            return false
+        }
+        if std.sys.Env.var_non_empty("BACKGROUND_COPY").is_some() {
+            assert pod_preparing(d.pod)
+            if d.pod.prep.staged == 0 { return false }
+            assert d.pod.prep.staged < total
+            std.sys.Stdio.eprintln("Recovered conversions and started staging before cancellation")
+        }
+        desktop_action(mut d,"podStop","")
+    } else if stage == 4 {
+        if d.pod.busy { return false }
+        assert d.pod.message == "Copy cancelled. No songs were added."
+        assert !d.pod.busy && d.core.lib.tracks.len() == 1
+        desktop_action(mut d,"podAdd","")
+        desktop_action(mut d,"podCopy","")
+        if std.sys.Env.var_non_empty("PAUSE_COPY").is_some() {
+            // Hold the first two downloads while the rest of the review stages.
+            d.pod.prep.pending.push(PrepDownload { started:0,audio:99999999,cover_index:0 })
+            d.pod.prep.pending.push(PrepDownload { started:0,audio:99999998,cover_index:1 })
+        }
+        if std.sys.Env.var_non_empty("BACKGROUND_COPY").is_some() {
+            stage = 20
+            return false
+        }
+    } else if stage == 20 {
+        assert d.session.live && !d.pod.active && d.transfer.total == total
+        assert sidebar_notice(d).title == "New Name" && d.device.title == "Fixture iPod"
+        assert d.transfer.finish == .Black
+        desktop_action(mut d,"open","0")
+    } else if stage == 21 {
+        assert !d.copy_status.is_empty()
+        if !d.model.detail { return false }
+        assert d.model.rows[0].title == "Test"
+        desktop_action(mut d,"podOpen","")
+    } else if stage == 22 {
+        assert d.pod.active && pod_preparing(d.pod) && d.pod.additions.len() == total
+        desktop_action(mut d,"podExit","")
+    } else if stage == 23 {
+        assert d.model.detail && !d.copy_status.is_empty()
+        assert sidebar_notice(d).title == "New Name"
+        if d.find.query.is_empty() { desktop_action(mut d,"find","Test") }
+        // A real mount monitor sees the helper's own pending directory.
+        if d.copy_status.ends_with(" staged") && !d.copy_status.starts_with("0 of ") {
+            d.device.pending = true
+        }
+        if d.copy_status != "Adding tracks to iPod…" { return false }
+        desktop_action(mut d,"podOpen","")
+    } else if stage == 24 {
+        assert d.pod.running is .Add
+        desktop_action(mut d,"podExit","")
+    } else if stage == 25 {
+        assert d.session.live
+        assert !d.pod.active
+        assert d.model.detail
+        if !d.copy_status.is_empty() || d.find.waiting { return false }
+        assert d.transfer.total == 0
+        d.device.pending = false
+        assert showing_results(d.find) && d.find.buckets.len() == 5
+        for b in d.find.buckets {
+            if b.job != 0 { return false }
+            assert !b.failed && b.rows.len() == 1
+        }
+        assert d.status == "Copied $total songs to iPod."
+        desktop_action(mut d,"find","")
+        desktop_action(mut d,"podOpen","")
+        stage = 5
+        return false
+    } else {
+        if d.transfer.total > 0 { return false }
+        if d.pod.busy { return false }
+        std.sys.Stdio.eprintln(d.pod.message)
+        assert d.pod.matched == total && !pod_can_add(d) && d.core.lib.tracks.len() == total+1
+        return true
+    }
+    stage = stage+1
+    std.sys.Stdio.eprintln("Copy flow: $stage")
+    false
+}
+
+fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
+    if std.sys.Env.var_non_empty("COPY_TEST").is_some() { return copy_flow(mut d,mut stage) }
+    if std.sys.Env.var_non_empty("DEVICE_FLOW").is_some() { return device_flow(mut d,mut stage) }
+    let restore = std.sys.Env.var_non_empty("RESTORE").is_some()
+    let unsafe_file = std.sys.Env.var_non_empty("UNSAFE_COLLECTION").is_some()
+    let cancel_login = std.sys.Env.var_non_empty("CANCEL_LOGIN").is_some()
+    if stage == 0 {
+        if restore { assert d.session.connect && !d.session.approve }
+        else if unsafe_file { desktop_action(mut d,"connect","") }
+        else {
+            desktop_action(mut d,"login","")
+            desktop_action(mut d,"signinConfirm","")
+        }
+    } else if stage == 1 {
+        if unsafe_file {
+            assert !d.session.live
+            return d.session.message == "Cannot read the saved collection. Kept the original file."
+        } else if restore {
+            if !d.session.needsApproval { return false }
+            desktop_action(mut d,"connect","")
+        } else {
+            if d.signin.stage is .Profiles {
+                desktop_action(mut d,"signinProfile","0")
+                assert d.signin.stage is .Pin
+                for _ in 0..4 { desktop_action(mut d,"signinDigit","0") }
+                desktop_action(mut d,"signinSubmit","")
+            }
+            if !(d.signin.stage is .Libraries) { return false }
+            if cancel_login { desktop_action(mut d,"signinCancel","") }
+            else { desktop_action(mut d,"signinLibrary","0") }
+        }
+    } else if stage == 2 {
+        if cancel_login { return !d.signin.active && !d.session.live }
+        if !d.session.live || !d.core.loaded { return false }
+        if d.device.title.is_empty() { return false }
+        assert d.device.title == "Fixture iPod" && d.device.detail == "4.0 GB free"
+        assert d.model.section == "Albums" && d.model.total == 1
+        if restore {
+            if d.find.query.is_empty() {
+                desktop_action(mut d,"find","Test")
+                return false
+            }
+            if d.find.waiting { return false }
+            assert d.find.buckets.len() == 5
+            for b in d.find.buckets {
+                if b.job != 0 { return false }
+                assert !b.failed && b.total == 1 && b.rows.len() == 1
+            }
+            assert d.find.header.mark == 1
+            desktop_action(mut d,"find","")
+            assert d.core.chosen.len() == 1
+            desktop_action(mut d,"section","Collection")
+            assert d.model.rows[0].title == "Test"
+            return true
+        }
+        assert d.core.chosen.len() == 0
+        desktop_action(mut d,"open","0")
+    } else if stage == 3 {
+        if !d.model.detail || d.covers.entries.is_empty() { return false }
+        assert !d.covers.entries[0].texture.image.is_none()
+        assert d.model.rows[0].title == "Test"
+        assert album_date(d.model) == "March 7, 2022" && d.model.copyright == "℗ 2022 Test"
+        desktop_action(mut d,"track","0")
+        desktop_action(mut d,"section","Collection")
+        assert d.model.total == 1
+        desktop_action(mut d,"listAll","")
+        assert d.model.restore_all && d.core.chosen.is_empty()
+        desktop_action(mut d,"listAll","")
+        assert d.model.total == 1 && d.model.header.mark == 1
+        desktop_action(mut d,"section","Albums")
+        assert d.model.header.title == "Record"
+        desktop_action(mut d,"play","0")
+    } else if stage == 4 {
+        if d.playback.media.loading != 0 || d.playback.reset { return false }
+        if std.sys.Env.var_non_empty("DECODE_TEST").is_some() {
+            assert d.playback.source is .Converted
+        } else {
+            assert d.playback.source is .Streaming
+        }
+        assert d.deck.playing && d.deck.total > 0
+        if d.deck.elapsed == 0 { return false }
+        desktop_action(mut d,"repeat","")
+        desktop_action(mut d,"seek","${d.deck.total-200}")
+    } else if stage == 5 {
+        if d.playback.media.loading != 0 || d.playback.reset { return false }
+        if d.playback.source is .Streaming && d.playback.media.request == 1 { return false }
+        if d.deck.elapsed > d.deck.total-300 { return false }
+        assert d.deck.playing && d.deck.looping
+        desktop_action(mut d,"repeat","")
+        desktop_action(mut d,"seek","${d.deck.total-200}")
+    } else if stage == 6 {
+        let previous = if std.sys.Env.var_non_empty("DECODE_TEST").is_some() { 1u64 } else { 2u64 }
+        if d.playback.media.request <= previous { assert d.status != "Playback interrupted."; return false }
+        if d.playback.media.loading != 0 || d.playback.reset || d.deck.elapsed == 0 { return false }
+        assert d.deck.playing && !d.deck.looping
+        desktop_action(mut d,"repeat","")
+        desktop_action(mut d,"pause","")
+    } else {
+        assert !d.deck.playing && d.deck.elapsed > 0
+        assert d.core.chosen.len() == 1 && !d.session.dirty
+        return true
+    }
+    stage = stage+1
+    std.sys.Stdio.eprintln("Blood flow: $stage")
+    false
+}

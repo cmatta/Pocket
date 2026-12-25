@@ -1,0 +1,52 @@
+namespace pocket
+
+test "paused load stays paused and rejects stale or duplicate audio completions" {
+    let state = Playback { request: 0, loading: 0, playing: 0 }
+    assert media_toggle(mut state, 0) == 0
+    assert media_begin(mut state, "demo:track") == 1
+    assert state.loading == 0 && state.playing == 0
+    assert media_begin(mut state, "old") == 1
+    let old = state.request
+    media_stop(mut state)
+    assert media_begin(mut state, "current") == 1
+    let current = state.request
+    assert media_toggle(mut state, 0) == 1
+    assert media_loaded(mut state, old) == 0
+    assert state.loading == 1 && state.playing == 0
+    assert media_loaded(mut state, current) == 1
+    assert state.loading == 0 && state.playing == 0
+    assert media_loaded(mut state, current) == 0
+    assert media_toggle(mut state, 1) == 1 && state.playing == 1
+}
+
+test "artwork preserves existing cache keys and bounds both orientations" {
+    let name = std.bytes.Bytes.zeroed(65)
+    cover_key("abc", mut name)
+    assert std.text.from_utf8_lossy(name.view_of()[0..64]) ==
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let size: [u64; 2] = [0, 0]
+    assert cover_size(400, 399, mut size) == 0
+    assert cover_size(600, 300, mut size) == 1
+    assert size[0] == 400 && size[1] == 200
+    assert cover_size(1, 1000, mut size) == 1
+    assert size[0] == 1 && size[1] == 400
+}
+
+test "media clock pads seconds and clamps negative remaining time" {
+    let text = std.bytes.Bytes.zeroed(32)
+    media_clock(3605, 0, mut text)
+    assert std.text.from_utf8_lossy(text.view_of()[0..5]) == "60:05"
+    media_clock(-1, 1, mut text)
+    assert std.text.from_utf8_lossy(text.view_of()[0..7]) == "−0:00"
+}
+
+test "cover cache trims only after crossing the high water mark" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/covers")?
+        for i in 0..511 { std.sys.write_text("/covers/$i", "old")? }
+        store_cover("/covers", "first", "jpeg")?
+        assert std.sys.Fs.list("/covers")?.len() == 512
+        store_cover("/covers", "second", "jpeg")?
+        assert std.sys.Fs.list("/covers")?.len() == 480
+    }
+}

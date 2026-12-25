@@ -1,0 +1,50 @@
+namespace pocket
+
+test "iPod review scrolls only the additions viewport and captures thumb releases" {
+    let d = test_pod(true)
+    d.device.available = 1000000000
+    d.pod.collection = d.core.lib.tracks.clone()
+    d.pod.wanted = d.pod.collection.len()
+    d.pod.additions = d.pod.collection.clone()
+    desktop_action(mut d,"podAdd","")
+    assert d.pod.page == "Add"
+    let w = ui.Scene.open<UiMsg>(1024,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Wheel { x:500.0,y:200.0,dy:83.5 },desktop_draw,route_desktop)
+    assert d.pod.review_y == 83.5 && d.place.y == 0.0
+    w.input_with(mut d,.Pan { x:500.0,y:250.0,dy:-40.0 },desktop_draw,route_desktop)
+    assert d.pod.review_y == 43.5
+    w.input_with(mut d,.Wheel { x:500.0,y:100.0,dy:300.0 },desktop_draw,route_desktop)
+    assert d.pod.review_y == 43.5
+    w.input_with(mut d,.Down { x:865.0,y:155.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:865.0,y:310.0 },desktop_draw,route_desktop)
+    assert d.pod.review_y > 1500.0
+    w.input_with(mut d,.Up { x:400.0,y:525.0 },desktop_draw,route_desktop)
+    assert d.pod.review_y == 3058.0 && !d.pod.begin_copy && !d.pod.busy
+    desktop_action(mut d,"podCancel","")
+    desktop_action(mut d,"podAdd","")
+    assert d.pod.review_y == 0.0
+}
+
+test "iPod removal review clamps at the last row and keeps its rename snapshot" {
+    let d = test_pod(true)
+    for t in d.core.lib.tracks { d.core.chosen.insert(t.id.clone()) }
+    desktop_action(mut d,"podName","Renamed")
+    desktop_action(mut d,"podReview","")
+    let w = ui.Scene.open<UiMsg>(1024,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Wheel { x:500.0,y:200.0,dy:90000.0 },desktop_draw,route_desktop)
+    assert d.pod.review_y == 3090.0 && d.place.y == 0.0
+    w.input_with(mut d,.Down { x:400.0,y:420.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:400.0,y:525.0 },desktop_draw,route_desktop)
+    assert !pod_committing(d.pod) && d.pod.page == "Review"
+    let .Some(change) = d.pod.review else { assert false; return }
+    assert change.name == "Renamed" && change.remove.len() == 105
+    desktop_action(mut d,"podCancel","")
+    desktop_action(mut d,"podReview","")
+    assert d.pod.review_y == 0.0
+}

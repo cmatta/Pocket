@@ -1,0 +1,57 @@
+namespace pocket
+
+test "grid bounds the render set and retains the initial page across long jumps" {
+    let pages: Vec<u64> = [0,48,96,144,192,240,6240]
+    assert grid_evict(pages,6240,30) == 48
+    assert grid_evict(pages,48,30) == 6240
+    assert grid_evict(pages,48,120) == 0
+}
+
+test "grid viewport respects headers, fractional edges and partial final rows" {
+    assert grid_slots(66.0,200.0,5,12,-20.0,86.0).end == 0
+    let row = grid_slots(66.0,200.0,5,12,266.0,200.0)
+    assert row.first == 5 && row.end == 10
+    let overlap = grid_slots(66.0,200.0,5,12,265.5,201.0)
+    assert overlap.first == 0 && overlap.end == 12
+    let beyond = grid_slots(66.0,200.0,5,12,800.0,50.0)
+    assert beyond.first == 12 && beyond.end == 12
+    assert grid_slots(0.0,0.0,0,12,0.0,400.0).end == 0
+}
+
+test "direct grid jumps preempt prefetch and skip loaded or failed offsets" {
+    let skip: Vec<u64> = [0]
+    // Visible slots 100..120; the expanded region starts on page 48.
+    assert grid_target(0.0,100.0,5,1881,2000.0,400.0,skip,48) == 96
+    assert grid_target(0.0,100.0,5,1881,2000.0,400.0,skip,96) == 1881
+    skip.push(48)
+    assert grid_target(0.0,100.0,5,1881,37600.0,400.0,skip,96) == 1872
+    skip.push(1872)
+    assert grid_target(0.0,100.0,5,1881,37600.0,400.0,skip,1881) == 1824
+    skip[2] = 1824
+    skip.push(1872)
+    assert grid_target(0.0,100.0,5,1881,37600.0,400.0,skip,1881) == 1881
+    assert grid_count(1872,1881,48) == 9 && grid_count(48,1881,55) == 48
+    assert grid_count(48,1881,7) == 7 && grid_count(96,96,4) == 0
+}
+
+test "browse requests distinguish continuous artist albums from paged album songs" {
+    let artist = browse_request("artist",3)
+    assert artist.grid == 1 && artist.offset == 0 && artist.limit == 48
+    let album = browse_request("album",3)
+    assert album.grid == 0 && album.offset == 300 && album.limit == 100
+    assert browse_request("playlists",0).grid == 1 && browse_request("playlist",0).grid == 0
+    assert browse_request("genres",0).grid == 1 && browse_request("genre",0).grid == 0
+}
+
+test "browse navigation uses loaded indices, restores parents and fetches incomplete groups" {
+    assert browse_route("open",1,2,0,true,0,1881) is .Open
+    assert browse_route("open",1872,2,0,true,0,1881) is .Ignore
+    assert browse_route("group",2,2,1,true,0,1881) is .Ignore
+    assert browse_route("group",1,2,1,true,0,1881) is .SelectRow
+    assert browse_route("artist",0,2,1,true,0,1881) is .SelectHeader
+    assert browse_route("back",0,0,2,false,0,0) is .Back
+    assert browse_route("back",0,0,0,false,0,0) is .Forward
+    assert browse_route("shuffle",0,0,1,false,100,110) is .PlayHeader
+    assert browse_route("play",0,0,1,false,10,10) is .Forward
+    assert browse_route("page",1,0,1,false,100,110) is .Page
+}

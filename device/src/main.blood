@@ -1,0 +1,253 @@
+namespace ipodsync
+
+const METADATA_LIMIT: u64 = 64 * 1024 * 1024
+const COVER_LIMIT: u64 = 32 * 1024 * 1024
+const DATABASE_LIMIT: u64 = 512 * 1024 * 1024
+
+extern service Mac {
+    fn ignore_sigpipe() -> i32 = "ipod_ignore_sigpipe";
+    fn flush() = "sync";
+    fn volume(path: [u8], mut out: [u8]) -> u64 = "ipod_volume";
+    fn video(path: [u8], mut suffix: [u8]) -> u64 = "ipod_video";
+    fn nonce(mut out: [u8]) = "ipod_nonce";
+    fn relocate(src: [u8], dst: [u8]) -> i32 = "ipod_move";
+    fn random(mut out: [u8]) = "ipod_random";
+    fn fold(input: [u8], mut out: [u8]) -> u64 = "ipod_fold";
+}
+
+struct Failure { message: str }
+
+fn check(ok: bool, why: str) fails { Failure } {
+    if !ok { fail Failure { message: why.clone() } }
+}
+
+@derive(std.Json,Eq)
+struct Track {
+    id: str = "", title: str, artist: str, album: str, albumArtist: str, genre: str,
+    year: u64, disc: u64, number: u64, duration: u64,
+    uid: str, location: str, size: u64, artwork: u64, expectsArtwork: u64
+}
+@derive(std.Json)
+struct Row {
+    id: str = "", title: str = "", artist: str = "", album: str = "",
+    albumArtist: str = "", genre: str = "", year: u64 = 0, disc: u64 = 0,
+    number: u64 = 0, duration: u64 = 0, path: str = "", art: str = "",
+    location: str = "", size: u64 = 0
+}
+@derive(std.Json)
+struct Library { token: str, tracks: Vec<Track> }
+@derive(std.Json)
+struct Playlist { title: str, ids: Vec<str> }
+@derive(std.Json)
+struct Device {
+    token: str = "", name: str, model: str, writable: bool, tracks: Vec<Track>, playlists: Vec<Playlist>
+}
+@derive(std.Json)
+struct ManageRequest { token: str, remove: Vec<str>, name: str }
+@derive(std.Json)
+struct SyncRequest { token: str, tracks: Vec<Row> }
+@derive(std.Json)
+struct Owner { location: str, id: str, cover: Option<str> = .None }
+@derive(std.Json)
+struct Operations { changes: Map<str,Option<Row>>, add: Vec<Row>, name: str }
+@derive(std.Json)
+struct Journal {
+    add: Vec<str>, remove: Vec<str>, hadArtwork: Option<bool> = .None,
+    unmanaged: Vec<str> = []
+}
+
+fn metadata(mount: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    // libgpod opens these paths itself. Check both live and staged inputs.
+    for name in ["iTunes/iTunesDB", "Artwork/ArtworkDB", "Device/SysInfo", "Device/SysInfoExtended"] {
+        let path = "$mount/iPod_Control/$name"
+        if std.sys.Fs.exists(path)? {
+            let info = std.sys.Fs.stat(path)?
+            let limit = if name.starts_with("Device/") { 1048576u64 } else { DATABASE_LIMIT }
+            check(info.kind is .File && info.len <= limit, "Invalid device metadata: $path")?
+        }
+    }
+}
+
+fn bridge(move args: Vec<str>) -> str needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let dir = std.path.parent(std.sys.Process.self_path()?) ?? ""
+    check(!dir.is_empty(), "Cannot locate bridge")?
+    let cmd = std.sys.command("$dir/bridge")
+    cmd.args = move args
+    let result = std.sys.Process.run_status(cmd)?
+    check(result.status == (std.sys.Exit.Code { code: 0u8 }) && result.stderr.is_empty(),
+          "libgpod ${result.status}: ${result.stderr}")?
+    result.stdout
+}
+
+fn load(mount: str, index: Map<str,Owner>, browse: bool) -> Device
+    needs { std.sys.Process, std.sys.Fs } fails { Failure, std.sys.IoError, std.json.Bad } {
+    metadata(mount)?
+    let mode = if browse { "library" } else { "inspect" }
+    let device = std.json.decode<Device>(bridge([mode, mount.clone()])?)?
+    let seen = Set.new<str>()
+    let managed = Set.new<str>()
+    for t in mut device.tracks {
+        check(!t.uid.is_empty() && t.uid != "0" && seen.insert(t.uid.clone()), "Invalid or duplicate database ID")?
+        t.id = ""
+        if index.lookup(t.uid) is .Some(record) {
+            check(!record.id.trim().is_empty() && !record.id.contains("\0") &&
+                  record.location == t.location && managed.insert(record.id.clone()),
+                  "Ownership mismatch; check PlexSync.json")?
+            t.id = record.id.clone()
+        }
+    }
+    check(managed.len() == index.len(), "Stale ownership entries; check PlexSync.json against iTunesDB")?
+    device
+}
+
+fn database_hash(path: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let input = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move input)?
+    let info = std.sys.Fs.stat_fd(input)?
+    check(info.kind is .File && info.len > 0 && info.len <= DATABASE_LIMIT, "Invalid database: $path")?
+    let hash = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    let total = 0u64
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(input, mut buf)?
+        if n == 0 { break }
+        total = total + n
+        check(total <= info.len, "Database grew while hashing: $path")?
+        hash.update(buf.view_of())
+    }
+    check(total == info.len, "Database changed while hashing: $path")?
+    std.enc.hex_32(hash.finish())
+}
+
+fn fingerprint(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return "none" }
+    std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read_regular_bounded_nofollow(path, limit)?))
+}
+
+fn identity(mount: str) -> str needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let root = "$mount/iPod_Control"
+    let buf = std.bytes.Bytes.zeroed(48)
+    let n = Mac.volume(root, mut buf)
+    check(n > 0 && n <= buf.len(), "Cannot identify iPod volume")?
+    let volume = std.text.from_utf8_lossy(buf.view_of()[0..n])
+    let db = database_hash("$root/iTunes/iTunesDB")?
+    let owners = fingerprint("$root/iTunes/PlexSync.json", METADATA_LIMIT)?
+    let generation = fingerprint("$root/.plex-sync-generation", 76)?
+    let model = fingerprint("$root/Device/SysInfo", 1048576)?
+    let extended = fingerprint("$root/Device/SysInfoExtended", 1048576)?
+    "$volume:$db:$owners:$generation:$model:$extended"
+}
+
+// libgpod 0.8.3 itdb_device.c serial_to_model_mapping. Exclude WEE
+// because it also maps to a first-generation Video. Never infer from size.
+fn video_model(mount: str) -> str needs { Mac } {
+    let suffix = std.bytes.Bytes.zeroed(3)
+    let capacity = Mac.video(mount, mut suffix)
+    let code = std.text.from_utf8_lossy(suffix.view_of())
+    if capacity >= 28000000000 && capacity <= 31000000000 {
+        if code == "V9K" || code == "V9L" || code == "WU9" { return "MA444" }
+        if code == "VQM" || code == "V9M" || code == "V9N" { return "MA446" }
+        if code == "W9G" { return "MA664" }
+    } else if capacity >= 76000000000 && capacity <= 81000000000 {
+        if code == "V9P" || code == "V9Q" { return "MA448" }
+        if code == "V9R" || code == "V9S" || code == "V95" || code == "V96" || code == "WUC" { return "MA450" }
+    }
+    ""
+}
+
+fn run() needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let args = std.os.args()
+    check((args.len() == 2 && (args[0] == "inspect" || args[0] == "recover" || args[0] == "identity" || args[0] == "library")) ||
+          (args.len() == 3 && (args[0] == "sync" || args[0] == "manage" || args[0] == "add" || args[0] == "stream")) ||
+          (args.len() == 4 && (args[0] == "art" || args[0] == "audio")),
+          "Usage: ipod inspect|library|identity|recover MOUNT / sync|manage|add MOUNT MANIFEST / stream MOUNT PLAN / art|audio MOUNT UID DEST")?
+    let mount = std.sys.Fs.resolve(args[1])?
+    let root = "$mount/iPod_Control"
+    check(std.sys.Fs.stat(root)?.kind is .Dir, "Expected iPod_Control directory")?
+    let lock = std.sys.Fs.open(root, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let writing = args[0] == "recover" || args[0] == "manage" || args[0] == "sync" || args[0] == "add" || args[0] == "stream"
+    std.sys.Fs.lock(lock, if writing { .ExclusiveNonBlocking } else { .SharedNonBlocking })?
+    if args[0] == "recover" {
+        recover(root)?
+        return
+    }
+    check(!std.sys.Fs.exists("$root/.plex-sync-pending")?, "Interrupted sync: run ipod recover MOUNT and review again")?
+    for name in ["Device", "iTunes", "Artwork"] {
+        let path = "$root/$name"
+        if name == "iTunes" || (name == "Device" && writing) || std.sys.Fs.exists(path)? { tree(path, "")? }
+    }
+    check(!std.sys.Fs.exists("$root/iTunes/iTunesCDB")?, "Compressed database unsupported")?
+    if std.sys.Fs.exists("$root/.plex-sync-generation")? { generation("$root/.plex-sync-generation")? }
+    if args[0] == "art" || args[0] == "audio" {
+        metadata(mount)?
+        let _ = bridge([args[0].clone(), mount.clone(), args[2].clone(), args[3].clone()])?
+        return
+    }
+    let token = identity(mount)?
+    if args[0] == "identity" {
+        std.sys.Stdio.write_out(token)?
+        return
+    }
+    let sidecar = "$root/iTunes/PlexSync.json"
+    let index = if std.sys.Fs.exists(sidecar)? {
+        std.json.decode_bytes<Map<str,Owner>>(std.sys.Fs.read_regular_bounded_nofollow(sidecar, METADATA_LIMIT)?)?
+    } else { Map.new<str,Owner>() }
+    let empty = std.sys.Fs.exists("$root/Device/SysInfo")? && std.sys.Fs.stat("$root/Device/SysInfo")?.len == 0 &&
+        !std.sys.Fs.exists("$root/Device/SysInfoExtended")?
+    let device = load(mount, index, args[0] == "library" || empty)?
+    if empty && device.model == "iPod" {
+        let model = video_model(mount)
+        if !model.is_empty() {
+            device.model = move model
+            device.writable = true
+        }
+    }
+    check(args[0] == "library" || device.model != "iPod", "Expected 5.5G iPod Video")?
+    check(!writing || device.writable, "The iPod is read only")?
+    if args[0] == "library" {
+        check(token == identity(mount)?, "Device changed during inspection")?
+        device.token = move token
+        std.sys.Stdio.write_out("${std.json.encode(device)}\n")?
+    } else if args[0] == "inspect" {
+        check(token == identity(mount)?, "Device changed during inspection")?
+        let json = std.json.encode(Library { token: move token, tracks: move device.tracks })
+        std.sys.Stdio.write_out("$json\n")?
+    } else if args[0] == "manage" {
+        let request = std.json.decode_bytes<ManageRequest>(std.sys.Fs.read_regular_bounded_nofollow(args[2], METADATA_LIMIT)?)?
+        check(request.token == token && token == identity(mount)?, "The iPod changed. Review your changes again.")?
+        check(request.name.is_empty() || (!request.name.trim().is_empty() && !request.name.contains("\0") &&
+              request.name.len() <= 255), "Invalid iPod name")?
+        let selected = Set.new<str>()
+        for uid in request.remove {
+            check(selected.insert(uid.clone()), "Duplicate removal")?
+        }
+        let name = if request.name == device.name { "" } else { request.name.clone() }
+        sync(mount, device, index, [], .Manage, selected, name, token, false)?
+    } else if args[0] == "stream" {
+        let plan = std.json.decode_bytes<StreamPlan>(std.sys.Fs.read_regular_bounded_nofollow(args[2], METADATA_LIMIT)?)?
+        check(plan.token == token && token == identity(mount)?, "The iPod changed. Review your sync again.")?
+        let rows = receive(mount, device, plan)?
+        sync(mount, device, index, move rows, .Add, Set.new<str>(), "", token, true)?
+    } else {
+        let request = std.json.decode_bytes<SyncRequest>(std.sys.Fs.read_regular_bounded_nofollow(args[2], METADATA_LIMIT)?)?
+        check(request.token == token && token == identity(mount)?, "The iPod changed. Review your sync again.")?
+        let mode: SyncMode = if args[0] == "add" { .Add } else { .Mirror }
+        sync(mount, device, index, move request.tracks, mode, Set.new<str>(), "", token, false)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Mac, std.tasks.PoolTasks } {
+        let error = try { run()?; return 0u8 } catch {
+            Failure { message } => message,
+            std.sys.IoError { path, kind, .. } => "I/O error ($kind): $path",
+            std.json.Bad { at, expected, .. } => "Invalid JSON at byte $at: expected $expected",
+            std.Malformed { .. } => "Invalid UTF-8",
+        }
+        std.sys.Stdio.eprintln("ipod: $error")
+    }
+    1u8
+}

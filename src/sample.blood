@@ -1,0 +1,23 @@
+namespace pocket
+
+// Offline navigation fixture. Deliberately no URLs, tokens or playable media.
+fn sample() -> Catalog {
+    let names: Vec<str> = ["Café Station", "Paper Kites Club", "Juniper Blue", "South Street", "The Skylines"]
+    let titles: Vec<str> = ["After Hours", "Birdsong", "Coastline", "Daylight", "Evergreen", "First Snow",
+        "Glasshouse", "High Tide", "In Bloom", "July", "Kites", "Lanterns", "Moonrise", "Night Walks", "Orchard"]
+    let songs: Vec<str> = ["A Window Opens", "Morning Light", "Old Maps", "Under the Bridge", "Last Train Home"]
+    let tracks: Vec<Track> = []
+    let ids: Vec<str> = []
+    for i in 0..titles.len() {
+        let artist = names[i % names.len()]
+        for j in 0..songs.len() {
+            let id = "demo:$i:$j"
+            if j == 0 { ids.push(id.clone()) }
+            tracks.push(Track { id: move id, title: songs[j].clone(), artist: artist.clone(),
+                album: titles[i].clone(), albumArtist: artist.clone(), genre: if i % 2 == 0 { "Jazz" } else { "Pop" },
+                year: 2000 + i, number: j + 1, disc: 1, duration: 180000 + 11000 * j, art: "demo:$i", albumId: "$i" })
+        }
+    }
+    let playlists: Vec<Playlist> = [Playlist { title: "First Tracks", art: "", ids: move ids }]
+    Catalog { tracks: move tracks, playlists: move playlists }
+}

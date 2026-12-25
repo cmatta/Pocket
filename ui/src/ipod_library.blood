@@ -1,0 +1,271 @@
+namespace pocket
+
+@derive(std.Json)
+struct PodTrack {
+    uid:str, id:str = "", title:str, artist:str, album:str, albumArtist:str, genre:str,
+    disc:u64, number:u64, year:u64, duration:u64, size:u64, artwork:u64
+}
+@derive(std.Json)
+struct PodList { title:str, ids:Vec<str> }
+@derive(std.Json)
+struct PodLibrary {
+    token:str, name:str, model:str, writable:bool = false,
+    tracks:Vec<PodTrack>, playlists:Vec<PodList>
+}
+@derive(std.Json)
+struct PodChange { token:str, name:str, remove:Vec<str> }
+
+@derive(Copy,Eq)
+enum PodJob { Idle, Library, Cover, Audio, Manage, Eject, Add }
+
+@derive(std.Json)
+struct PodTransfer { token:str, ids:Vec<str> }
+
+struct PodState {
+    plex_ids:Map<str,str> = Map.new(),
+    collection:Vec<Track> = [], additions:Vec<Track> = [], prep:PodPrep = PodPrep {},
+    estimate:u64 = 0, cancelled:bool = false, begin_copy:bool = false,
+    enter:bool = false, active:bool = false, leave:bool = false, busy:bool = false,
+    page:str = "Overview", message:str = "", model:str = "", name:str = "", draft:str = "",
+    token:str = "", identity:str = "", mount:str = "", writable:bool = false,
+    comparing:bool = false, matched:u64 = 0, managed:u64 = 0, wanted:u64 = 0, bytes:u64 = 0,
+    matches:Set<str> = Set.new(), unmatched:bool = false,
+    review_y:f32 = 0.0, review_grip:f32 = 0.0, review:Option<PodChange> = .None,
+    command:PodJob = .Idle, running:PodJob = .Idle, request:u64 = 0, reply:str = "",
+    started:u64 = 0
+}
+
+fn pod_render(mut d:Desktop) {
+    if d.pod.unmatched && d.place.section == "Songs" {
+        d.model = preview_screen(mut d.core,d.place,d.pod.matches)
+    } else { d.model = preview_screen(mut d.core,d.place) }
+    d.core.page = d.model.page
+    d.model.summary = if d.pod.writable { "${d.core.chosen.len()} selected for removal" } else { "Read only" }
+    if d.place.section == "Collection" { d.model.section = "Selected for Removal" }
+    list_header(mut d)
+    d.model.header.device = true
+    d.model.header.read_only = !d.pod.writable
+    for row in mut d.model.rows {
+        row.device = true
+        row.read_only = !d.pod.writable
+    }
+    d.session.viewport_dirty = true
+}
+
+fn pod_install(mut d:Desktop,line:str,chosen:Chosen) -> bool {
+    let data = try { std.json.decode<PodLibrary>(line)? } catch { std.json.Bad { .. } => return false }
+    if data.token.is_empty() { return false }
+    let tracks:Vec<Track> = []
+    let lists:Vec<Playlist> = []
+    let keys = Set.new<str>()
+    let art = Map.new<str,str>()
+    let bytes = 0u64
+    let plex_ids = Map.new<str,str>()
+    for t in move data.tracks {
+        if t.uid.is_empty() || !keys.insert(t.uid.clone()) { return false }
+        if !t.id.is_empty() {
+            plex_ids.insert(t.uid.clone(),t.id.clone())
+        }
+        bytes = bytes.saturating_add(t.size)
+        let artist = if t.albumArtist.is_empty() { t.artist.clone() } else { t.albumArtist.clone() }
+        let album = if t.album.is_empty() { "Unknown Album" } else { t.album.clone() }
+        let key = "${artist.len()}:$artist:$album:${t.year}"
+        if t.artwork == 1 && !art.contains(key) { art.insert(key.clone(),t.uid.clone()) }
+        tracks.push(Track { id:t.uid.clone(),title:if t.title.is_empty() { "Untitled" } else { t.title.clone() },
+            albumId:move key,album:move album,artist:t.artist.clone(),albumArtist:move artist,
+            disc:t.disc,number:t.number,year:t.year,genre:t.genre.clone(),duration:t.duration,art:"" })
+    }
+    for t in mut tracks { t.art = art.lookup(t.albumId) ?? "" }
+    for list in move data.playlists {
+        lists.push(Playlist { title:list.title.clone(),art:"",ids:list.ids.clone() })
+    }
+    d.core = initial()
+    d.core.lib = organize(Catalog { tracks:move tracks,playlists:move lists })
+    for i in 0..d.core.lib.lists.len() {
+        for j in d.core.lib.lists[i].tracks {
+            if !d.core.lib.tracks[j].art.is_empty() {
+                d.core.lib.lists[i].art = d.core.lib.tracks[j].art.clone()
+                break
+            }
+        }
+    }
+    d.core.loaded = true
+    d.pod.token = data.token.clone()
+    d.pod.name = data.name.clone()
+    d.pod.draft = data.name.clone()
+    d.pod.model = data.model.clone()
+    d.pod.writable = data.writable
+    d.pod.plex_ids = move plex_ids
+    pod_compare(mut d.pod,chosen)
+    d.pod.unmatched = false
+    d.pod.bytes = bytes
+    d.pod.review = .None
+    d.place = Location { section:"Albums" }
+    d.saved.clear()
+    d.selected = ""
+    pod_render(mut d)
+    true
+}
+
+// Plex may connect or change its collection after the background read.
+fn pod_compare(mut p:PodState,chosen:Chosen) {
+    let existing = Set.new<str>()
+    p.matches.clear()
+    for uid in p.plex_ids.keys_view() {
+        if p.plex_ids.lookup(uid) is .Some(id) {
+            existing.insert(id.clone())
+            if chosen.contains(id) { p.matches.insert(uid.clone()) }
+        }
+    }
+    p.managed = p.plex_ids.len()
+    p.matched = p.matches.len()
+    p.additions.clear()
+    p.estimate = 0
+    for track in p.collection {
+        if existing.contains(track.id) { continue }
+        p.additions.push(track.clone())
+        p.estimate = p.estimate.saturating_add(estimate(track))
+    }
+}
+
+fn pod_review(mut d:Desktop) {
+    if !d.core.loaded || !d.pod.writable || d.pod.token.is_empty() { return }
+    let name = d.pod.draft.trim()
+    if name != d.pod.name && (name.is_empty() || name.len() > 63 || name.contains("/") ||
+        name.contains(":") || name.contains("\0") || name.contains("\n") || name.contains("\r")) {
+        d.pod.message = "Use a short name without slashes, colons or line breaks."
+        return
+    }
+    d.pod.draft = name.clone()
+    let remove:Vec<str> = []
+    for id in d.core.chosen.items_view() { remove.push(id.clone()) }
+    if remove.is_empty() && name == d.pod.name {
+        d.pod.message = "Change the name or select songs to remove first."
+        return
+    }
+    d.pod.review = .Some(PodChange { token:d.pod.token.clone(),remove:move remove,
+        name:if name == d.pod.name { "" } else { name.clone() } })
+    d.pod.page = "Review"
+    d.pod.message = ""
+    d.pod.review_y = 0.0
+}
+
+fn pod_action(mut d:Desktop,action:str,arg:str) {
+    if action == "podExit" && pod_can_leave(d.pod) { d.pod.leave = true; return }
+    if action == "podStop" && pod_preparing(d.pod) { d.pod.cancelled = true; return }
+    if action == "podRetry" && pod_preparing(d.pod) && !d.pod.cancelled {
+        for job in mut d.pod.prep.pending {
+            if job.failed { job.failed = false; job.retry_at = 0; job.retries = 0 }
+        }
+        return
+    }
+    if d.pod.busy || d.pod.leave { return }
+    d.menu = .None
+    if action == "podCancel" || action == "podOverview" {
+        d.pod.page = "Overview"
+        d.pod.review = .None
+        d.pod.message = ""
+        return
+    }
+    if action == "podScroll" || action == "podGrip" {
+        if d.pod.page == "Add" || d.pod.page == "Review" {
+            let units = try { number(arg)? } catch { std.json.Bad { .. } => return }
+            if action == "podGrip" { d.pod.review_grip = units.to_f32()/64.0 }
+            else { d.pod.review_y = units.to_f32()/64.0 }
+        }
+        return
+    }
+    if d.pod.page == "Add" {
+        if action == "podCopy" && pod_can_add(d) && d.pod.estimate <= d.device.available {
+            d.pod.busy = true
+            d.pod.begin_copy = true
+            d.pod.prep = PodPrep {}
+            d.pod.message = "Preparing songs…"
+        }
+        return
+    }
+    if d.pod.page == "Review" {
+        if action == "podApply" && d.pod.writable && d.pod.review.is_some() {
+            d.pod.command = .Manage
+            d.pod.busy = true
+            d.pod.message = "Updating iPod… Keep it connected."
+        }
+        return
+    }
+    if d.pod.page == "Eject" {
+        if action == "podConfirmEject" {
+            d.pod.command = .Eject
+            d.pod.busy = true
+            d.pod.message = "Ejecting iPod…"
+        }
+        return
+    }
+    if action == "podEject" && !d.device.pending { d.pod.page = "Eject"; return }
+    if action == "podRefresh" {
+        d.pod.page = "Overview"
+        d.pod.command = .Library
+        d.pod.busy = true
+        d.pod.message = "Reading iPod…"
+        return
+    }
+    if !d.core.loaded { return }
+    if action == "podAdd" && pod_can_add(d) {
+        d.pod.page = "Add"
+        d.pod.review_y = 0.0
+        d.pod.message = if d.pod.estimate > d.device.available { "Not enough free space on the iPod." } else { "" }
+        return
+    }
+    if action == "podName" && d.pod.writable { d.pod.draft = arg.clone(); d.pod.message = ""; return }
+    if action == "podReview" { d.pod.page = "Overview"; pod_review(mut d); return }
+    if action == "podFilter" && d.pod.comparing && d.place.section == "Songs" {
+        d.pod.unmatched = !d.pod.unmatched
+        d.core.page = 0
+        d.place.y = 0.0
+        d.selected = ""
+        pod_render(mut d)
+        return
+    }
+    if action == "section" {
+        let sections:Vec<str> = ["Playlists","Artists","Albums","Songs","Genres","Collection"]
+        if !sections.contains(arg) { return }
+        d.pod.page = "Library"
+    }
+    if d.pod.page != "Library" { return }
+    let playback:Vec<str> = ["play","enqueue","playNext","next","previous","seek","pause","shuffleMode","repeat"]
+    if action == "playGroup" || action == "shuffleGroup" {
+        playback_action(mut d,if action == "playGroup" { "play" } else { "shuffle" },"0")
+    } else if playback.contains(action) {
+        if action == "play" { d.selected = arg.clone() }
+        playback_action(mut d,action,arg)
+    } else if action == "more" || action == "info" || action == "dismiss" || action == "select" {
+        preview_action(mut d,action,arg)
+    } else if action == "page" {
+        let page = try { number(arg)? } catch { std.json.Bad { .. } => return }
+        if page < d.model.pages {
+            d.core.page = page
+            d.place.y = 0.0
+            d.selected = ""
+            pod_render(mut d)
+        }
+    } else {
+        let selecting = action == "track" || action == "group" || action == "artist"
+        if selecting && !d.pod.writable { return }
+        if !selecting { d.core.page = 0 }
+        preview_action(mut d,action,arg)
+    }
+}
+
+fn pod_committing(p:PodState) -> bool {
+    p.running is .Manage || p.running is .Eject || p.command is .Manage || p.command is .Eject ||
+        p.running is .Add || p.command is .Add
+}
+
+fn pod_preparing(p:PodState) -> bool {
+    p.page == "Add" && p.busy && !pod_committing(p)
+}
+
+fn pod_can_add(d:Desktop) -> bool {
+    d.pod.comparing && d.core.loaded && d.pod.writable && !d.device.pending && !d.pod.token.is_empty() &&
+        d.pod.wanted == d.pod.collection.len() && !d.pod.additions.is_empty() &&
+        d.core.chosen.is_empty() && d.pod.draft == d.pod.name
+}

@@ -1,0 +1,220 @@
+namespace plexcatalog
+
+// The handle borrows one native request for this call. Only the calling
+// thread consumes completions; callbacks never enter Blood.
+extern service Routes {
+    fn now() -> f64 = "plex_route_now";
+    fn start(handle: u64, index: u64, timeout: f64) = "plex_route_start";
+    fn receiving(handle: u64) -> bool = "plex_route_receiving";
+    fn take(handle: u64, timeout: f64) -> bool = "plex_route_take";
+    fn cancel(handle: u64) = "plex_route_cancel";
+    fn send(handle: u64, index: u64, timeout: f64, resize: bool, range: bool, width: u64) = "plex_route_send";
+    fn discard(handle: u64) = "plex_audio_discard";
+    fn pause(seconds: f64) = "plex_audio_pause";
+    fn elapsed(handle: u64) -> f64 = "plex_audio_elapsed";
+    fn received(handle: u64) -> i64 = "plex_audio_received";
+    fn wait_audio(handle: u64, seconds: f64) -> bool = "plex_audio_wait";
+    fn finish_audio(handle: u64, accept: bool) = "plex_audio_finish";
+    fn status(handle: u64) -> i64 = "plex_route_status";
+    fn body(handle: u64) -> bool = "plex_route_body";
+    fn decode(handle: u64) -> bool = "plex_route_decode";
+    fn skipped(status: i64) = "plex_route_skipped";
+    fn failed(status: i64, invalid_image: bool) = "plex_route_failed";
+}
+
+@derive(Copy)
+struct Race {
+    active: u64 = 0, next: u64 = 0, last: f64 = 0.0, failure: i64 = 0
+}
+
+fn completed(mut race: Race, status: i64) -> bool {
+    race.active = race.active - 1
+    if status == 0 { return false }
+    race.failure = status
+    page_terminal(status, race.active)
+}
+
+// Only hedge read-only pages. The first successful completion wins, and
+// every exit (including authorization failures) cancels outstanding work.
+fn page_request(handle: u64, count: u64) needs { Routes, Plex } {
+    let deadline = Routes.now() + 10.0
+    let race = Race {}
+    while race.active > 0 || race.next < count {
+        let now = Routes.now()
+        if now >= deadline { break }
+        let left = count - race.next
+        let wake = page_start(race.last, deadline, race.active, left, Routes.receiving(handle))
+        // Drain queued replies before starting a hedge, even if the caller
+        // was descheduled while a completion arrived.
+        let wait = if wake > now { wake - now } else { 0.0 }
+        if race.active > 0 && Routes.take(handle, wait) {
+            if Routes.body(handle) || completed(mut race, Routes.status(handle)) { break }
+        } else if now >= wake {
+            if race.next == 1 { Plex.progress("Trying another secure Plex connection…") }
+            let timeout = page_timeout(deadline - now, race.active, left)
+            Routes.start(handle, race.next, timeout)
+            race.last = now
+            race.active = race.active + 1
+            race.next = race.next + 1
+        }
+    }
+    Routes.cancel(handle)
+    if !Routes.body(handle) { Routes.failed(race.failure, false) }
+}
+
+fn serial_timeout(download: bool, index: u64, count: u64) -> f64 {
+    if !download && index == 0 && count > 1 { 12.0 } else { 60.0 }
+}
+
+fn art_timeout(remaining: f64, last: bool) -> f64 {
+    if !last && remaining > 4.0 { 4.0 } else { remaining }
+}
+
+// One clock from the track lookup through all origins and range retries.
+fn audio_remaining(elapsed: f64) -> f64 { 240.0 - elapsed }
+
+fn await_audio(handle: u64, idle: f64) needs { Routes } {
+    let high = 0i64
+    let until = idle
+    while true {
+        let now = Routes.elapsed(handle)
+        let remaining = audio_remaining(now)
+        if remaining <= 0.0 { break }
+        let bytes = Routes.received(handle)
+        if bytes > high {
+            high = bytes
+            until = now + 15.0
+        }
+        if now >= until { break }
+        let wait = if remaining < 1.0 { remaining } else { 1.0 }
+        if until - now < wait { wait = until - now }
+        if Routes.wait_audio(handle, wait) {
+            Routes.finish_audio(handle, audio_remaining(Routes.elapsed(handle)) > 0.0)
+            return
+        }
+    }
+    Routes.finish_audio(handle, false)
+}
+
+// Limit time spent finding a responsive alternate. Once bytes arrive the
+// normal idle and overall limits apply, including subsequent segments.
+fn audio_request(handle: u64, count: u64) -> i64 needs { Routes } {
+    let search = 0.0
+    let interrupted = false
+    let failure = 0i64
+    for index in 0u64..count {
+        if index == 1 { search = Routes.elapsed(handle) + 8.0 }
+        let probing = index != 0
+        let range = false
+        let width = 0u64
+        let streak = 0u64
+        let retried = false
+        while true {
+            let now = Routes.elapsed(handle)
+            if audio_remaining(now) <= 0.0 { return -2 }
+            let idle = now + 5.0
+            if probing {
+                if now >= search { return -2 }
+                idle = now + 2.0
+                if idle > search { idle = search }
+            }
+            Routes.send(handle, index, 60.0, false, range, width)
+            await_audio(handle, idle)
+            let status = Routes.status(handle)
+            if Routes.body(handle) { return 200 }
+            if status >= 400 && status != 416 { failure = status }
+            if status == 206 {
+                // Probe larger transfers only after sustained success.
+                probing = false
+                streak = streak + 1
+                if streak == 4 && width < 2097152 {
+                    width = width * 2
+                    streak = 0
+                }
+                continue
+            }
+            if status == -2 || (status == 0 && !probing) {
+                interrupted = true
+                if status == -2 { probing = false }
+                if !range {
+                    if status == -2 && !retried {
+                        retried = true
+                        Routes.pause(0.15)
+                        continue
+                    }
+                    if status == -2 { Routes.pause(0.35) }
+                    range = true
+                    continue
+                }
+                if width == 0 && (status == -2 || retried) { width = 131072; continue }
+                if width > 16384 { width = width / 2; streak = 0; continue }
+            }
+            if !retryable(status) && !(range && status == 416) { return status }
+            break
+        }
+        Routes.discard(handle)
+    }
+    if interrupted { -2 } else { failure }
+}
+
+@derive(Copy) @repr(C)
+pub struct RouteOptions { browsing: bool, download: bool, optional: bool, thumbnail: bool, audio: bool }
+
+@export("plex_server_request")
+pub fn server_request(handle: u64, count: u64, options: RouteOptions) {
+    let RouteOptions { browsing, download, optional, thumbnail, audio } = options
+    provide { Routes, Plex } {
+        if download {
+            let result = audio_request(handle, count)
+            Routes.discard(handle)
+            if result != 200 { Routes.failed(result, false) }
+            return
+        }
+        if browsing && !download && !optional && !thumbnail {
+            page_request(handle, count)
+            return
+        }
+        let deadline = Routes.now() + 10.0
+        let resize = thumbnail
+        let index = 0u64
+        let status = 0i64
+        while index < count {
+            let timeout = serial_timeout(download, index, count)
+            if audio {
+                let started = Routes.elapsed(handle)
+                let remaining = if index == 0 { 5.0 - started } else { 13.0 - started }
+                if remaining <= 0.0 { status = -2; break }
+                if index > 0 && timeout > 2.0 { timeout = 2.0 }
+                if remaining < timeout { timeout = remaining }
+            }
+            if thumbnail {
+                timeout = art_timeout(deadline - Routes.now(), index + 1 == count)
+                if timeout <= 0.0 {
+                    status = 0
+                    break
+                }
+            }
+            Routes.send(handle, index, timeout, resize, false, 0)
+            status = Routes.status(handle)
+            let body = Routes.body(handle)
+            if body && (!thumbnail || Routes.decode(handle)) { return }
+            // Retry the same origin once, then keep using the original on
+            // alternate origins under the same thumbnail deadline.
+            if resize && original_art(status, body) {
+                resize = false
+                continue
+            }
+            if body {
+                Routes.failed(status, true)
+                return
+            }
+            if optional && skip_optional(status) {
+                Routes.skipped(status)
+                return
+            }
+            if !retryable(status) { break }
+            index = index + 1
+        }
+        Routes.failed(status, false)
+    }
+}

@@ -1,0 +1,107 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target="${POCKET_UI_TARGET:-$PWD/build/Pocket.app}"
+identity=${POCKET_SIGN_IDENTITY:--}
+root=$PWD
+check_target() {
+    if [[ "$target" != /*.app || -L "$target" ]]; then
+        echo 'Expected an absolute, non-symlink .app path.' >&2
+        exit 1
+    fi
+    if [[ -e "$target" ]]; then
+        local id
+        id=$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist" 2>/dev/null || true)
+        if [[ "$id" != local.pocket.blood-preview &&
+              ! ( "$target" == "$root/build/Pocket.app" && "$id" == local.pocket.plex-ipod ) ]]; then
+            echo 'Refusing to replace an unrelated app.' >&2
+            exit 1
+        fi
+        if ps -axo comm= | grep -Fx "$target/Contents/MacOS/Pocket" >/dev/null; then
+            echo 'Close Pocket before replacing it.' >&2
+            exit 1
+        fi
+    fi
+}
+check_target
+work=$(mktemp -d "${TMPDIR:-/tmp}/Pocket-ui.XXXXXXXX")
+cleanup() {
+    if [[ -e "$work/previous.app" && ! -e "$target" ]]; then
+        mv "$work/previous.app" "$target" || { echo "Original app retained in $work" >&2; return 1; }
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir -p "$work/src" build
+cp ui/package.{blood,lock} "$work/"
+# The root suite tests the AppKit entry and its helpers. Here test the Blood
+# window against the shared runtime without linking the AppKit entry point.
+for source in src/*.blood; do
+    [[ "$source" == *_tests.blood ]] || cp "$source" "$work/src/"
+done
+cp ui/src/*.blood "$work/src/"
+export MACOSX_DEPLOYMENT_TARGET=26.0
+app="$work/Pocket.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp native/Info.plist "$app/Contents/"
+plutil -replace CFBundleIdentifier -string local.pocket.blood-preview "$app/Contents/Info.plist"
+mkdir "$work/Pocket.iconset"
+clang -fobjc-arc native/Icon.m -framework AppKit -o "$work/icon"
+"$work/icon" "$work/master.png"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=""
+        if [[ $scale == 2 ]]; then suffix="@2x"; fi
+        sips -Z "$((size * scale))" "$work/master.png" \
+            --out "$work/Pocket.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+    done
+done
+iconutil -c icns "$work/Pocket.iconset" -o "$app/Contents/Resources/Pocket.icns"
+mkdir "$work/plex"
+clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit -framework IOKit ui/volumes.m -o "$app/Contents/MacOS/volumes"
+if [[ ${POCKET_USE_BUILT_DEVICE:-0} != 1 ]]; then device/build.sh; fi
+cp device/ipod device/bridge "$app/Contents/MacOS/"
+python3 device/deps.py bundle "$app/Contents"
+if [[ ! -x audio/ffmpeg || ! -x audio/ffprobe ]]; then sh audio/build-ffmpeg.sh; fi
+mkdir "$work/audio"
+cp -R audio/{src,package.blood} "$work/audio/"
+(cd "$work/audio" && blood build -o "$app/Contents/MacOS/convert")
+cp audio/{ffmpeg,ffprobe} "$app/Contents/MacOS/"
+cp -R audio/notices "$app/Contents/Resources/FFmpeg"
+install -m 644 audio/build-ffmpeg.sh "$app/Contents/Resources/FFmpeg/"
+cp -R plex/{src,build.sh,package.blood,main.m,worker.inc,stream.inc} "$work/plex/"
+sh "$work/plex/build.sh" --preview
+cp "$work/plex/plex" "$app/Contents/MacOS/"
+cd "$work"
+blood check
+if [[ ${POCKET_UI_TEST:-0} == 1 ]]; then
+    blood lint
+    blood test --release --guard
+fi
+blood build -o "$app/Contents/MacOS/Pocket"
+for file in "$app"/Contents/Frameworks/*.dylib "$app"/Contents/MacOS/*; do
+    [[ $(lipo -archs "$file") == arm64 ]] || { echo "Expected arm64: $file" >&2; exit 1; }
+    if [[ "$file" == "$app/Contents/MacOS/plex" ]]; then
+        codesign -fs "$identity" -i local.pocket.blood-preview.plex "$file"
+    else
+        codesign -fs "$identity" "$file"
+    fi
+done
+codesign -fs "$identity" "$app"
+codesign --verify --strict --deep "$app"
+cd "$root"
+if [[ ${1:-} == --release ]]; then
+    ditto -c -k --keepParent "$app" "$work/Pocket.zip"
+    zip -q -MM "$work/Pocket-sources.zip" \
+        audio/.build/ffmpeg-8.1.4.tar.xz audio/build-ffmpeg.sh \
+        device/.build/libgpod.tar.bz2 device/build.sh device/bridge.m device/deps.py \
+        device/package.blood device/platform.m device/src/*.blood
+fi
+check_target
+if [[ -e "$target" ]]; then
+    mv "$target" "$work/previous.app"
+fi
+mv "$app" "$target"
+if [[ ${1:-} == --release ]]; then
+    mv "$work/Pocket.zip" "$work/Pocket-sources.zip" build/
+fi

@@ -1,0 +1,191 @@
+namespace pocket
+
+priv fn selected_grid(n: u64) -> State {
+    let s = initial()
+    let base = sample().tracks[0].clone()
+    let tracks = Vec.with_capacity<Track>(n)
+    for i in 0..n {
+        let t = base.clone()
+        t.id = "song:$i"
+        t.albumId = "album:${i/10}"
+        t.albumArtist = "An artist with a long display name ${i/20}"
+        let _ = s.chosen.insert(t.id.clone())
+        tracks.push(move t)
+    }
+    let indices = remember(mut s,move tracks)
+    s.known.insert("known",move indices)
+    accept_page(mut s,Browse { section:"Albums",query:"",page:0,total:2,grid:true,
+        header:Node {}, rows:[Node { id:"known" },Node { kind:"album",albumId:"album:0",count:10 }],
+        tracks:[],back:"Albums" })
+    s
+}
+
+priv fn playlist_listing(count: u64) -> Browse {
+    Browse { section:"Playlists",query:"",page:0,total:1,grid:true,header:Node {},
+        rows:[Node { id:"known",kind:"playlist",count }],tracks:[],back:"Playlists" }
+}
+
+test "a changed playlist count invalidates membership even after returning to the old count" {
+    let s = selected_grid(10)
+    accept_page(mut s,playlist_listing(10))
+    assert screen(s).rows[0].mark == 1
+    // Sparse grid updates in the preview do not go through accept_page.
+    s.remote = .Some(playlist_listing(11))
+    assert screen(s).rows[0].mark != 1
+    accept_page(mut s,playlist_listing(11))
+    assert !s.known.contains("known")
+    accept_page(mut s,playlist_listing(10))
+    assert screen(s).rows[0].mark != 1
+    assert s.chosen.len() == 10
+}
+
+test "partial detail drops old membership and complete detail uses the new ordered entries" {
+    let s = selected_grid(2)
+    let t = s.lib.tracks[0].clone()
+    let other = t.clone()
+    other.id = "replacement"
+    let p = Browse { section:"Playlists",query:"",page:0,total:2,grid:false,
+        header:Node { kind:"playlist",id:"known",count:3 },rows:[],
+        tracks:[other.clone()],back:"Playlists" }
+    accept_page(mut s,p.clone())
+    assert !s.known.contains("known") && screen(s).header.mark != 1
+    p.tracks = [t.clone(),move other]
+    accept_page(mut s,p.clone())
+    assert screen(s).header.mark == 2
+    p.tracks = [t.clone(),move t]
+    accept_page(mut s,move p)
+    assert screen(s).header.mark == 1
+    assert s.results.len() == 2 && s.results[0] == s.results[1]
+    accept_page(mut s,playlist_listing(0))
+    assert screen(s).rows[0].mark == 1
+    invalidate_memberships(mut s)
+    accept_page(mut s,playlist_listing(2))
+    assert screen(s).rows[0].mark == 0 && s.chosen.len() == 2
+}
+
+test "failed AppKit saves prevent review of additions, updates and removals until retry succeeds" {
+    let s = selected_grid(1)
+    let d = Device { mount:"/test",ids:[],free:std.u64.MAX,unmanaged:0,token:"test" }
+    assert s.persistence == .Missing && !can_review(s.persistence,1)
+    s.persistence = save_result(0)
+    let add = plan(s,d)
+    assert add.additions == 1 && !can_review(s.persistence,add.removals)
+    let old = s.lib.tracks[0].clone()
+    old.title = "Previous title"
+    d.ids = [old.id.clone()]
+    d.metadata = [move old]
+    let update = plan(s,d)
+    assert update.update.len() == 1 && !can_review(s.persistence,update.removals)
+    d.ids.push("obsolete")
+    let remove = plan(s,d)
+    assert remove.removals == 1 && !can_review(s.persistence,remove.removals)
+    s.persistence = save_result(-1)
+    assert !can_review(s.persistence,0)
+    s.persistence = save_result(1)
+    assert can_review(s.persistence,0) && can_review(s.persistence,1)
+}
+
+test "render allocations stay independent of selected track count" {
+    let s = selected_grid(2000)
+    assert screen(s).rows[0].mark == 1
+    let allocs = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    let copies = std.perf.buffer_copies()
+    let model = screen(s)
+    let delta = std.perf.heap_allocs()-allocs
+    let size = std.perf.heap_bytes()-bytes
+    let copied = std.perf.buffer_copies()-copies
+    // Allow small changes to the screen and summary, but no membership
+    // vector (16 KiB) or per-track key construction on a warm render.
+    assert delta < 16
+    assert size < 4096
+    assert copied == 0
+    assert model.rows[1].mark == 1
+}
+
+priv fn assert_totals(s: State) needs { std.test.Asserts } {
+    let fresh = selection_totals(s.lib,s.chosen.ids)
+    let .Some(cached) = s.chosen.totals else { assert false; return }
+    assert cached.bytes == fresh.bytes
+    assert cached.counts.len() == fresh.counts.len()
+    for key in fresh.counts.keys_view() {
+        assert cached.counts.lookup(key) == fresh.counts.lookup(key)
+    }
+}
+
+test "selection totals follow duplicate toggles and same-size metadata changes" {
+    let s = selected_grid(20)
+    toggle(s.lib,mut s.chosen,[0,0,1])
+    assert s.chosen.len() == 18 && screen(s).rows[1].mark == 2
+    assert_totals(s)
+    toggle(s.lib,mut s.chosen,[0,0,1,2])
+    assert s.chosen.len() == 20 && screen(s).rows[1].mark == 1
+    assert_totals(s)
+    let t = s.lib.tracks[0].clone()
+    t.albumId = "new"
+    t.albumArtist = ""
+    t.artist = "Other artist"
+    t.genre = "Other genre"
+    t.duration = 600000
+    let _ = remember(mut s,[t.clone(),move t])
+    assert screen(s).rows[1].mark == 2
+    assert_totals(s)
+    let .Some(totals) = s.chosen.totals else { assert false; return }
+    assert totals.counts.lookup("artist:Other artist") == .Some(1)
+    assert totals.counts.lookup("genre:Other genre") == .Some(1)
+    assert totals.bytes == 19 * estimate(s.lib.tracks[1]) + estimate(s.lib.tracks[0])
+}
+
+test "restored ids resolve in later batches and catalog replacement drops stale memberships" {
+    let s = initial()
+    let t = sample().tracks[0].clone()
+    assert s.chosen.insert(t.id.clone())
+    assert !s.chosen.insert(t.id.clone())
+    let _ = remember(mut s,[])
+    assert screen(s).summary.contains("0 MB")
+    let _ = remember(mut s,[t.clone()])
+    assert screen(s).summary.contains("5 MB")
+    assert_totals(s)
+    s.known.insert("album",[0])
+    let catalog = sample()
+    catalog.tracks[0].duration = 1000000
+    let _ = install_catalog(mut s,move catalog)
+    assert s.known.is_empty()
+    assert screen(s).summary.contains("32 MB")
+    assert_totals(s)
+}
+
+test "corrupt durations cannot overflow a screen or sync plan and corrected totals recover" {
+    let s = selected_grid(3)
+    let t = s.lib.tracks[0].clone()
+    t.duration = std.i32.MAX.to_u64()
+    assert estimate(t) == 68719626704
+    t.duration += 1
+    assert estimate(t) == std.u64.MAX
+    let other = s.lib.tracks[1].clone()
+    other.duration = std.u64.MAX
+    let _ = remember(mut s,[move t,move other])
+    let d = Device { mount:"/test",ids:[],free:std.u64.MAX,unmanaged:0,token:"" }
+    assert plan(s,d).bytes == std.u64.MAX
+    assert screen(s).summary.contains("Size unavailable")
+    toggle(s.lib,mut s.chosen,[0])
+    assert_totals(s)
+    assert screen(s).summary.contains("Size unavailable")
+    let fixed = s.lib.tracks[1].clone()
+    fixed.duration = 180000
+    let _ = remember(mut s,[move fixed])
+    assert_totals(s)
+    assert plan(s,d).bytes == 11820000
+    assert screen(s).summary.contains("11 MB")
+}
+
+test "oversized cached page metadata cannot overflow either host's grid geometry" {
+    let s = initial()
+    accept_page(mut s,Browse { section:"Albums",query:"",page:std.u64.MAX,total:std.u64.MAX,
+        grid:true,header:Node {},rows:[Node { slot:std.u64.MAX }],tracks:[],back:"Albums" })
+    let model = screen(s)
+    assert model.total == std.i32.MAX.to_u64()
+    assert model.page == model.pages-1
+    assert model.rows[0].slot == 0
+    assert compose(model,true,915).height > 0
+}

@@ -1,0 +1,141 @@
+namespace pocket
+
+fn browse_limit(is_grid: bool) -> u64 { if is_grid { 48 } else { 100 } }
+
+@repr(C) @derive(Copy)
+pub struct BrowseRequest { grid: u64, offset: u64, limit: u64 }
+
+fn browse_request(kind: str, page: u64) -> BrowseRequest {
+    let cards = match kind {
+        "albums" | "artists" | "artist" | "genres" | "playlists" => true,
+        _ => false,
+    }
+    let limit = browse_limit(cards)
+    // A zero limit rejects unrepresentable Plex offsets before dispatch.
+    if !cards && page > std.i32.MAX.to_u64()/limit {
+        return BrowseRequest { grid:0, offset:0, limit:0 }
+    }
+    BrowseRequest { grid: if cards { 1 } else { 0 }, offset: if cards { 0 } else { page*limit }, limit }
+}
+
+@repr(C) @derive(Copy)
+pub struct GridSlots { first: u64, end: u64 }
+
+fn grid_boundary(row: f64, columns: u64, total: u64, round_up: bool) -> u64 {
+    if !(row > 0.0) { return 0 }
+    if row >= std.u64.MAX.to_f64() { return total }
+    let index = row.to_u64()
+    if round_up && index.to_f64() < row { index = index.saturating_add(1) }
+    if index > total/columns { return total }
+    index*columns
+}
+
+// A row touching only the bottom edge is outside the half-open viewport.
+fn grid_slots(top: f64, stride: f64, columns: u64, total: u64, y: f64, height: f64) -> GridSlots {
+    if columns == 0 || stride <= 0.0 || height <= 0.0 || total == 0 {
+        return GridSlots { first:0, end:0 }
+    }
+    let first = grid_boundary((y-top)/stride,columns,total,false)
+    let end = grid_boundary((y+height-top)/stride,columns,total,true)
+    GridSlots { first, end:std.num.max(first,end) }
+}
+
+fn grid_offset(slot: u64) -> u64 {
+    let limit = browse_limit(true)
+    slot/limit*limit
+}
+
+fn missing_grid_page(slots: GridSlots, unavailable: [u64]) -> Option<u64> {
+    if slots.first >= slots.end { return .None }
+    let offset = grid_offset(slots.first)
+    // NSIndexSet supplies sorted offsets of loaded and failed pages.
+    for skip in unavailable {
+        if skip > offset || offset >= slots.end { break }
+        if skip == offset { offset = offset.saturating_add(browse_limit(true)) }
+    }
+    if offset < slots.end { .Some(offset) } else { .None }
+}
+
+// Prefer a direct jump to any visible gap over prefetching either neighbor.
+// The total is never a valid offset, so it also signals no change in request.
+fn grid_target(top: f64, stride: f64, columns: u64, total: u64, y: f64, height: f64,
+                   unavailable: [u64], pending: u64) -> u64 {
+    let visible = grid_slots(top,stride,columns,total,y,height)
+    let nearby = grid_slots(top,stride,columns,total,y-height,height*3.0)
+    let target = missing_grid_page(visible,unavailable) ?? (missing_grid_page(nearby,unavailable) ?? total)
+    if target == pending { total } else { target }
+}
+
+fn grid_count(offset: u64, total: u64, rows: u64) -> u64 {
+    if offset >= total { return 0 }
+    std.num.min(rows,std.num.min(browse_limit(true),total-offset))
+}
+
+// Bound the size of each screen crossing the AppKit bridge. Keep page zero
+// (the initial rows use implicit slots), plus pages nearest the new viewport.
+fn grid_evict(pages: [u64], target: u64, visible: u64) -> u64 {
+    // Grid pages hold 48 items, divisible by the three viewport widths.
+    let budget = std.num.max(6u64,4 + visible/(browse_limit(true)/3))
+    if pages.len <= budget { return 0 }
+    let farthest = 0u64
+    let distance = 0u64
+    for p in pages {
+        if p == 0 || p == target { continue }
+        let delta = if p < target { target-p } else { p-target }
+        if delta > distance { distance = delta; farthest = p }
+    }
+    farthest
+}
+
+@export("pocket_grid_evict")
+pub fn export_grid_evict(pages:[u64], target:u64, visible:u64) -> u64 {
+    grid_evict(pages,target,visible)
+}
+
+@export("pocket_browse_request")
+pub fn export_browse_request(kind: [u8], page: u64) -> BrowseRequest {
+    browse_request(std.text.from_utf8_lossy(kind),page)
+}
+
+@export("pocket_grid_slots")
+pub fn export_grid_slots(top: f64, stride: f64, columns: u64, total: u64, y: f64, height: f64) -> GridSlots {
+    grid_slots(top,stride,columns,total,y,height)
+}
+
+@export("pocket_grid_offset")
+pub fn export_grid_offset(slot: u64) -> u64 { grid_offset(slot) }
+
+@export("pocket_grid_target")
+pub fn export_grid_target(top: f64, stride: f64, columns: u64, total: u64, y: f64, height: f64,
+                          unavailable: [u64], pending: u64) -> u64 {
+    grid_target(top,stride,columns,total,y,height,unavailable,pending)
+}
+
+@export("pocket_grid_count")
+pub fn export_grid_count(offset: u64, total: u64, rows: u64) -> u64 {
+    grid_count(offset,total,rows)
+}
+
+// AppKit performs these effects and retains the page and scroll snapshots.
+// Row arguments index the sparse response array, never absolute grid slots.
+@repr(C, u32) @derive(Copy)
+pub enum BrowseRoute { Forward, Ignore, Section, Search, Page, Open, Back, SelectRow, SelectHeader, PlayHeader }
+
+fn browse_route(action: str, index: u64, rows: u64, depth: u64, cards: bool, tracks: u64, total: u64) -> BrowseRoute {
+    match action {
+        "section" => .Section,
+        "search" => .Search,
+        "page" => if cards { .Ignore } else { .Page },
+        "open" => if cards && index < rows { .Open } else { .Ignore },
+        "back" => if depth > 0 { .Back } else { .Forward },
+        "group" if cards => if index < rows { .SelectRow } else { .Ignore },
+        "group" | "artist" => if depth > 0 { .SelectHeader } else { .Ignore },
+        "play" | "shuffle" if depth > 0 && (cards || tracks != total) => .PlayHeader,
+        _ => .Forward,
+    }
+}
+
+@export("pocket_browse_route")
+pub fn export_browse_route(action: [u8], index: u64, rows: u64, depth: u64, cards: u64, tracks: u64, total: u64) -> BrowseRoute {
+    browse_route(std.text.from_utf8_lossy(action),index,rows,depth,cards != 0,tracks,total)
+}

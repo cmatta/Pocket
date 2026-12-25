@@ -1,0 +1,14 @@
+Package {
+    caps: [.Fs, .Process, .Env, .Stdio, .Scheduler]
+    name: "ipodsync"
+    entry: "ipodsync.main"
+    ffi: Ffi {
+        symbols: ["ipod_*", "sync"]
+        macos: Link {
+            c_sources: ["platform.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Foundation", "IOKit"]
+        }
+    }
+    toolchain: "0.0.22"
+}

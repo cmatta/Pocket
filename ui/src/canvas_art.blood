@@ -1,0 +1,29 @@
+namespace pocket
+
+fn canvas_rgb(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb,1.0) }
+
+fn sleeve_shape(mut v: ui.View<UiMsg>, d: f32, x: f32, y: f32, w: f32, h: f32, r: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at:ui.Rect { x:x*d,y:y*d,w:w*d,h:h*d }, radius:r*d, fill:ink
+    })
+}
+
+fn sleeve_disc(mut v: ui.View<UiMsg>, d: f32, x: f32, y: f32, r: f32, ink: ui.Color) {
+    sleeve_shape(mut v,d,x-r,y-r,r*2.0,r*2.0,r,ink)
+}
+
+fn draw_sleeve(mut v: ui.View<UiMsg>, row: Row, d: f32, portrait: bool, covers:Covers = Covers {}) {
+    let radius = if portrait { d*0.5 } else { std.num.min(9.0f32,d*0.09) }
+    if cached_cover(covers,row.art) is .Some(cover) {
+        let style = v.style(ui.Style { radius,shadow_alpha:0.1,shadow_dy:2.0,shadow_blur:5.0,clip_children:true })
+        v.stack("sleeve",ui.Box { w:.Fixed(d),h:.Fixed(d),style }) { mut v =>
+            v.image("thumbnail",ui.Size { w:d,h:d },cover.image)
+        }
+        return
+    }
+    let tile = v.style(ui.Style { radius,bg:.Some(canvas_rgb(0xeaeaf0)) })
+    v.stack("sleeve",ui.Box { w:.Fixed(d),h:.Fixed(d),style:tile }) { mut v =>
+        v.system_symbol("missing",if portrait { "person.fill" } else { "music.note" },
+            d,d*0.4,1u8,.Color { color:canvas_rgb(0xaaaab2) })
+    }
+}

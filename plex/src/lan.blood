@@ -1,0 +1,28 @@
+namespace plexcatalog
+
+// 1 = directly attached IPv4 network, 2 = other private IPv4 address,
+// 0 = unclassified (including custom DNS names and IPv6). Never invent an
+// origin. Preserve the last working route first when no subnet matches.
+// For audio, index zero is the origin that just served this track's
+// metadata. Retry there if local; a new lookup can rediscover a route.
+@export("plex_audio_routes")
+pub fn audio_routes(kinds:[u8]) -> u64 {
+    if !kinds.is_empty() && kinds[0] == 1 { 1 } else { kinds.len() }
+}
+
+@export("plex_lan_order")
+pub fn lan_order(kinds:[u8],mut order:[u64]) -> bool {
+    if kinds.len() != order.len() { return false }
+    let next = 0u64
+    for i in 0..kinds.len() {
+        if kinds[i] == 1 { order[next] = i; next = next+1 }
+    }
+    let start = if next == 0 && !kinds.is_empty() { 1u64 } else { 0u64 }
+    if start == 1 { order[0] = 0; next = 1 }
+    for kind in [0u8,2u8] {
+        for i in start..kinds.len() {
+            if kinds[i] == kind { order[next] = i; next = next+1 }
+        }
+    }
+    next == kinds.len()
+}

@@ -1,0 +1,104 @@
+namespace pocket
+
+test "album details share the transfer row only when the summary fits" {
+    let d = preview_state()
+    preview_action(mut d,"open","0")
+    d.model.release = "1983-07-25"
+    d.model.copyright = ""
+    assert album_notes(d,915.0) == .Inline
+    d.transfer = TransferDisplay { total:9 }
+    d.copy_status = "2 of 9 staged"
+    assert album_notes(d,695.0) == .Inline && album_notes(d,915.0) == .BesideTransfer
+    assert library_max_scroll(d.model,915.0,250.0)-library_scroll_limit(d.model,915.0,250.0,.BesideTransfer) == 60.0
+    d.model.copyright = "Label"
+    assert album_footer_height(d.model,.BesideTransfer) == 40.0
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:660.0,y:620.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:660.0,y:620.0 },desktop_draw,route_desktop)
+    assert d.pod.enter
+}
+
+test "resume waits only for missing audio and reuses a later song's artwork" {
+    let p = PodState {}
+    p.prep.pending = [
+        PrepDownload { started:0,audio:0,cover_index:0,deferred:true },
+        PrepDownload { started:0,audio:0,cover_index:1,path:"ready-1.m4a" }
+    ]
+    p.prep.covers.insert("cover",1)
+    assert copy_counts(p).downloaded == 1 && copy_counts(p).converted == 1
+    assert prep_slot(p.prep,1).is_none() && !waiting_for_plex(p.prep,20000)
+    let next = 41u64
+    assert prep_request(mut p.prep,0,"cover",mut next,100)
+    assert next == 42 && p.prep.pending[0].cover_index == 1
+    assert !waiting_for_plex(p.prep,15099) && waiting_for_plex(p.prep,15100)
+    assert prep_reply(mut p.prep,Envelope { id:41,ok:true })
+    assert !waiting_for_plex(p.prep,20000) && prep_slot(p.prep,1) == .Some(0)
+}
+
+test "transfer artwork uses the original iPod Video finish and falls back for unknown models" {
+    for model in ["MA444","MA448"] { assert pod_finish_color(model) == .White }
+    for model in ["MA446","MA450"] { assert pod_finish_color(model) == .Black }
+    assert pod_finish_color("MA664") == .U2
+    assert pod_finish_color("") == .Neutral && pod_finish_color("iPod") == .Neutral
+    let p = PodState { model:"MA446",name:"White iPod" }
+    assert transfer_display(p).finish == .Black
+    p.running = .Add
+    assert transfer_display(p).finish == .Black
+}
+
+test "the transfer panel leaves the player controls active while searching" {
+    let d = preview_state()
+    d.transfer = TransferDisplay { total:10,counts:CopyCounts { downloaded:6,converted:4,moved:2 } }
+    d.copy_status = "2 of 10 staged"
+    desktop_action(mut d,"find","a")
+    let w = ui.Scene.open<UiMsg>(4096,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    for frame in 0..3 {
+        d.transfer_tick = frame*240
+        w.invalidate()
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    }
+    w.input_with(mut d,.Down { x:401.0,y:522.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:401.0,y:522.0 },desktop_draw,route_desktop)
+    assert d.core.repeat == "song" && showing_results(d.find) && d.transfer.counts.moved == 2
+    assert !d.pod.enter
+    w.input_with(mut d,.Down { x:550.0,y:431.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:550.0,y:431.0 },desktop_draw,route_desktop)
+    assert d.pod.enter && showing_results(d.find)
+}
+
+test "copy progress keeps Cancel Copy reachable at minimum window size" {
+    let d = test_pod(true)
+    d.pod.page = "Add"
+    d.pod.busy = true
+    d.pod.additions.push(d.core.lib.tracks[0].clone())
+    let w = ui.Scene.open<UiMsg>(1024,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:300.0,y:525.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:300.0,y:525.0 },desktop_draw,route_desktop)
+    assert d.pod.cancelled
+}
+
+test "copy counts include out-of-order completions and stay full during finalization" {
+    let p = PodState { page:"Add",busy:true }
+    for i in 0..4 { p.additions.push(sample().tracks[i].clone()) }
+    p.prep.ready.push(addition_row(p.additions[0],"",0))
+    p.prep.staged = 1
+    p.prep.pending = [
+        PrepDownload { started:0,audio:5,cover_index:1 },
+        PrepDownload { started:0,audio:0,cover_index:2,path:"converted.m4a" },
+        PrepDownload { started:0,audio:0,cover_index:3,artwork:6 }
+    ]
+    let active = copy_counts(p)
+    assert active.downloaded == 3 && active.converted == 2 && active.moved == 1
+    p.command = .Add
+    p.prep = PodPrep {}
+    let finalizing = copy_counts(p)
+    assert finalizing.downloaded == 4 && finalizing.converted == 4 && finalizing.moved == 4
+}

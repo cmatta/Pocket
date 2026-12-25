@@ -1,0 +1,220 @@
+namespace pocket
+
+extern service DeckAudio {
+    fn url(allocator: Option<std.ffi.Ptr<()>>, path: [u8], directory: u8) -> Option<std.ffi.Ptr<()>> = "CFURLCreateFromFileSystemRepresentation";
+    fn free_url(url: std.ffi.Ptr<()>) = "CFRelease";
+    @objc_class("AVAudioPlayer") fn players() -> std.ffi.Ptr<()>;
+    @objc("alloc") fn alloc(cls: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("initWithContentsOfURL:error:") fn open(player: std.ffi.Ptr<()>, url: std.ffi.Ptr<()>, error: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>>;
+    @objc("duration") fn length(player: std.ffi.Ptr<()>) -> f64;
+    @objc("currentTime") fn time(player: std.ffi.Ptr<()>) -> f64;
+    @objc("setCurrentTime:") fn seek(player: std.ffi.Ptr<()>, seconds: f64);
+    @objc("setNumberOfLoops:") fn loops(player: std.ffi.Ptr<()>, count:i64);
+    @objc("isPlaying") fn playing(player: std.ffi.Ptr<()>) -> bool;
+    @objc("play") fn play(player: std.ffi.Ptr<()>) -> bool;
+    @objc("pause") fn pause(player: std.ffi.Ptr<()>);
+    @objc("stop") fn stop(player: std.ffi.Ptr<()>);
+    @objc("release") fn release(player: std.ffi.Ptr<()>);
+}
+
+// The desktop owns one player. Stop before removing the local file or quitting.
+pub struct Deck {
+    priv player: Option<std.ffi.Ptr<()>> = .None,
+    priv track: Option<Track> = .None,
+    playing: bool = false, elapsed: u64 = 0, total: u64 = 0, looping:bool = false
+}
+
+fn Deck.set_loop(mut d:Deck,enabled:bool) needs { DeckAudio } {
+    if d.looping == enabled { return }
+    if d.player is .Some(p) {
+        DeckAudio.loops(p,if enabled { -1i64 } else { 0i64 })
+        d.looping = enabled
+    }
+}
+
+pub fn Deck.stop(mut d: Deck) needs { DeckAudio } {
+    if d.player is .Some(p) {
+        DeckAudio.stop(p)
+        DeckAudio.release(p)
+    }
+    d.player = .None
+    d.looping = false
+    d.track = .None
+    d.playing = false
+    d.elapsed = 0
+    d.total = 0
+}
+
+fn Deck.loading(mut d: Deck, track: Track, autoplay: bool) {
+    d.track = .Some(track.clone())
+    d.playing = autoplay
+}
+
+pub fn Deck.start(mut d: Deck, path: str, track: Track, autoplay: bool = true) -> bool needs { DeckAudio } {
+    d.stop()
+    if path.is_empty() || path.contains("\0") { return false }
+    let .Some(url) = DeckAudio.url(.None,path,0) else { return false }
+    let result = DeckAudio.open(DeckAudio.alloc(DeckAudio.players()),url,.None)
+    DeckAudio.free_url(url)
+    let .Some(p) = result else { return false }
+    let ms = (DeckAudio.length(p)*1000.0).to_u64()
+    if ms == 0 || (autoplay && !DeckAudio.play(p)) {
+        DeckAudio.release(p)
+        return false
+    }
+    d.player = .Some(p)
+    d.track = .Some(track.clone())
+    d.playing = autoplay
+    d.total = ms
+    true
+}
+
+pub fn Deck.play(mut d: Deck) -> bool needs { DeckAudio } {
+    let .Some(p) = d.player else { return false }
+    if d.elapsed >= d.total { DeckAudio.seek(p,0.0); d.elapsed = 0 }
+    d.playing = DeckAudio.play(p)
+    d.playing
+}
+
+pub fn Deck.pause(mut d: Deck) needs { DeckAudio } {
+    let .Some(p) = d.player else { return }
+    DeckAudio.pause(p)
+    d.elapsed = (DeckAudio.time(p)*1000.0).to_u64()
+    d.playing = false
+}
+
+// The seek action carries absolute milliseconds.
+pub fn Deck.seek(mut d: Deck, ms: u64) needs { DeckAudio } {
+    let .Some(p) = d.player else { return }
+    d.elapsed = std.num.min(ms,d.total)
+    DeckAudio.seek(p,d.elapsed.to_f64()/1000.0)
+}
+
+@derive(Copy)
+enum DeckTick { Steady, Ended, Interrupted }
+
+fn Deck.observe(mut d: Deck, running: bool, ms: u64) -> DeckTick {
+    if !d.playing { return .Steady }
+    d.playing = running
+    // AVAudioPlayer can reset currentTime to zero after reaching duration.
+    // Keep the last sample on reset; a stopped transport alone proves nothing.
+    if running || ms != 0 { d.elapsed = std.num.min(ms,d.total) }
+    if running { return .Steady }
+    if d.total > 0 && d.elapsed == d.total { return .Ended }
+    .Interrupted
+}
+
+fn Deck.tick(mut d: Deck) -> DeckTick needs { DeckAudio } {
+    if !d.playing { return .Steady }
+    let .Some(p) = d.player else { return .Steady }
+    let running = DeckAudio.playing(p)
+    let ms = (DeckAudio.time(p)*1000.0).to_u64()
+    let result = d.observe(running,ms)
+    if result is .Interrupted && ms == 0 && d.elapsed > 0 {
+        DeckAudio.seek(p,d.elapsed.to_f64()/1000.0)
+    }
+    result
+}
+
+@derive(Copy)
+enum DeckButtonState { Disabled, Normal, Selected }
+
+fn deck_button(mut v: ui.View<UiMsg>, action: str, label: str, symbol: str, pt: f32, state:DeckButtonState = .Normal) {
+    let enabled = !(state is .Disabled)
+    let selected = state is .Selected
+    let ink = canvas_rgb(if selected { 0x006aff } else if enabled { 0x26262b } else { 0xaaaab1 })
+    v.stack(action,ui.Box { w:.Fixed(40.0),h:.Fixed(40.0) }) { mut v =>
+        if selected { sleeve_disc(mut v,1.0,20.0,20.0,18.0,canvas_rgb(0xe3edff)) }
+        v.system_symbol("icon",symbol,40.0,pt,1u8,.Color { color:ink })
+        if enabled {
+            let hit = v.style(ui.Style { radius:20.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                hover_bg:.Some(ui.Color.from_rgb(0x25252b,0.06)),pressed_bg:.Some(ui.Color.from_rgb(0x25252b,0.14)) })
+            v.button_box("hit",label,.Fill,.Fill,hit,.Action(action.clone(),""))
+        }
+    }
+}
+
+fn deck_timeline(d: Deck, mut v: ui.View<UiMsg>, width: f32) {
+    let bar = width-100.0
+    let total = d.total
+    let pos = if total == 0 { 0.0f32 } else { std.num.min(d.elapsed,total).to_f32()/total.to_f32() }
+    v.row("timeline",ui.Box { h:.Fixed(20.0),align:.Center,gap:6.0 }) { mut v =>
+        canvas_label(mut v,"elapsed",duration(d.elapsed),44.0,20.0,11.0,ui.FACE_TABULAR_MONO,0x68686f,.Right)
+        v.stack("scrub",ui.Box { w:.Fixed(bar),h:.Fixed(20.0) }) { mut v =>
+            sleeve_shape(mut v,1.0,0.0,8.0,bar,4.0,2.0,canvas_rgb(0xd9d9df))
+            if total > 0 {
+                sleeve_shape(mut v,1.0,0.0,8.0,bar*pos,4.0,2.0,canvas_rgb(0xe92449))
+                sleeve_disc(mut v,1.0,bar*pos,10.0,4.0,canvas_rgb(0xe92449))
+            }
+        }
+        if total > 0 {
+            v.on_input() { move ev =>
+                match ev.kind {
+                    .Down { button:.Left,.. } => .Take,
+                    .Up { button:.Left } => {
+                        let fraction = std.num.min(1.0f32,ev.x.max(0.0)/bar)
+                        .Send(.Action("seek","${(fraction*total.to_f32()).to_u64()}"))
+                    },
+                    _ => .Pass,
+                }
+            }
+        }
+        canvas_label(mut v,"duration",duration(total),44.0,20.0,11.0,ui.FACE_TABULAR_MONO,0x68686f)
+    }
+}
+
+pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summary: str, shuffled:bool, repeat:str, covers:Covers) {
+    let active = d.track.is_some()
+    let wide = width >= 660.0
+    let cover = width >= 472.0
+    let pad = if cover { 16.0f32 } else { 4.0f32 }
+    let detail = if wide { std.num.min(240.0f32,width*0.26) } else { 0.0f32 }
+    let center = (width-200.0-3.0*pad-detail-if cover { 60.0f32 } else { 0.0f32 }).max(64.0)
+    let base = v.style(ui.Style { bg:.Some(canvas_rgb(0xf8f8fa)) })
+    let rule = v.style(ui.Style { bg:.Some(canvas_rgb(0xe4e4e9)) })
+    v.col("deck",ui.Box { h:.Fixed(76.0),style:base }) { mut v =>
+        v.rect("rule",ui.Box { h:.Fixed(1.0),style:rule })
+        v.row("player",ui.Box { h:.Fixed(75.0),align:.Center,pad:ui.Insets.xy(pad,0.0) }) { mut v =>
+            let skip:DeckButtonState = if active { .Normal } else { .Disabled }
+            deck_button(mut v,"previous","Previous track","backward.fill",17.0,skip)
+            deck_button(mut v,"pause",if d.playing { "Pause" } else { "Play" },
+                if d.playing { "pause.fill" } else { "play.fill" },22.0)
+            deck_button(mut v,"next","Next track","forward.fill",17.0,skip)
+            deck_button(mut v,"shuffleMode",if shuffled { "Shuffle On" } else { "Shuffle Off" },"shuffle",16.0,
+                if shuffled { .Selected } else { .Normal })
+            let mode = match repeat { "song" => "Repeat One", "all" => "Repeat All", _ => "Repeat Off" }
+            deck_button(mut v,"repeat",mode,if repeat == "song" { "repeat.1" } else { "repeat" },16.0,
+                if repeat == "off" { .Normal } else { .Selected })
+            v.spacer("gap",.Fixed(pad),.Fixed(1.0))
+            if cover {
+                if d.track is .Some(t) {
+                    draw_sleeve(mut v,Row { title:t.title.clone(),subtitle:t.artist.clone(),
+                        art:t.art.clone(),time:"",mark:0,index:0 },48.0,false,covers)
+                } else {
+                    let tile = v.style(ui.Style { bg:.Some(canvas_rgb(0xeaeaf0)),radius:6.0 })
+                    v.stack("empty",ui.Box { w:.Fixed(48.0),h:.Fixed(48.0),style:tile }) { mut v =>
+                        v.system_symbol("note","music.note",48.0,23.0,1u8,.Color { color:canvas_rgb(0x93939c) })
+                    }
+                }
+                v.spacer("gutter",.Fixed(12.0),.Fixed(1.0))
+            }
+            v.col("now",ui.Box { w:.Fixed(center),h:.Fill,justify:.Center }) { mut v =>
+                if d.track is .Some(t) {
+                    canvas_label(mut v,"title",t.title,center,19.0,14.0,ui.FACE_SEMIBOLD,0x202024,.Center)
+                    let by = if t.album.is_empty() { t.artist.clone() } else { "${t.artist} · ${t.album}" }
+                    canvas_label(mut v,"artist",by,center,17.0,12.0,ui.FACE_MEDIUM,0x68686f,.Center)
+                } else {
+                    canvas_label(mut v,"title","Not Playing",center,20.0,14.0,ui.FACE_SEMIBOLD,0x55555c,.Center)
+                    if !wide { canvas_label(mut v,"status",status,center,17.0,12.0,ui.FACE_REGULAR,0x68686f,.Center) }
+                }
+                if center > 140.0 { deck_timeline(d,mut v,center) }
+            }
+            if wide {
+                v.col("info",ui.Box { w:.Fixed(detail),h:.Fill,justify:.Center,gap:3.0 }) { mut v =>
+                    canvas_label(mut v,"status",status,detail,18.0,12.0,ui.FACE_MEDIUM,0x44444b,.Right)
+                    canvas_label(mut v,"summary",summary,detail,18.0,12.0,ui.FACE_REGULAR,0x707078,.Right)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,17 @@
+Package {
+    caps: []
+    name: "plexcatalog"
+    ffi: Ffi {
+        symbols: [
+            "plex_*", "NSString", "stringWithUTF8String:", "isEqualToString:", "length",
+            "scheme", "host", "user", "password", "path", "pathComponents", "containsObject:",
+            "NSURLSessionConfiguration", "ephemeralSessionConfiguration", "setURLCache:",
+            "setHTTPCookieStorage:", "setURLCredentialStorage:", "NSURLSession",
+            "sessionWithConfiguration:delegate:delegateQueue:", "NSMutableURLRequest",
+            "requestWithURL:", "setHTTPMethod:", "setTimeoutInterval:", "setValue:forHTTPHeaderField:",
+            "dataTaskWithRequest:", "setDelegate:", "dataTaskWithRequest:completionHandler:",
+            "downloadTaskWithRequest:completionHandler:", "resume", "cancel"
+        ]
+    }
+    toolchain: "0.0.22"
+}

@@ -1,0 +1,32 @@
+namespace pocket
+
+test "inspection counts unmanaged tracks and resets device artwork fields" {
+    let info = std.json.decode<Inspection>(
+        "{\"tracks\":[{}, {\"id\":7}, {\"id\":\"\"}, {\"id\":\"a\",\"title\":\"One\",\"artist\":\"Björk\",\"art\":\"old\",\"albumId\":\"42\",\"extra\":\"keep\"}]}")?
+    let device = inventory(info)
+    assert device.unmanaged == 3
+    assert device.ids.len() == 1 && device.ids[0] == "a"
+    assert device.titles[0] == "Björk — One"
+    assert device.metadata[0].get("art")? == .Str { value: "" }
+    assert device.metadata[0].get("albumId")? == .Str { value: "" }
+    assert job_text(device.metadata[0],"extra") == "keep"
+}
+
+test "transfer keeps plan order and counts only additions" {
+    let steps = additions(Transfer { ids: ["b","c","c"], tracks: [
+        JobTrack { id: "a" }, JobTrack { id: "b" }, JobTrack { id: "d" }, JobTrack { id: "c" }] })
+    assert steps.len() == 4
+    assert steps[0] == 1 && steps[1] == 0 && steps[2] == 2 && steps[3] == 0
+    assert additions(Transfer { ids: ["a"], tracks: [] }).is_empty()
+}
+
+test "invalid inventory and empty transfer identifiers fail closed" {
+    let bytes = std.bytes.Bytes.zeroed(64)
+    assert job_inspect("{\"tracks\":null}",mut bytes) == 0
+    let steps: Vec<u64> = [42,43]
+    for bad in ["", "   ", "a"] {
+        let request = Transfer { ids:[], tracks:[JobTrack { id:"a" },JobTrack { id:bad.clone() }] }
+        assert job_transfer(std.json.encode(request),mut steps) == 0
+        assert steps[0] == 42 && steps[1] == 43
+    }
+}

@@ -1,0 +1,176 @@
+namespace plexcatalog
+
+// The native boundary validates the scope and kind of the parent, strips its
+// prefix, and percent-encodes server filters. genreQuery stays local.
+@derive(std.Json)
+struct Request {
+    kind: str, key: str, section: str, offset: u64, limit: u64, query: str, whole: bool, genreQuery: str = ""
+}
+@derive(std.Json)
+struct Group {
+    id: str, title: str, subtitle: str, art: str, kind: str, count: u64, albumId: str, slot:u64,
+    release:str = "", copyright:str = "", duration:u64 = 0, year:u64 = 0
+}
+@derive(std.Json)
+struct Browse {
+    total: u64 = 0, nextOffset: u64 = 0, rows: Vec<Group> = [], tracks: Vec<Track> = []
+}
+
+fn endpoint(r: Request) -> str fails { InvalidPage } {
+    let section = "/library/sections/${r.section}"
+    let title = if r.query.is_empty() { "" } else { "&title=${r.query}" }
+    match r.kind {
+        "artists" => "$section/all?type=8$title",
+        "albums" => "$section/all?type=9$title",
+        "songs" => "$section/all?type=10$title",
+        "playlists" => "/playlists?playlistType=audio$title",
+        "genres" => "$section/genre?type=10",
+        "artist" => if r.whole { "/library/metadata/${r.key}/allLeaves" }
+                    else { "/library/metadata/${r.key}/children" },
+        "album" => "/library/metadata/${r.key}/children",
+        "playlist" => "/playlists/${r.key}/items",
+        "genre" => "$section/all?type=10&genre=${r.key}$title",
+        _ => fail InvalidPage {},
+    }
+}
+
+fn row_kind(r: Request) -> str {
+    if r.whole { return "track" }
+    match r.kind {
+        "artists" => "artist",
+        "albums" | "artist" => "album",
+        "genres" => "genre",
+        "playlists" => "playlist",
+        _ => "track",
+    }
+}
+
+fn add_row(mut out: Browse, row: std.json.Value, kind: str, request: Request,
+           pageSection: str, sourceSlot:u64) needs { Plex } {
+    let section = field(row, "librarySectionID")
+    if !section.is_empty() && section != request.section { return }
+    // Playlists can mix sections. Never infer membership from an unscoped key.
+    if request.kind == "playlist" {
+        let link = field(row, "librarySectionKey")
+        if !link.is_empty() && link != "/library/sections/${request.section}" { return }
+        if section.is_empty() && link.is_empty() && pageSection != request.section { return }
+    }
+    if kind == "playlist" {
+        if field(row, "playlistType") != "audio" { return }
+    } else if kind != "genre" && field(row, "type") != kind { return }
+    let key = if kind == "genre" { field(row, "key") } else { field(row, "ratingKey") }
+    if !digits(key) { return }
+    if kind == "track" {
+        // Preserve Plex order, including repeated entries in playlists.
+        out.tracks.push(track(row, scoped(key), Album {}))
+        return
+    }
+    let title = field(row, "title")
+    let slot = sourceSlot
+    if !request.genreQuery.is_empty() {
+        if title.is_empty() || !Plex.contains_ci(title, request.genreQuery) { return }
+        slot = out.total
+        out.total = slot + 1
+        if slot < request.offset || slot >= request.offset + request.limit { return }
+    }
+    let album = kind == "album"
+    out.rows.push(Group {
+        id: scoped("$kind:$key"), kind: kind.clone(), title,
+        subtitle: if album { field(row, "parentTitle") } else { "" },
+        albumId: if album { key } else { "" },
+        release:field(row,"originallyAvailableAt"), copyright:field(row,"copyright"),
+        duration:metadata(row,"duration"), year:metadata(row,"year"),
+        count: metadata(row, "leafCount"), art: artwork(row, Album {}), slot
+    })
+}
+
+// A few PMS endpoints (notably genre directories) return the whole list
+// regardless of container headers. Slice it once, including for members.
+@derive(Copy)
+struct Window { first: u64, end: u64, next: u64, total: u64 }
+
+fn window(page: Page, size: u64, start: u64, limit: u64, whole: bool) -> Window fails { InvalidPage } {
+    if size > MAX_ROWS || start > MAX_ROWS || limit == 0 || limit > 1000 { fail InvalidPage {} }
+    let total = page_number(page.totalSize)?
+    let offset = page_number(page.offset)?
+    if !(page.totalSize is .Null) && size > total { fail InvalidPage {} }
+    let full = offset == 0 && (total == 0 || total == size) &&
+               (size > limit || (start > 0 && (!(page.offset is .Null) || total == size || !page.Directory.is_empty())))
+    if full {
+        let first = std.num.min(start, size)
+        let end = if whole { size } else { std.num.min(first + limit, size) }
+        return Window { first, end, next: end, total: size }
+    }
+    if !(page.offset is .Null) && offset != start && size != 0 { fail InvalidPage {} }
+    if size > MAX_ROWS - start || (size > 0 && total > 0 && start + size > total) { fail InvalidPage {} }
+    let end = if whole { size } else { std.num.min(size, limit) }
+    let next = start + end
+    if size == 0 && start < total { fail InvalidPage {} }
+    Window { first: 0, end, next, total: if page.totalSize is .Null { start + size } else { total } }
+}
+
+// Plex can cap each response below the requested size. Count raw rows,
+// including skipped playlist entries, to keep adjacent windows disjoint.
+fn remaining_rows(r: Request, nextOffset: u64) -> u64 fails { InvalidPage } {
+    if r.whole { return r.limit }
+    if nextOffset < r.offset || nextOffset - r.offset > r.limit { fail InvalidPage {} }
+    r.limit - (nextOffset - r.offset)
+}
+
+fn load_page(r: Request) -> Browse needs { Plex } fails { std.json.Bad, InvalidPage } {
+    if r.offset > MAX_ROWS || r.limit == 0 || r.limit > 1000 { fail InvalidPage {} }
+    let path = endpoint(r)?
+    let kind = row_kind(r)
+    let out = Browse { nextOffset: r.offset }
+    if r.whole { Plex.progress("Loading selected songs…") }
+    else {
+        let label = match kind {
+            "artist" => "artists", "album" => "albums", "playlist" => "playlists",
+            "genre" => "genres", _ => "songs",
+        }
+        Plex.progress("Loading $label…")
+    }
+    // Genre searches need a separate source cursor: even a full result window
+    // must finish scanning the directory to report the number of matches.
+    let search = !r.genreQuery.is_empty()
+    let cursor = if search { 0u64 } else { r.offset }
+    loop {
+        let remaining = if search { 500u64 } else { remaining_rows(r, cursor)? }
+        if remaining == 0 { break }
+        let page = fetch_page(path, cursor, remaining, false)? ?? fail InvalidPage {}
+        let section = text(page.librarySectionID)
+        if !section.is_empty() && section != r.section { fail InvalidPage {} }
+        let dirs = kind == "genre" && !page.Directory.is_empty()
+        let size = if dirs { page.Directory.len() } else { page.Metadata.len() }
+        let span = window(page, size, cursor, remaining, r.whole || search)?
+        for i in span.first..span.end {
+            let slot = cursor + (i-span.first)
+            if dirs { add_row(mut out, page.Directory[i], kind, r, section,slot) }
+            else { add_row(mut out, page.Metadata[i], kind, r, section,slot) }
+        }
+        cursor = span.next
+        if !search { out.total = span.total }
+        if span.next >= span.total { break }
+        if r.whole {
+            Plex.progress("Loading selected songs (${span.next} of ${span.total})…")
+        }
+    }
+    out.nextOffset = if search { std.num.min(r.offset + r.limit, out.total) } else { cursor }
+    out
+}
+
+@export("plex_browse")
+pub fn browse(input: [u8]) -> i32 {
+    provide { Plex } {
+        let r = try { std.json.decode_bytes<Request>(input)? } catch {
+            std.json.Bad { .. } => return 0,
+        }
+        let result = try { load_page(r)? } catch {
+            std.json.Bad { .. } => return 0,
+            InvalidPage {} => return 0,
+        }
+        if r.whole { Plex.output(std.json.encode(result.tracks)) }
+        else { Plex.output(std.json.encode(result)) }
+    }
+    1
+}

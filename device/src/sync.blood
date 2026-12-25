@@ -1,0 +1,273 @@
+namespace ipodsync
+
+fn same(a: Track, b: Row) -> bool {
+    a.title == b.title && a.artist == b.artist && a.album == b.album &&
+    a.albumArtist == b.albumArtist && a.genre == b.genre && a.year == b.year &&
+    a.disc == b.disc && a.number == b.number && a.duration == b.duration
+}
+
+fn fold(s: str) -> str needs { Mac } fails { Failure } {
+    let buf = std.bytes.Bytes.zeroed(s.len() * 4 + 1)
+    let n = Mac.fold(s, mut buf)
+    check(n > 0 && n <= buf.len(), "Invalid audio location")?
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+fn digest(path: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    check(path.starts_with("/"), "Bad artwork: $path")?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, COVER_LIMIT)?
+    check(bytes.len() > 0, "Invalid artwork size")?
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+fn validate(rows: Vec<Row>) -> Set<str> fails { Failure } {
+    let ids = Set.new<str>()
+    for row in rows {
+        check(!row.id.trim().is_empty() && ids.insert(row.id.clone()), "Missing or duplicate Plex ID")?
+        for text in [row.id.clone(), row.title.clone(), row.artist.clone(), row.album.clone(),
+                     row.albumArtist.clone(), row.genre.clone(), row.art.clone(), row.path.clone()] {
+            check(!text.contains("\0"), "NUL in manifest")?
+        }
+        for n in [row.year, row.disc, row.number, row.duration] {
+            check(n < 2147483648, "Manifest number out of range")?
+        }
+    }
+    ids
+}
+
+fn audio_extension(mut row: Row) -> str
+    needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let path = fold(row.path)?
+    check(path.starts_with("/") && (path.ends_with(".mp3") || path.ends_with(".m4a")),
+          "Need absolute MP3 or M4A path for ${row.id}")?
+    let ext = if path.ends_with(".mp3") { "mp3" } else { "m4a" }
+    let info = std.sys.Fs.stat(row.path)?
+    check(info.kind is .File && info.len > 0 && info.len < 4294967296, "Invalid audio: ${row.path}")?
+    row.size = info.len
+    ext
+}
+
+fn allocate(root: str, mut row: Row, mut locations: Set<str>) -> str
+    needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let ext = audio_extension(mut row)?
+    loop {
+        let buf = std.bytes.Bytes.zeroed(12)
+        Mac.random(mut buf)
+        let rel = "Music/${std.text.from_utf8_lossy(buf)}.$ext"
+        let suffix = rel.replace("/", ":")
+        let loc = ":iPod_Control:$suffix"
+        if !std.sys.Fs.exists(music(root, rel)?)? && locations.insert(fold(loc)?) {
+            row.location = move loc
+            return rel
+        }
+    }
+}
+
+fn verify_playlists(before: Vec<Playlist>, after: Vec<Playlist>, removed: Set<str>) fails { Failure } {
+    check(before.len() == after.len(), "Staged playlist count mismatch")?
+    for i in 0u64..before.len() {
+        let original = before[i]
+        let staged = after[i]
+        check(original.title == staged.title, "Staged playlist name or order mismatch")?
+        let j = 0u64
+        for uid in original.ids {
+            if removed.contains(uid) { continue }
+            check(j < staged.ids.len() && staged.ids[j] == uid, "Staged playlist membership mismatch")?
+            j = j + 1
+        }
+        check(j == staged.ids.len(), "Staged playlist membership mismatch")?
+    }
+}
+
+@derive(Copy,Eq)
+enum SyncMode { Mirror, Manage, Add }
+
+fn audio_destination(stage: str, rel: str) -> str
+    needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let dst = music(stage, rel)?
+    std.sys.Fs.make_dir_all(std.path.parent(dst) ?? "")?
+    dst
+}
+
+fn stage_audio(row: Row, dst: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let n = stage_file(row.path, dst)?
+    check(n == row.size && std.sys.Fs.stat(dst)?.len == n, "Audio size changed during copy")?
+}
+
+fn sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>,
+        mode: SyncMode, selected: Set<str>, name: str, token: str, streamed: bool)
+    needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let root = "$mount/iPod_Control"
+    let started = streamed
+    errdefer {
+        if started {
+            try { recover(root)? } catch {
+                Failure { message } => std.sys.Stdio.eprintln("Rollback failed: $message. Run ipod recover MOUNT."),
+                std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Rollback failed at $path. Run ipod recover MOUNT."),
+                std.json.Bad { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("Invalid recovery journal. Keep the volume connected.")
+            }
+        }
+    }
+    let incremental = mode != .Mirror
+    check(mode == .Manage || (selected.len() == 0 && name.is_empty()), "Unexpected device edits")?
+    let desired = validate(rows)?
+    let existing = Map.new<str,u64>()
+    let locations = Set.new<str>()
+    let ops = Operations { changes: Map.new(), add: [], name: name.clone() }
+    let plan = Journal { add: [], remove: [], hadArtwork: .Some(std.sys.Fs.exists("$root/Artwork")?) }
+    for i in 0u64..device.tracks.len() {
+        let t = device.tracks[i]
+        check(t.expectsArtwork == 0 || t.artwork != 0, "Missing artwork entries; restore Artwork first")?
+        check(locations.insert(fold(t.location)?), "Missing or shared audio location")?
+        if incremental {
+            check(t.id.is_empty() || !desired.contains(t.id), "Plex ID already on iPod: ${t.id}")?
+            if selected.contains(t.uid) {
+                let rel = relative_audio(t.location)?
+                let path = if t.id.is_empty() { device_music(root, rel)? } else { music(root, rel)? }
+                let info = std.sys.Fs.stat(path)?
+                check(info.kind is .File && info.len == t.size, "Missing or damaged audio: $rel")?
+                ops.changes.insert(t.uid.clone(), .None)
+                if t.id.is_empty() { plan.unmanaged.push(t.uid.clone()) }
+                plan.remove.push(move rel)
+            }
+            continue
+        }
+        if t.id.is_empty() { continue }
+        check(!existing.contains(t.id), "Duplicate managed ID")?
+        existing.insert(t.id.clone(), i)
+        let path = t.location.replace(":", "/")
+        check(path.starts_with("/iPod_Control/"), "Unexpected track location")?
+        let rel = path[14..path.len()].clone()
+        let info = std.sys.Fs.stat(music(root, rel)?)?
+        check(info.kind is .File && info.len == t.size, "Missing or damaged managed audio: $rel")?
+        if !desired.contains(t.id) {
+            ops.changes.insert(t.uid.clone(), .None)
+            plan.remove.push(move rel)
+        }
+    }
+    check(!incremental || plan.remove.len() == selected.len(), "Unknown removal UID")?
+    let owners = Map.new<str,Owner>()
+    let expected = Map.new<str,u64>()
+    let covers = Map.new<str,str>()
+    let sources = Map.new<str,str>()
+    let pending = "$root/.plex-sync-pending"
+    for i in 0u64..rows.len() {
+        let row = rows[i].clone()
+        let cover: Option<str> = .None
+        if !row.art.is_empty() {
+            if !covers.contains(row.art) { covers.insert(row.art.clone(), digest(row.art)?) }
+            if covers.lookup(row.art) is .Some(hash) {
+                cover = .Some(hash.clone())
+                row.art = "$pending/covers/$hash.jpg"
+            }
+        }
+        if existing.lookup(row.id) is .Some(j) {
+            let t = device.tracks[j]
+            row.location = t.location.clone()
+            if index.lookup(t.uid) is .Some(owner) {
+                if row.art.is_empty() { cover = owner.cover.clone() }
+                else if t.artwork != 0 && cover == owner.cover { row.art = "" }
+            }
+            if !row.art.is_empty() || !same(t, row) { ops.changes.insert(t.uid.clone(), .Some(row.clone())) }
+        } else {
+            plan.add.push(allocate(root, mut row, mut locations)?)
+            check(!streamed || row.size == rows[i].size, "Staged audio changed")?
+            ops.add.push(row.clone())
+        }
+        if !row.art.is_empty() {
+            if cover is .Some(hash) { sources.insert(hash.clone(), rows[i].art.clone()) }
+        }
+        expected.insert(row.location.clone(), i)
+        owners.insert(row.location.clone(), Owner { location: row.location.clone(), id: row.id.clone(), cover: move cover })
+    }
+    if ops.changes.len() == 0 && ops.add.is_empty() && name.is_empty() { return }
+    if !streamed {
+        begin(root)?
+        started = true
+    }
+    let stage = "$pending/iPod_Control"
+    std.sys.Fs.create_dir_mode(stage, 0o755)?
+    for dir in ["Device", "iTunes", "Artwork"] {
+        if std.sys.Fs.exists("$root/$dir")? { tree("$root/$dir", "$stage/$dir")? }
+        else { std.sys.Fs.create_dir_mode("$stage/$dir", 0o755)? }
+    }
+    // The live Device directory is never published. Supply the hardware
+    // model to libgpod only inside this transaction's private staging copy.
+    if std.sys.Fs.exists("$stage/Device/SysInfo")? && std.sys.Fs.stat("$stage/Device/SysInfo")?.len == 0 &&
+       !std.sys.Fs.exists("$stage/Device/SysInfoExtended")? {
+        check(device.model != "iPod" && video_model(mount) == device.model, "iPod hardware changed during review")?
+        save("$stage/Device/SysInfo", "ModelNumStr: ${device.model}\n")?
+    }
+    let next = 0u64
+    while next < plan.add.len() {
+        let i = next
+        let dst = audio_destination(stage, plan.add[i])?
+        if streamed {
+            relocate(ops.add[i].path, dst)?
+            next = i + 1
+        } else if mode == .Add && i + 1 < plan.add.len() {
+            let other = audio_destination(stage, plan.add[i + 1])?
+            // Both copies join before an error can reach transaction recovery.
+            let _ = all { stage_audio(ops.add[i], dst)?, stage_audio(ops.add[i + 1], other)? }
+            next = i + 2
+        } else {
+            stage_audio(ops.add[i], dst)?
+            next = i + 1
+        }
+    }
+    // libgpod reopens image paths during export. Give it private snapshots
+    // matching the bytes hashed for the ownership record.
+    if !streamed { std.sys.Fs.create_dir_mode("$pending/covers", 0o700)? }
+    for hash in sources.keys_view() {
+        if sources.lookup(hash) is .Some(path) {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, COVER_LIMIT)?
+            check(std.enc.hex_32(std.crypto.sha256(bytes)) == hash, "Artwork changed: $path")?
+            if streamed { check(path == "$pending/covers/$hash.jpg", "Staged artwork changed")? }
+            else { save("$pending/covers/$hash.jpg", bytes.view_of())? }
+        }
+    }
+    save("$pending/operations.json", std.json.encode(ops))?
+    metadata(pending)?
+    let output = bridge(["write", pending.clone(), "$pending/operations.json"])?
+    check(output.is_empty(), output)?
+    std.sys.Fs.remove("$pending/operations.json")?
+    std.sys.Fs.remove_tree("$pending/covers")?
+    let staged = if mode == .Add { load(pending, index, false)? }
+        else { load(pending, Map.new<str,Owner>(), false)? }
+    if incremental {
+        check(staged.name == (if name.is_empty() { device.name } else { name }), "Staged iPod name mismatch")?
+        verify_playlists(device.playlists, staged.playlists, selected)?
+    }
+    let written = move staged.tracks
+    check(written.len() == device.tracks.len() - plan.remove.len() + plan.add.len(), "Track count mismatch")?
+    let after = Map.new<str,u64>()
+    let updated = Map.new<str,Owner>()
+    for i in 0u64..written.len() {
+        let t = written[i]
+        after.insert(t.uid.clone(), i)
+        if incremental {
+            check(!selected.contains(t.uid), "Selected track still present")?
+            if index.lookup(t.uid) is .Some(owner) { updated.insert(t.uid.clone(), owner.clone()) }
+        }
+        if expected.lookup(t.location) is .Some(j) {
+            if owners.lookup(t.location) is .Some(owner) {
+                check(same(t, rows[j]) && (owner.cover is .None || t.artwork != 0), "Metadata verification failed")?
+                updated.insert(t.uid.clone(), owner.clone())
+            }
+        }
+    }
+    for t in device.tracks {
+        if selected.contains(t.uid) || (!incremental && !t.id.is_empty() && !desired.contains(t.id)) { continue }
+        if after.lookup(t.uid) is .Some(i) {
+            check(mode != .Add || written[i] == t, "Existing track changed during add")?
+            check(written[i].location == t.location && (t.artwork == 0 || written[i].artwork != 0),
+                  "Existing track or cover lost in staged database")?
+        } else { fail Failure { message: "Existing track lost in staged database" } }
+    }
+    let count = if incremental { index.len() - (selected.len() - plan.unmanaged.len()) + rows.len() } else { rows.len() }
+    check(updated.len() == count, "Ownership verification failed")?
+    if mode != .Manage || count != index.len() { save("$stage/iTunes/PlexSync.json", std.json.encode(updated))? }
+    check(token == identity(mount)?, "The iPod changed during staging. Review again.")?
+    publish(root, plan)?
+}

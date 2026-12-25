@@ -1,0 +1,86 @@
+namespace pocket
+
+test "refresh retries missing thumbnails without dropping decoded artwork" {
+    let c = Covers {}
+    c.entries.push(CoverEntry { key:"failed",texture:CoverTexture { image:ui.ImageId.none(),average:ui.Color.clear() } })
+    c.entries.push(CoverEntry { key:"loaded",texture:CoverTexture { image:ui.ImageId { raw:1 },average:canvas_rgb(0x202040) } })
+    retry_failed_covers(mut c)
+    assert !cover_known(c,"failed") && cached_cover(c,"loaded").is_some()
+}
+
+test "cover requests skip sample art, sparse gaps, captions and duplicate keys" {
+    let d = preview_state()
+    assert visible_covers(d.model,0.0,800.0,500.0).is_empty()
+    d.model.continuous = true
+    d.model.total = 100000
+    d.model.rows[0].art = "first"
+    d.model.rows[1].art = "first"
+    d.model.rows[2].art = "last"
+    d.model.rows[2].slot = 99999
+    assert visible_covers(d.model,0.0,800.0,66.0).is_empty()
+    let keys = visible_covers(d.model,0.0,800.0,67.0)
+    assert keys.len() == 1 && keys[0] == "first"
+    let g = library_geometry(d.model,800.0)
+    assert visible_covers(d.model,g.top+g.side,800.0,50.0).is_empty()
+    let last = visible_covers(d.model,9000000.0,800.0,400.0)
+    assert last.len() == 1 && last[0] == "last"
+}
+
+test "cover visibility follows detail header and song artwork edges" {
+    let d = preview_state()
+    preview_action(mut d,"open","0")
+    d.model.header.art = "header"
+    d.model.rows[0].art = "song"
+    assert visible_covers(d.model,0.0,800.0,19.0).is_empty()
+    assert visible_covers(d.model,56.0,800.0,10.0).contains("header")
+    assert visible_covers(d.model,230.0,800.0,59.0).is_empty()
+    assert !visible_covers(d.model,230.0,800.0,60.0).contains("song")
+    d.model.section = "Playlists"
+    let top = library_geometry(d.model,800.0).top
+    assert visible_covers(d.model,top,800.0,50.0).contains("song")
+    assert visible_covers(d.model,0.0,340.0,600.0).is_empty()
+}
+
+test "cover replies are scoped to outstanding worker IDs and fail closed" {
+    let d = preview_state()
+    d.covers.jobs.push(CoverJob { id:7,key:"song",path:"unused" })
+    assert !cover_reply(mut d,8,"{}")
+    assert d.covers.jobs[0].done.is_none()
+    assert cover_reply(mut d,7,"{\"id\":7,\"ok\":true,\"data\":null}")
+    assert cover_ready(d.covers)
+    assert d.covers.jobs[0].done == .Some(true)
+    assert cover_reply(mut d,7,"broken")
+    assert d.covers.jobs[0].done == .Some(false)
+}
+
+test "only the album background follows the decoded thumbnail mean" {
+    let d = preview_state()
+    let bytes:Vec<u8> = [255,0,40,255,1,80,20,255]
+    let mean = pixel_average(bytes)
+    assert mean == canvas_rgb(0x80281e)
+    d.model.rows[0].art = "real"
+    let texture = CoverTexture { image:ui.ImageId { raw:1 },average:mean }
+    d.covers.entries.push(CoverEntry { key:"real",texture })
+    assert album_background(d.model,d.covers) == canvas_rgb(0xffffff)
+    preview_action(mut d,"open","0")
+    d.model.header.art = "real"
+    d.model.rows[0].art = ""
+    assert album_background(d.model,d.covers) == mean
+    assert album_ink(mean) == 0xffffff
+    assert album_ink(canvas_rgb(0xffffee)) == 0
+}
+
+test "cover eviction skips visible artwork and bounds failed entries too" {
+    provide { ui.WindowHost } {
+        let host = ui.Window.open(64.0,64.0,"covers",.Light,.Headless {})
+        defer host.close()
+        let c = Covers {}
+        let texture = CoverTexture { image:ui.ImageId.none(),average:ui.Color.clear() }
+        for i in 0..COVER_LIMIT+1 {
+            store_texture(mut c,mut host,["art0"],CoverEntry { key:"art$i",texture })
+        }
+        assert c.entries.len() == COVER_LIMIT
+        assert cover_known(c,"art0") && cover_known(c,"art$COVER_LIMIT")
+        assert !cover_known(c,"art1")
+    }
+}

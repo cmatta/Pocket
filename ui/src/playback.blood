@@ -1,0 +1,317 @@
+namespace pocket
+
+// Keep worker IDs separate from media generations. A cancelled worker can
+// finish writing after a new track has already taken over the deck.
+@derive(Copy)
+enum AudioSource { Original, Streaming, NeedsDecode, Decoding, Converted }
+
+@derive(std.Json)
+struct StreamEvent { stream:str, elapsed:u64 = 0, total:u64 = 0 }
+@derive(std.Json)
+struct StreamReply { data:StreamEvent }
+
+struct PlayerQueue {
+    source:AudioSource = .Original,
+    shuffled:bool = false, slots:Vec<u64> = [], shuffle_serial:u64 = 0,
+    media: Playback = Playback { request:0, loading:0, playing:0 },
+    job: u64 = 0, path: str = "", track: Option<Track> = .None,
+    cancelled: Map<u64,str> = Map.new(), discard: Vec<str> = [],
+    reset: bool = false, seek: Option<u64> = .None
+}
+
+// Shuffle positions so two occurrences of the same song remain distinct.
+fn shuffle_order(mut d:Desktop, keep_current:bool) {
+    let slots:Vec<u64> = []
+    for i in 0..d.core.queue.len() {
+        if !keep_current || i != d.core.position { slots.push(i) }
+    }
+    d.playback.shuffle_serial = d.playback.shuffle_serial+1
+    let seed = d.playback.shuffle_serial
+    let bytes:[u8] = d.scratch
+    for byte in bytes { seed = std.rand.splitmix_mix(seed ^ byte.to_u64()) }
+    let rng = std.rand.seeded(seed)
+    rng.shuffle(mut slots)
+    if keep_current && d.core.position < d.core.queue.len() {
+        slots.push(d.core.position)
+        let last = slots.len()-1
+        let first = slots[0]
+        slots[0] = d.core.position
+        slots[last] = first
+    }
+    let queue:Vec<u64> = []
+    for slot in slots { queue.push(d.core.queue[slot]) }
+    d.core.queue = move queue
+    d.core.position = 0
+    d.playback.slots = move slots
+}
+
+fn toggle_shuffle(mut d:Desktop) {
+    d.playback.shuffled = !d.playback.shuffled
+    if d.remote.play_job != 0 { d.remote.shuffle = d.playback.shuffled }
+    if d.playback.shuffled { shuffle_order(mut d,true); return }
+    if d.core.position < d.playback.slots.len() {
+        let ordered = d.core.queue.clone()
+        for i in 0..d.playback.slots.len() { ordered[d.playback.slots[i]] = d.core.queue[i] }
+        d.core.position = d.playback.slots[d.core.position]
+        d.core.queue = move ordered
+    }
+    d.playback.slots.clear()
+}
+
+fn queue_slot(mut slots:Vec<u64>,position:u64,next:bool) {
+    if !next { slots.push(slots.len()); return }
+    let slot = slots[position]+1
+    for i in 0..slots.len() {
+        if slots[i] >= slot { slots[i] = slots[i]+1 }
+    }
+    let j = slots.len()
+    slots.push(slot)
+    while j > position+1 { slots[j] = slots[j-1]; j = j-1 }
+    slots[j] = slot
+}
+
+fn retire_audio(mut d: Desktop) {
+    if d.playback.source is .Decoding { d.playback.discard.push("${d.playback.path}.m4a") }
+    d.playback.source = .Original
+    if d.playback.job != 0 {
+        let id = d.playback.job
+        d.playback.cancelled.insert(id,d.playback.path.clone())
+        cancel(mut d,id)
+    }
+    if !d.playback.path.is_empty() { d.playback.discard.push(d.playback.path.clone()) }
+    d.playback.media = Playback { request:d.playback.media.request+1,loading:0,playing:0 }
+    d.playback.job = 0
+    d.playback.path = ""
+    d.playback.track = .None
+    d.playback.seek = .None
+    d.playback.reset = true
+}
+
+fn load_current(mut d: Desktop) {
+    retire_audio(mut d)
+    if d.core.position >= d.core.queue.len() { return }
+    let i = d.core.queue[d.core.position]
+    if i >= d.core.lib.tracks.len() { return }
+    let t = d.core.lib.tracks[i].clone()
+    if t.id.is_empty() || t.id.starts_with("demo:") {
+        d.status = "Sample tracks have no audio."
+        return
+    }
+    if d.scratch.is_empty() {
+        d.status = "No temporary folder for playback."
+        return
+    }
+    let serial = d.playback.media.request
+    let path = audio_path(d.scratch,serial)
+    let id = request(mut d,.Stream { track:t.id.clone() })
+    if id == 0 {
+        d.status = "Playback worker unavailable."
+        return
+    }
+    d.playback.media.loading = 1
+    d.playback.media.playing = 1
+    d.playback.job = id
+    d.playback.path = move path
+    d.playback.track = .Some(move t)
+    d.status = "Loading audio…"
+}
+
+fn play_indices(mut d: Desktop, move indices: Vec<u64>, action: str, start: u64) {
+    if start >= indices.len() { return }
+    for i in indices { if i >= d.core.lib.tracks.len() { return } }
+    supersede_group(mut d)
+    if action == "enqueue" || action == "playNext" {
+        if !d.core.queue.is_empty() {
+            if d.playback.shuffled { queue_slot(mut d.playback.slots,d.core.position,action == "playNext") }
+            enqueue(mut d.core,indices[start],action == "playNext")
+            d.status = if action == "playNext" { "Playing next." } else { "Added to queue." }
+            return
+        }
+        d.core.queue = [indices[start]]
+        d.core.position = 0
+    } else {
+        d.core.queue = move indices
+        d.core.position = start
+    }
+    d.playback.slots.clear()
+    if action == "shuffle" { d.playback.shuffled = true }
+    if d.playback.shuffled { shuffle_order(mut d,action != "shuffle") }
+    load_current(mut d)
+}
+
+fn playback_action(mut d: Desktop, action: str, arg: str) {
+    if action == "shuffleMode" { toggle_shuffle(mut d); return }
+    if action == "repeat" {
+        d.core.repeat = match d.core.repeat { "off" => "song", "song" => "all", _ => "off" }
+        return
+    }
+    if action != "ended" && action != "seek" { supersede_group(mut d) }
+    if action == "stop" {
+        retire_audio(mut d)
+        d.core.queue.clear()
+        d.playback.slots.clear()
+        d.core.position = 0
+    } else if action == "pause" {
+        if d.playback.track.is_some() {
+            d.playback.media.playing = 1 - d.playback.media.playing
+        } else if !d.core.queue.is_empty() {
+            load_current(mut d)
+        } else {
+            let indices = order_for_playback(d.core)
+            play_indices(mut d,move indices,"play",0)
+        }
+    } else if action == "previous" || action == "next" || action == "ended" {
+        if advance(mut d.core,action) { load_current(mut d) }
+        else {
+            retire_audio(mut d)
+            d.status = "End of queue."
+        }
+    } else {
+        let n = try { number(arg)? } catch { std.json.Bad { .. } => return }
+        if action == "seek" {
+            d.playback.seek = .Some(n)
+        } else if action == "jump" && n < d.core.queue.len() {
+            d.core.position = n
+            load_current(mut d)
+        } else if action == "play" || action == "shuffle" {
+            let indices = order_for_playback(d.core)
+            play_indices(mut d,move indices,action,n)
+        } else if (action == "enqueue" || action == "playNext") && !grid(d.core) && n < d.core.results.len() {
+            let i = d.core.results[n]
+            play_indices(mut d,[i],action,0)
+        }
+    }
+}
+
+fn playback_reply(mut d: Desktop, id: u64, line: str) -> bool {
+    if id == 0 || (id != d.playback.job && d.playback.cancelled.lookup(id).is_none()) { return false }
+    let event = try { std.json.decode<StreamReply>(line)?.data } catch {
+        std.json.Bad { .. } => StreamEvent { stream:"" }
+    }
+    if d.playback.cancelled.lookup(id) is .Some(path) {
+        if event.stream == "clock" { return true }
+        d.playback.discard.push(path.clone())
+        let _ = d.playback.cancelled.remove(id)
+        return true
+    }
+    if !d.pod.active {
+        if event.stream == "clock" && event.total > 0 {
+            if !(d.playback.source is .Streaming) {
+                d.playback.source = .Streaming
+                d.playback.media.loading = 0
+                d.playback.reset = true
+            }
+            d.deck.total = event.total
+            d.deck.elapsed = std.num.min(event.elapsed,event.total)
+            return true
+        }
+        if event.stream == "ended" {
+            d.playback.job = 0
+            playback_action(mut d,"ended","")
+            return true
+        }
+        if event.stream == "fallback" && d.playback.track is .Some(t) {
+            let track = t.id.clone()
+            let serial = d.playback.media.request
+            if d.deck.elapsed > 0 && d.playback.seek.is_none() { d.playback.seek = .Some(d.deck.elapsed) }
+            d.playback.job = request(mut d,.Audio { track:move track,serial })
+            d.playback.source = .Original
+            d.playback.media.loading = 1
+            d.playback.reset = true
+            d.status = "Preparing local playback…"
+            return true
+        }
+    }
+    d.playback.job = 0
+    let reply = try { std.json.decode<Envelope>(line)? } catch {
+        std.json.Bad { .. } => Envelope { id,ok:false }
+    }
+    if !reply.ok || reply.id != id {
+        retire_audio(mut d)
+        d.status = if reply.error.is_empty() { "Audio download failed." } else { reply.error.clone() }
+    } else {
+        d.playback.media.loading = 0
+        d.playback.reset = true
+    }
+    true
+}
+
+fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool {
+    match tick {
+        .Steady => return false,
+        .Ended => playback_action(mut d,"ended",""),
+        .Interrupted => {
+            d.playback.media.playing = 0
+            d.status = "Playback interrupted."
+        },
+    }
+    true
+}
+
+fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
+    let changed = d.playback.reset
+    if changed && !(d.playback.source is .Streaming) { d.deck.stop() }
+    for path in d.playback.discard {
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => continue }
+    }
+    d.playback.discard.clear()
+    d.playback.reset = false
+    let .Some(t) = d.playback.track else { return changed }
+    let autoplay = d.playback.media.playing != 0
+    if d.playback.source is .Streaming {
+        d.deck.looping = d.core.repeat == "song"
+        if changed || autoplay != d.deck.playing || d.playback.seek.is_some() {
+            let seek = 0u64
+            if d.playback.seek.take() is .Some(ms) {
+                d.deck.elapsed = std.num.min(ms,d.deck.total)
+                seek = d.deck.elapsed+1
+            }
+            d.session.pending.push(.Control(d.playback.job,if autoplay { 1 } else { 0 },seek))
+            d.deck.loading(t,autoplay)
+            d.status = if autoplay { "Streaming" } else { "Paused" }
+            return true
+        }
+        return false
+    }
+    if d.playback.media.loading != 0 {
+        if !changed && d.deck.playing == autoplay { return false }
+        d.deck.loading(t,autoplay)
+        return true
+    }
+    if changed && !d.deck.start(d.playback.path,t,autoplay) {
+        if d.playback.source is .Original {
+            d.playback.source = .NeedsDecode
+            d.playback.media.loading = 1
+            d.deck.loading(t,autoplay)
+            d.status = "Preparing audio…"
+            return true
+        }
+        retire_audio(mut d)
+        d.status = "Unable to play this audio format."
+        return true
+    }
+    d.deck.set_loop(d.core.repeat == "song")
+    if d.playback.seek is .Some(ms) {
+        d.deck.seek(ms)
+        d.playback.seek = .None
+        changed = true
+    }
+    if autoplay != d.deck.playing {
+        if !autoplay { d.deck.pause() }
+        else if !d.deck.play() {
+            retire_audio(mut d)
+            d.status = "Unable to resume playback."
+            return true
+        }
+        changed = true
+    }
+    if changed { d.status = if autoplay { "Playing" } else { "Paused" } }
+    let before = d.deck.elapsed
+    let tick = d.deck.tick()
+    playback_tick(mut d,tick) || changed || before/100 != d.deck.elapsed/100
+}
+
+fn stop_playback(mut d: Desktop) needs { DeckAudio,std.sys.Fs } {
+    playback_action(mut d,"stop","")
+    let _ = playback_step(mut d)
+}

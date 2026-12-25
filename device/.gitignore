@@ -1,0 +1,6 @@
+.build/
+Frameworks/
+ipod
+bridge
+.blood/
+__pycache__/

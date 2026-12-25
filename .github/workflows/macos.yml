@@ -1,0 +1,67 @@
+name: macOS 26
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.22
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz -o blood.tgz
+          echo 'c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood.tgz' | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf blood.tgz -C toolchain
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+      - name: Build and verify Pocket
+        run: |
+          blood --version
+          ./verify.sh
+      - name: Create checksums
+        working-directory: build
+        run: shasum -a 256 Pocket.zip Pocket-sources.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Pocket-macOS-26-arm64
+          if-no-files-found: error
+          path: |
+            build/Pocket.zip
+            build/Pocket-sources.zip
+            build/SHA256SUMS.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: Pocket-macOS-26-arm64
+      - name: Publish verified downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag "${flags[@]}" --title "Pocket ${GITHUB_REF_NAME#v}" \
+            --notes 'Download **Pocket.zip** for Apple silicon Macs running macOS 26 or later. Unzip it and drag Pocket.app to Applications. The app is ad-hoc signed and not notarized. See the README for first launch and iPod backup instructions. Pocket-sources.zip contains the matching FFmpeg and libgpod sources and build scripts.' \
+            Pocket.zip Pocket-sources.zip SHA256SUMS.txt

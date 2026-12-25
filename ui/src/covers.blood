@@ -1,0 +1,163 @@
+namespace pocket
+
+// Each Plex thumbnail is at most 400 x 400. Keep visible images pinned
+// and rotate through the other slots when the cache fills.
+const COVER_LIMIT:u64 = 96
+
+@derive(Copy)
+struct CoverTexture { image:ui.ImageId, average:ui.Color }
+struct CoverEntry { key:str, texture:CoverTexture }
+struct CoverJob {
+    key:str, path:str, id:u64, cancelled:bool = false, done:Option<bool> = .None
+}
+struct Covers {
+    entries:Vec<CoverEntry> = [], jobs:Vec<CoverJob> = [],
+    cursor:u64 = 0, serial:u64 = 0
+}
+
+fn cached_cover(c:Covers,key:str) -> Option<CoverTexture> {
+    for entry in c.entries {
+        if entry.key == key && !entry.texture.image.is_none() { return .Some(entry.texture) }
+    }
+    .None
+}
+
+fn want_cover(mut keys:Vec<str>,key:str) {
+    if keys.len() < COVER_LIMIT && !key.is_empty() && !key.starts_with("demo:") && !keys.contains(key) {
+        keys.push(key.clone())
+    }
+}
+
+fn visible_covers(s:Screen,offset:f32,width:f32,height:f32) -> Vec<str> {
+    let keys:Vec<str> = []
+    if width <= 0.0 || height <= 0.0 { return move keys }
+    let g = library_geometry(s,width)
+    let y = std.num.min(library_max_scroll(s,width,height),std.num.max(0.0f32,offset))
+    let start = if album_detail(s) && s.pages == 1 { 19.0f32 } else { 56.0f32 }
+    if s.detail && width >= 380.0 && y < start+detail_side(width) && y+height > start {
+        want_cover(mut keys,s.header.art)
+    }
+    if album_detail(s) || (!s.grid && width < 360.0) { return move keys }
+    let span = grid_slots(g.top.to_f64(),g.stride.to_f64(),g.columns,g.count,y.to_f64(),height.to_f64())
+    for i in 0..s.rows.len() {
+        let slot = if s.continuous && s.rows[i].slot != 0 { s.rows[i].slot } else { i }
+        if slot < span.first || slot >= span.end { continue }
+        // Exclude grid captions and the vertical padding around song images.
+        let top = g.top+(slot/g.columns).to_f32()*g.stride+if s.grid { 0.0f32 } else { 7.0f32 }
+        let side = if s.grid { g.side } else { 36.0f32 }
+        if top < y+height && top+side > y { want_cover(mut keys,s.rows[i].art) }
+    }
+    move keys
+}
+
+@derive(std.Json,Copy)
+struct CoverReply { ok:bool }
+
+fn cover_reply(mut d:Desktop,id:u64,line:str) -> bool {
+    for i in 0..d.covers.jobs.len() {
+        if d.covers.jobs[i].id != id { continue }
+        let ok = try { std.json.decode<CoverReply>(line)?.ok } catch { std.json.Bad { .. } => false }
+        d.covers.jobs[i].done = .Some(ok)
+        return true
+    }
+    false
+}
+
+fn store_texture(mut c:Covers,mut host:ui.Window,keys:Vec<str>,move entry:CoverEntry) needs {ui.WindowHost} {
+    if c.entries.len() < COVER_LIMIT { c.entries.push(move entry); return }
+    for _ in 0..COVER_LIMIT {
+        let i = c.cursor
+        c.cursor = (i+1)%COVER_LIMIT
+        if keys.contains(c.entries[i].key) { continue }
+        let old = c.entries[i].texture.image
+        if !old.is_none() { host.release_image(old) }
+        c.entries[i] = move entry
+        return
+    }
+    if !entry.texture.image.is_none() { host.release_image(entry.texture.image) }
+}
+
+fn finish_cover(mut c:Covers,mut host:ui.Window,keys:Vec<str>,job:CoverJob,ok:bool)
+        needs {ui.WindowHost,CoverIO,std.sys.Fs} {
+    if !job.cancelled && keys.contains(job.key) {
+        // Remember failures too, so an unavailable cover cannot trigger a request every frame.
+        let texture = CoverTexture { image:ui.ImageId.none(),average:ui.Color.clear() }
+        if ok {
+            if read_pixels(job.path) is .Some(px) {
+                texture.image = host.upload_image(px.rgba,px.w,px.h)
+                texture.average = pixel_average(px.rgba)
+            }
+        }
+        store_texture(mut c,mut host,keys,CoverEntry { key:job.key.clone(),texture })
+    }
+    try { std.sys.Fs.remove(job.path)? } catch { std.sys.IoError { .. } => return }
+}
+
+fn retry_failed_covers(mut c:Covers) {
+    let entries = std.mem.take(mut c.entries)
+    for entry in move entries {
+        if !entry.texture.image.is_none() { c.entries.push(move entry) }
+    }
+}
+
+fn cover_known(c:Covers,key:str) -> bool {
+    for entry in c.entries { if entry.key == key { return true } }
+    for job in c.jobs { if job.key == key { return true } }
+    false
+}
+
+fn request_covers(mut d:Desktop,keys:Vec<str>) {
+    if d.scratch.is_empty() { return }
+    for key in keys {
+        if d.covers.jobs.len() >= 3 { break }
+        if cover_known(d.covers,key) { continue }
+        d.covers.serial = d.covers.serial+1
+        let serial = d.covers.serial
+        let path = thumbnail_path(d.scratch,serial)
+        let id = request(mut d,.Thumbnail { key:key.clone(),serial })
+        if id == 0 { break }
+        d.covers.jobs.push(CoverJob { key:key.clone(),path:move path,id })
+    }
+}
+
+fn cover_ready(c:Covers) -> bool {
+    for job in c.jobs { if job.done.is_some() { return true } }
+    false
+}
+
+fn cover_step(mut d:Desktop,mut host:ui.Window,width:f32,height:f32)
+        needs {ui.WindowHost,CoverIO,std.sys.Fs} {
+    let keys = if showing_results(d.find) { search_covers(d,width,height) }
+        else { visible_covers(d.model,d.place.y,width,height) }
+    if !showing_results(d.find) && album_detail(d.model) { want_cover(mut keys,d.model.header.art) }
+    if d.playback.track is .Some(t) { want_cover(mut keys,t.art) }
+    if cover_ready(d.covers) {
+        let jobs = std.mem.take(mut d.covers.jobs)
+        for job in move jobs {
+            if job.done is .Some(ok) {
+                finish_cover(mut d.covers,mut host,keys,job,ok)
+            } else {
+                d.covers.jobs.push(move job)
+            }
+        }
+    }
+    for i in 0..d.covers.jobs.len() {
+        if !d.covers.jobs[i].cancelled && !keys.contains(d.covers.jobs[i].key) {
+            let id = d.covers.jobs[i].id
+            d.covers.jobs[i].cancelled = true
+            cancel(mut d,id)
+        }
+    }
+    request_covers(mut d,keys)
+}
+
+fn clear_covers(mut d:Desktop,mut host:ui.Window) needs {ui.WindowHost} {
+    for i in 0..d.covers.jobs.len() {
+        let id = d.covers.jobs[i].id
+        if !d.covers.jobs[i].cancelled { cancel(mut d,id) }
+    }
+    for entry in d.covers.entries {
+        if !entry.texture.image.is_none() { host.release_image(entry.texture.image) }
+    }
+    d.covers = Covers { serial:d.covers.serial }
+}

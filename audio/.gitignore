@@ -1,0 +1,6 @@
+/convert
+/.build/
+/ffmpeg
+/ffprobe
+/.blood/
+/.test.*

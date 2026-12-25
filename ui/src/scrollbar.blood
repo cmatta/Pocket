@@ -1,0 +1,29 @@
+namespace pocket
+
+// The track represents the full Plex result, including unloaded pages.
+fn draw_scrollbar(mut v:ui.View<UiMsg>,s:Screen,offset:f32,width:f32,height:f32,notes:AlbumNotes) {
+    let limit = library_scroll_limit(s,width,height,notes)
+    scroll_rail(mut v,offset,limit,height)
+}
+
+fn scroll_rail(mut v:ui.View<UiMsg>,offset:f32,limit:f32,height:f32) {
+    if limit <= 0.0 || height < 48.0 { return }
+    let thumb = (height*height/(height+limit)).max(32.0)
+    let travel = height-thumb
+    let y = offset.min(limit).max(0.0)
+    let top = travel*y/limit
+    v.row("rail",ui.Box { h:.Fill,justify:.End }) { mut v =>
+        v.stack("track",ui.Box { h:.Fill,w:.Fixed(14.0) }) { mut v =>
+            sleeve_shape(mut v,1.0,4.0,top+2.0,6.0,thumb-4.0,3.0,ui.Color.from_rgb(0x36363c,0.34))
+        }
+        v.on_drag() { ev =>
+            if ev.kind is .Cancel { return .None }
+            let pos = ((ev.y-ev.rect.y-thumb*0.5)/travel).max(0.0).min(1.0)
+            .Some(.Scroll(pos*limit))
+        }
+    }
+    v.key(.Home,ui.Mods {},.Scroll(0.0))
+    v.key(.End,ui.Mods {},.Scroll(limit))
+    v.key(.PageUp,ui.Mods {},.Scroll((y-height*0.9).max(0.0)))
+    v.key(.PageDown,ui.Mods {},.Scroll((y+height*0.9).min(limit)))
+}

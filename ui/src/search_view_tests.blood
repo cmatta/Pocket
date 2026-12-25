@@ -1,0 +1,70 @@
+namespace pocket
+
+priv fn shelf_fixture() -> Desktop {
+    let d = preview_state()
+    d.find.query = "music"
+    for section in ["Artists","Albums","Songs"] {
+        let rows:Vec<Row> = []
+        if section != "Albums" {
+            for i in 0..8u64 {
+                rows.push(Row { title:"Result $i",subtitle:"Artist",time:"",art:"$section$i",index:i,mark:0 })
+            }
+        }
+        d.find.buckets.push(SearchBucket { section:section.clone(),total:rows.len(),rows:move rows,failed:false,job:0 })
+    }
+    move d
+}
+
+priv fn shelf_draw(d:Desktop,mut v:ui.View<UiMsg>) {
+    v.stack("content",ui.Box { h:.Fill }) { mut v => draw_search(d,mut v,788.0,300.0) }
+}
+
+priv fn shelf_update(mut d:Desktop,move msg:UiMsg,move cmds:ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> {
+    match move msg {
+        .Scroll(y) => d.find.y = y,
+        .Action(a,i) => d.status = "$a:$i",
+        _ => {},
+    }
+    move cmds
+}
+
+test "search shelves share scroll offsets across cards, songs and the thumb" {
+    let d = shelf_fixture()
+    let w = ui.Scene.open<UiMsg>(2048,788.0,300.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},shelf_draw)
+    w.input_with(mut d,.Down { x:200.0,y:120.0 },shelf_draw,shelf_update)
+    w.input_with(mut d,.Up { x:200.0,y:120.0 },shelf_draw,shelf_update)
+    assert d.status == "findOpenArtists:1"
+    w.input_with(mut d,.Down { x:730.0,y:24.0 },shelf_draw,shelf_update)
+    w.input_with(mut d,.Up { x:730.0,y:24.0 },shelf_draw,shelf_update)
+    assert d.status == "findAll:Artists"
+    w.input_with(mut d,.Wheel { x:180.0,y:100.0,dy:180.0 },shelf_draw,shelf_update)
+    assert d.find.y == 180.0
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},shelf_draw)
+    w.input_with(mut d,.Down { x:43.0,y:69.0 },shelf_draw,shelf_update)
+    w.input_with(mut d,.Up { x:43.0,y:69.0 },shelf_draw,shelf_update)
+    assert d.status == "listAll:0"
+    let y = search_song_y(d,0,788.0)+25.0
+    w.input_with(mut d,.Down { x:200.0,y },shelf_draw,shelf_update)
+    w.input_with(mut d,.Up { x:200.0,y },shelf_draw,shelf_update)
+    assert d.status == "select:0"
+    w.input_with(mut d,.Pan { x:200.0,y,dy:28.5 },shelf_draw,shelf_update)
+    assert d.find.y == 208.5
+    w.input_with(mut d,.Down { x:781.0,y:170.0 },shelf_draw,shelf_update)
+    w.input_with(mut d,.Move { x:781.0,y:295.0 },shelf_draw,shelf_update)
+    w.input_with(mut d,.Up { x:781.0,y:295.0 },shelf_draw,shelf_update)
+    assert search_song_y(d,5,788.0) == 234.0
+}
+
+test "search shelves request only visible covers and suppress stale results during debounce" {
+    let d = shelf_fixture()
+    let keys = search_covers(d,788.0,200.0)
+    assert keys.len() == 5 && keys[4] == "Artists4"
+    d.find.y = 9000.0
+    let songs = search_covers(d,788.0,300.0)
+    assert songs.len() == 6 && songs[0] == "Songs0" && songs[5] == "Songs5"
+    d.find.waiting = true
+    assert search_covers(d,788.0,300.0).is_empty()
+}

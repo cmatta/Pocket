@@ -1,0 +1,155 @@
+namespace pocket
+
+// Frames use macOS points in a flipped document view. AppKit handles font
+// metrics, accessibility, image decoding, and native control interaction.
+@derive(std.Json, Copy)
+pub struct Rect { x: u64, y: u64, w: u64, h: u64 }
+
+@derive(std.Json)
+pub struct Control {
+    rect: Rect, kind: str, title: str = "", symbol: str = "", action: str = "",
+    argument: str = "", enabled: bool = true, mark: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Layout {
+    controls: Vec<Control>, height: u64 = 0,
+    gridTop: u64 = 0, columns: u64 = 0, stride: u64 = 0
+}
+
+fn rect(x: u64, y: u64, w: u64, h: u64) -> Rect { Rect { x,y,w,h } }
+
+fn caption(mut layout: Layout, box: Rect, kind: str, title: str) {
+    layout.controls.push(Control { rect: box, kind: kind.clone(), title: title.clone() })
+}
+
+fn checkbox(mut layout: Layout, x: u64, y: u64, row: Row, action: str) {
+    layout.controls.push(Control { rect: rect(x,y,22,22), kind: "check", action: action.clone(),
+        title: "Include ${row.title} on iPod", argument: "${row.index}", mark: row.mark })
+}
+
+fn welcome(width: u64) -> Layout {
+    let layout = Layout { controls: [], height: 370 }
+    let center = width / 2
+    layout.controls.push(Control { rect: rect(center-42,82,84,84), kind: "symbol", symbol: "music.note.house.fill" })
+    caption(mut layout,rect(0,187,width,44),"welcome","Your music, on your iPod")
+    caption(mut layout,rect(0,236,width,28),"hint","Choose a Plex Home profile to start building your collection.")
+    layout.controls.push(Control { rect: rect(center-90,286,180,36), kind: "primary", title: "Sign in to Plex",
+        symbol: "person.crop.circle", action: "login" })
+    layout.controls.push(Control { rect: rect(center-112,327,224,28), kind: "flat", title: "Explore a sample library",
+        action: "sample" })
+    layout
+}
+
+fn pagination(mut layout: Layout, model: Screen, width: u64) {
+    if model.continuous {
+        if !model.detail {
+            caption(mut layout,rect(width-206,27,178,22),"page","${model.total} ${model.section}")
+        }
+        return
+    }
+    if model.pages <= 1 { return }
+    let page = model.page
+    let previous = if page > 0 { page - 1 } else { 0u64 }
+    layout.controls.push(Control { rect: rect(width-182,16,30,30), kind: "button",
+        symbol: "chevron.left", action: "page", argument: "$previous", enabled: page > 0 })
+    caption(mut layout,rect(width-150,22,86,20),"page","${page+1} of ${model.pages}")
+    layout.controls.push(Control { rect: rect(width-60,16,30,30), kind: "button",
+        symbol: "chevron.right", action: "page", argument: "${page+1}", enabled: page+1 < model.pages })
+}
+
+fn detail_header(mut layout: Layout, model: Screen, width: u64) {
+    let row = model.header
+    caption(mut layout,rect(28,56,174,174),"art",row.art)
+    caption(mut layout,rect(226,77,width-266,40),"heading",row.title)
+    caption(mut layout,rect(226,119,width-266,28),"accent",row.subtitle)
+    let unit = if model.grid { "album" } else { "song" }
+    let suffix = if model.total == 1 { "" } else { "s" }
+    caption(mut layout,rect(226,148,width-266,22),"secondary","${model.total} $unit$suffix")
+    layout.controls.push(Control { rect: rect(222,186,98,34), kind: "primary", title: "Play",
+        symbol: "play.fill", action: "play", argument: "0", enabled: model.total > 0 })
+    layout.controls.push(Control { rect: rect(326,186,106,34), kind: "button", title: "Shuffle",
+        symbol: "shuffle", action: "shuffle", argument: "0", enabled: model.total > 0 })
+    checkbox(mut layout,453,192,row,if model.grid { "artist" } else { "group" })
+    caption(mut layout,rect(478,194,150,24),"normal","Sync all")
+    layout.height = 257
+}
+
+fn album_grid(mut layout: Layout, model: Screen, width: u64) {
+    let rows = model.rows
+    let columns = std.num.max(2u64,(width-34)/182)
+    let side = (width-56-(columns-1)*21)/columns
+    layout.gridTop = layout.height
+    layout.columns = columns
+    layout.stride = side+74
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let slot = if row.slot == 0 { i } else { row.slot }
+        let x = 28 + (slot%columns)*(side+21)
+        let y = layout.gridTop + (slot/columns)*layout.stride
+        let box = rect(x,y,side,side)
+        caption(mut layout,box,"art",row.art)
+        layout.controls.push(Control { rect: box, kind: "open", title: row.title.clone(),
+            action: "open", argument: "${row.index}" })
+        caption(mut layout,rect(x,y+side+9,side-22,20),"title",row.title)
+        caption(mut layout,rect(x,y+side+29,side,20),"secondary",row.subtitle)
+        checkbox(mut layout,x+side-20,y+side+7,row,"group")
+    }
+    let count = if model.continuous { model.total } else { rows.len() }
+    layout.height = layout.gridTop + ((count+columns-1)/columns)*layout.stride
+}
+
+fn song_list(mut layout: Layout, rows: Vec<Row>, width: u64) {
+    let area = width-273
+    let artist = 111+area*4/10
+    let album = 111+area*7/10
+    if width >= 760 {
+        caption(mut layout,rect(111,layout.height,artist-125,19),"small","Song")
+        caption(mut layout,rect(artist,layout.height,album-artist-14,19),"small","Artist")
+        caption(mut layout,rect(album,layout.height,width-165-album,19),"small","Album")
+        caption(mut layout,rect(width-154,layout.height,52,19),"small","Time")
+        layout.height = layout.height+25
+    }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let y = layout.height
+        layout.controls.push(Control { rect:rect(24,y,width-48,50),kind:"stripe",mark:i%2,argument:"${row.index}" })
+        checkbox(mut layout,33,y+14,row,"track")
+        caption(mut layout,rect(63,y+7,36,36),"art",row.art)
+        if width >= 760 {
+            caption(mut layout,rect(111,y+15,artist-125,20),"title",row.title)
+            caption(mut layout,rect(artist,y+15,album-artist-14,20),"normal",row.artist)
+            caption(mut layout,rect(album,y+15,width-165-album,20),"normal",row.album)
+        } else {
+            caption(mut layout,rect(111,y+6,width-275,20),"title",row.title)
+            caption(mut layout,rect(111,y+26,width-275,19),"small",row.subtitle)
+        }
+        caption(mut layout,rect(width-154,y+16,52,20),"small",row.time)
+        layout.controls.push(Control { rect: rect(57,y,width-156,50), kind: "song",
+            title: row.title.clone(), action: "select", argument: "${row.index}" })
+        layout.controls.push(Control { rect: rect(width-99,y+10,32,30), kind: "flat",
+            symbol: "play.fill", action: "play", argument: "${row.index}" })
+        layout.controls.push(Control { rect: rect(width-64,y+10,32,30), kind: "flat",
+            symbol: "ellipsis", action: "more", argument: "${row.index}" })
+        layout.height = y + 50
+    }
+}
+
+fn compose(model: Screen, loaded: bool, available: u64) -> Layout {
+    let width = std.num.max(640u64,available)
+    if !loaded { return welcome(width) }
+    let layout = Layout { controls: [], height: 66 }
+    if model.detail { detail_header(mut layout,model,width) }
+    else { caption(mut layout,rect(28,16,width-250,40),"heading",model.section) }
+    pagination(mut layout,model,width)
+    if model.rows.is_empty() && !(model.continuous && model.total > 0) {
+        let empty = if model.section == "Collection" && model.query.is_empty() {
+            "Check a song, album, or artist to add it here."
+        } else { "No matches in this section." }
+        caption(mut layout,rect(28,layout.height+34,width-56,30),"hint",empty)
+        layout.height = layout.height + 72
+    } else if model.grid { album_grid(mut layout,model,width) }
+    else { song_list(mut layout,model.rows,width) }
+    layout.height = layout.height + 18
+    layout
+}

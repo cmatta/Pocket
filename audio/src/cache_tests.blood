@@ -1,0 +1,22 @@
+namespace trackaudio
+
+test "cache key ignores field order but distinguishes metadata and types" {
+    let a = std.json.decode<std.json.Value>("{\"title\":\"A\",\"id\":12}")?
+    let b = std.json.decode<std.json.Value>("{\"id\":12,\"title\":\"A\"}")?
+    let c = std.json.decode<std.json.Value>("{\"id\":\"12\",\"title\":\"A\"}")?
+    assert metadata(a) == metadata(b)
+    assert metadata(a) != metadata(c)
+}
+
+test "AAC-LC can pass through with an unknown bitrate" {
+    assert compatible(std.json.decode<std.json.Value>(
+        "{\"codec_name\":\"aac\",\"profile\":\"LC\",\"channels\":2,\"sample_rate\":\"44100\"}")?)
+}
+
+test "ready preserves extra fields and replaces media locations" {
+    let track = std.json.decode<std.json.Value>("{\"path\":\"old\",\"art\":\"remote\",\"extra\":[true,1]}")?
+    let result = std.json.decode<std.json.Value>(ready(track, "/local", ""))?
+    assert field(result, "path") == "/local"
+    assert field(result, "art") == ""
+    assert result.get("extra")? == track.get("extra")?
+}
