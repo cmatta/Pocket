@@ -345,8 +345,9 @@ fn prepare_desktop() -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process,
 fn run_desktop(config:Launch) -> u8
     needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio } {
     let shot = config.shot
-    let host = ui.Window.open(1120.0,740.0,"Pocket",ui.tokens.Theme.Light,
-        .Standard { min_w_pt:900.0,min_h_pt:560.0 })
+    let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
+        else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
+    let host = ui.Window.open(1120.0,740.0,"Pocket",ui.tokens.Theme.Light,surface)
     if !host.is_open() { return 2u8 }
     defer host.close()
     let scene = ui.Scene.new<UiMsg>(1120.0,740.0)

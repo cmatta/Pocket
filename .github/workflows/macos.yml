@@ -32,6 +32,8 @@ jobs:
         working-directory: ui
         run: blood pkg fetch
       - name: Build and verify Pocket
+        env:
+          POCKET_VISIBLE_TESTS: "1"
         run: |
           blood --version
           ./verify.sh

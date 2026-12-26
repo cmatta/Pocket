@@ -1,4 +1,4 @@
-"""Exercise the Blood window with a real worker, mocked Plex and silent audio."""
+"""Exercise the Blood desktop offscreen unless POCKET_VISIBLE_TESTS=1."""
 import base64
 import json
 import os
@@ -79,6 +79,11 @@ with tempfile.TemporaryDirectory() as folder:
     manifest.write_text(caps.replace("caps: [", "caps: [.Stdio, "))
     shell = package / "src/shell.blood"
     source = shell.read_text()
+    if os.environ.get("POCKET_VISIBLE_TESTS") != "1":
+        # Keep the normal event loop and mock devices, without activating a window.
+        mode = ".Standard { min_w_pt:900.0,min_h_pt:560.0 }"
+        assert source.count(mode) == 1
+        source = source.replace(mode, ".Headless {}")
     for before, after in (
         ("needs { ui.WindowHost, std.sys.Process,", "needs { std.sys.Env, std.sys.Stdio, ui.WindowHost, std.sys.Process,"),
         ("let result = 0u8", "let result = 0u8\n    let stage = 0u64"),

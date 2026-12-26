@@ -85,7 +85,9 @@ Test a single short album before a large transfer. Verify track order and artwor
 
 ## Verification
 
-Run `./verify.sh` from an interactive macOS desktop with `jq` installed. It rebuilds all packages and opens temporary test windows. The first build needs network access for pinned dependencies; the tests use mock Plex responses, synthetic silence and disposable iPod databases.
+Run `./verify.sh` from a macOS desktop with `jq` installed. It rebuilds all packages and renders the Blood desktop and screenshots offscreen. The first build needs network access for pinned dependencies; the tests use mock Plex responses, synthetic silence and disposable iPod databases.
+
+GitHub Actions runs `POCKET_VISIBLE_TESTS=1 ./verify.sh` to exercise real windows and the two additional AppKit suites. This mode can take keyboard focus. Running `tests/qa_appkit.py` or `tests/pipeline.py --app` directly also opens windows.
 
 - `python3 ui/test.py` runs the Blood desktop with an isolated mock helper, exercises transactional Plex Home sign-in and checks that the playback clock advances on silent audio before pausing and relaunching.
 - `python3 tests/qa_portable.py` extracts the release ZIP to a path with spaces, checks signatures and macOS deployment targets, and exercises the app, converter and iPod reader with a system-only PATH. When `sandbox-exec` is available it also blocks access to Homebrew paths.

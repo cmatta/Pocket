@@ -23,6 +23,10 @@ audio/test.sh
 device/test.sh
 python3 tests/qa_portable.py
 tests/playback.sh
-python3 tests/qa_appkit.py
 python3 tests/pipeline.py
-python3 tests/pipeline.py --app
+if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then
+  python3 tests/qa_appkit.py
+  python3 tests/pipeline.py --app
+else
+  echo "Offscreen verification complete. GitHub Actions also runs visible AppKit tests (POCKET_VISIBLE_TESTS=1)."
+fi

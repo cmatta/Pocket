@@ -134,7 +134,8 @@ offers retry, continued editing, or explicit discard. An unexpected audio
 stop pauses the queue when the player cannot confirm the end of the track.
 
 Run `python3 ui/test.py` for the isolated mock account, thumbnail, silent audio,
-save, relaunch, approval, cancellation and unsafe-file checks. See [effect boundaries](../docs/effects.md)
+save, relaunch, approval, cancellation and unsafe-file checks. These run offscreen by default.
+GitHub Actions sets `POCKET_VISIBLE_TESTS=1` to exercise a native window. See [effect boundaries](../docs/effects.md)
 for the compiler-checked service requirements and failure types.
 After `./verify.sh`, run `POCKET_STRESS_COPY=1 POCKET_DEVICE_APP="$PWD/build/Pocket.app" python3 ui/test.py`
 to exercise 211 additions with two stalled requests, a restart and a failed download.
@@ -146,5 +147,5 @@ POCKET_UI_SHOT="$PWD/build/detail.png" POCKET_UI_DETAIL=2 \
   build/Pocket.app/Contents/MacOS/Pocket
 ```
 
-Pocket renders one frame and exits. Omit `POCKET_UI_DETAIL` for the
+Pocket renders one frame offscreen and exits. Omit `POCKET_UI_DETAIL` for the
 album grid. The sample library has gray placeholders and no playable audio.
