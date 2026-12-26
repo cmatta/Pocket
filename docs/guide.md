@@ -66,7 +66,7 @@ To build, install Blood (`blood toolchain install 0.0.22`), Xcode Command Line T
 open build/Pocket.app
 ```
 
-By default `build/Pocket.zip` contains an ad-hoc signed, unnotarized app. Distribute `build/Pocket-sources.zip` alongside it with equivalent access to the FFmpeg and libgpod sources and build scripts. Notices are in `Contents/Resources/FFmpeg` and `Contents/Resources/Licenses`. See [FFmpeg distribution requirements](../audio/README.md#building-and-shipping-ffmpeg).
+By default `build/Pocket.zip` contains an ad-hoc signed, unnotarized app. Distribute `build/Pocket-sources.zip` alongside it with equivalent access to the matching Pocket, FFmpeg and libgpod sources and build scripts. Choose **Pocket → About Pocket** for the version, source repository, [GPL v3.0 license](../LICENSE) and third-party notices. See [FFmpeg distribution requirements](../audio/README.md#building-and-shipping-ffmpeg).
 
 Use `./build.sh --ui` to reuse the compiled device helpers and cached dependencies. For an offline desktop check, run `POCKET_UI_SHOT="$PWD/build/Pocket.png" build/Pocket.app/Contents/MacOS/Pocket`. The legacy AppKit adapter remains available for regression tests via `native/build.sh`.
 

@@ -356,14 +356,19 @@ fn prepare_desktop(broker:bool) -> Launch needs { std.sys.Env, std.sys.Fs, std.s
         shot:std.sys.Env.var_non_empty("POCKET_UI_SHOT"), album:std.sys.Env.var_non_empty("POCKET_UI_DETAIL") }
 }
 
+extern service AppMenu {
+    fn install_about() = "pocket_install_about";
+}
+
 fn run_desktop(config:Launch) -> u8
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu } {
     let shot = config.shot
     let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
         else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
     let host = ui.Window.open(1120.0,740.0,"Pocket",ui.tokens.Theme.Light,surface)
     if !host.is_open() { return 2u8 }
     defer host.close()
+    if shot.is_none() { AppMenu.install_about() }
     let scene = ui.Scene.new<UiMsg>(1120.0,740.0)
     let d = preview_state()
     let helper = config.helper
@@ -684,7 +689,7 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu } {
         let mode = SessionKeychain.dispatch()
         if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
         let config = try { prepare_desktop(mode == -2)? } catch {

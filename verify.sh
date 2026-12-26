@@ -23,6 +23,13 @@ audio/test.sh
 device/test.sh
 python3 tests/qa_portable.py
 tests/playback.sh
+(
+  work=$(mktemp -d "${TMPDIR:-/tmp}/Pocket-about.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  clang -fobjc-arc -Wall -Wextra -Werror tests/about.m ui/src/About.m -framework AppKit -o "$work/about"
+  "$work/about"
+  echo "About Pocket menu and links passed."
+)
 python3 tests/pipeline.py
 if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then
   python3 tests/qa_appkit.py

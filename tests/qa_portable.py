@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import wave
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,13 +141,28 @@ def main(work):
         require(info["CFBundleExecutable"] == "Pocket", "unexpected main executable")
         require(info["CFBundleDisplayName"] == "Pocket" and info["CFBundleName"] == "Pocket",
                 "unexpected app name")
-        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("0.3", "2"),
-                "expected Pocket 0.3 (build 2)")
+        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("0.3", "3"),
+                "expected Pocket 0.3 (build 3)")
         require((contents / "Resources/Pocket.icns").is_file(), "missing Pocket icon")
         minimum(info.get("LSMinimumSystemVersion", "0"))
         minimum(info.get("LSMinimumSystemVersionByArchitecture", {}).get("arm64", "0"))
 
     check("Info.plist", plist)
+
+    def licensing():
+        require(plistlib.loads((contents / "Info.plist").read_bytes())["NSHumanReadableCopyright"]
+                == "© 2026 Chris Matta", "missing About copyright")
+        licenses = contents / "Resources/Licenses"
+        require((licenses / "Pocket.txt").read_bytes() == (ROOT / "LICENSE").read_bytes(), "wrong GPL text")
+        for name in ["Blood/LICENSE", "Blood/THIRD-PARTY-NOTICES.md", "Blood/UNICODE-LICENSE.txt",
+                     "FFmpeg/FFmpeg.txt", "libgpod-COPYING.txt"]:
+            require((licenses / name).stat().st_size > 0, "missing notice: " + name)
+        with zipfile.ZipFile(ROOT / "build/Pocket-sources.zip") as sources:
+            for name in ["LICENSE", "ui/src/About.m", "ui/src/shell.blood", "plex/main.m",
+                         "native/Info.plist", "src/appkit/entry.blood", "device/bridge.m", "audio/src/main.blood", "ui/build.sh"]:
+                require(sources.read(name) == (ROOT / name).read_bytes(), "source mismatch: " + name)
+
+    check("About notices and matching source", licensing)
     images = set()
     for path in sorted(app.rglob("*")):
         if path.is_file() and not path.is_symlink():

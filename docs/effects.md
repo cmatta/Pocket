@@ -94,7 +94,7 @@ fn pocket.checkpoint_copy(mut reader:Desktop,scope:str,home:str,mut link:Option<
 fn pocket.pause_copy(d:Desktop,home:str,scope:str) needs { std.sys.Fs } fails { std.sys.IoError }
 fn pocket.restore_copy(mut reader:Desktop,plex:Desktop,dir:str,key:str) -> bool needs { std.sys.Fs } fails { std.sys.IoError,std.json.Bad,std.Malformed }
 fn pocket.prepare_desktop(broker:bool) -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError, std.os.Errno }
-fn pocket.run_desktop(config:Launch) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio }
+fn pocket.run_desktop(config:Launch) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu }
 ```
 
 ## plex

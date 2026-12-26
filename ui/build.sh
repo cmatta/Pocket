@@ -44,7 +44,7 @@ cp ui/package.{blood,lock} "$work/"
 for source in src/*.blood; do
     [[ "$source" == *_tests.blood ]] || cp "$source" "$work/src/"
 done
-cp ui/src/*.blood ui/src/Keychain.m "$work/src/"
+cp ui/src/*.blood ui/src/{Keychain,About}.m "$work/src/"
 export MACOSX_DEPLOYMENT_TARGET=26.0
 app="$work/Pocket.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -66,6 +66,10 @@ clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit -framework IOKit ui/vol
 if [[ ${POCKET_USE_BUILT_DEVICE:-0} != 1 ]]; then device/build.sh; fi
 cp device/ipod device/bridge "$app/Contents/MacOS/"
 python3 device/deps.py bundle "$app/Contents"
+licenses="$app/Contents/Resources/Licenses"
+install -m 644 LICENSE "$licenses/Pocket.txt"
+cp -R licenses/Blood "$licenses/"
+cp -R audio/notices "$licenses/FFmpeg"
 if [[ ! -x audio/ffmpeg || ! -x audio/ffprobe ]]; then sh audio/build-ffmpeg.sh; fi
 mkdir "$work/audio"
 cp -R audio/{src,package.blood} "$work/audio/"
@@ -116,10 +120,18 @@ codesign --verify --strict --deep "$app"
 cd "$root"
 if [[ ${1:-} == --release ]]; then
     ditto -c -k --keepParent "$app" "$work/Pocket.zip"
+    # Include the source used for this build, even outside a Git checkout.
+    # Never archive the working directory, signing material or test data.
     zip -q -MM "$work/Pocket-sources.zip" \
-        audio/.build/ffmpeg-8.1.4.tar.xz audio/build-ffmpeg.sh \
-        device/.build/libgpod.tar.bz2 device/build.sh device/bridge.m device/deps.py \
-        device/package.blood device/platform.m device/src/*.blood
+        LICENSE README.md licenses/README.md licenses/Blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} \
+        build.sh verify.sh notarize.sh package.{blood,lock} src/*.blood src/appkit/*.blood \
+        {ui,audio,device,plex}/{README.md,package.blood,build.sh,src/*.blood} {ui,device,plex}/test.py \
+        ui/{package.lock,flow.blood,provision.py,volumes.m,src/Keychain.m,src/About.m} \
+        native/*.{c,m,h,plist,sh} plex/{main.m,stream.inc,worker.inc} \
+        audio/.build/ffmpeg-8.1.4.tar.xz audio/{build-ffmpeg.sh,test.sh,test_broker.py} \
+        audio/notices/{COPYING.LGPLv2.1,FFmpeg.txt} audio/fixtures/{alac.m4a,art.jpg,silence.{aac,aiff,flac,m4a,mp3,ogg,opus,wav}} \
+        device/.build/libgpod.tar.bz2 device/{bridge.m,deps.py,platform.m,test.sh,test-images.sh,test_images.py} \
+        tests/*.{h,inc,m,py,sh} docs/{*.md,album-transfer.png}
 fi
 check_target
 if [[ -e "$target" ]]; then

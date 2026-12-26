@@ -10,7 +10,7 @@ Package {
             "initWithContentsOfURL:error:","duration","currentTime","setCurrentTime:",
             "isPlaying","play","pause","stop","release","setNumberOfLoops:"]
         macos: Link {
-            c_sources: ["src/Keychain.m"]
+            c_sources: ["src/Keychain.m","src/About.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFAudio","Security","Foundation"]
         }

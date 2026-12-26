@@ -11,3 +11,5 @@ Listen before you choose. Pocket saves your Collection even when your iPod is un
 Pocket supports the **5.5‑generation iPod Video** running Apple firmware. Back up your iPod before your first sync.
 
 Download `Pocket.zip`, unzip it, and drag **Pocket.app** to Applications. The current downloads aren’t notarized. See the [first-launch notes](docs/guide.md#try-it) if macOS blocks it.
+
+© 2026 Chris Matta · [GNU General Public License v3.0 only](LICENSE) · [Third-party notices](licenses/README.md)

@@ -68,5 +68,5 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag "${flags[@]}" --title "Pocket ${GITHUB_REF_NAME#v}" \
-            --notes 'Download **Pocket.zip** for Apple silicon Macs running macOS 26 or later. Unzip it and drag Pocket.app to Applications. The app is ad-hoc signed and not notarized. See the README for first launch and iPod backup instructions. Pocket-sources.zip contains the matching FFmpeg and libgpod sources and build scripts.' \
+            --notes 'Download **Pocket.zip** for Apple silicon Macs running macOS 26 or later. Unzip it and drag Pocket.app to Applications. The app is ad-hoc signed and not notarized. See the README for first launch and iPod backup instructions. **Pocket-sources.zip** includes the matching Pocket source (GPL-3.0-only), build scripts, and FFmpeg and libgpod sources.' \
             Pocket.zip Pocket-sources.zip SHA256SUMS.txt
