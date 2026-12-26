@@ -18,6 +18,7 @@ server = "https://pms.example:32400"
 user = '<user id="42" authenticationToken="switched"/>'
 art = "/library/metadata/9/thumb/123"
 part = "/library/parts/99/123/file.flac"
+original = part + "?stripTags=0"
 track = dict(type="track", ratingKey="12", title="Test", grandparentTitle="Band",
              parentTitle="Record", parentRatingKey="10", originalTitle="Singer", parentYear=2020, parentIndex=1,
              index=2, duration=189000, Genre=[dict(tag="Rock")], parentThumb=art,
@@ -36,6 +37,7 @@ routes = {
         dict(type="artist", key=8, title="Other")])),
     f"GET {server}/library/metadata/12 access": dict(MediaContainer=dict(Metadata=[track])),
     f"GET {server}{part} access": "original",
+    f"GET {server}{original} access": "original",
     f"GET {server}{art} access": dict(base64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
 }
 
@@ -87,7 +89,7 @@ def fixtures(overrides=None):
 
 
 def segmented_audio(track_id, dest):
-    key = f"GET {server}{part} access"
+    key = f"GET {server}{original} access"
     metadata = f"GET {server}/library/metadata/12 access"
     unit = 65536
     payload = bytes(i % 251 for i in range(9 * unit + 17))
@@ -686,13 +688,29 @@ def suite():
             assert partial["playlists"] == []
     fixtures({track_route: dict(httpStatus=403)})
     run("catalog", fail=True)
+    # Plex can omit ID3 from the default response while Part.size includes it.
+    mp3 = part.replace(".flac", ".mp3")
+    frames = b"\xff\xfb\x90\x00" + bytes(413)
+    tagged = b"ID3\x03\x00\x00\x00\x00\x02\x0a" + bytes(266) + frames
+    row = dict(track, Media=[dict(Part=[dict(key=mp3, size=len(tagged))])])
+    tagged_key = f"GET {server}{mp3}?stripTags=0 access"
+    mp3_routes = {
+        f"GET {server}/library/metadata/12 access": dict(MediaContainer=dict(Metadata=[row])),
+        f"GET {server}{mp3} access": dict(base64=base64.b64encode(frames).decode(), length=len(frames)),
+    }
+    whole = dict(base64=base64.b64encode(tagged).decode(), length=len(tagged))
+    for reply in (whole, dict(interrupted=True, rangeReply=dict(
+            whole, contentRange=f"bytes 0-{len(tagged)-1}/{len(tagged)}"))):
+        fixtures({**mp3_routes, tagged_key: reply})
+        run("audio", first["id"], root / "tagged")
+        assert (root / "tagged").read_bytes() == tagged
     binary = b"fLaC\x00\xff\xfe"
-    fixtures({f"GET {server}{part} access": dict(base64=base64.b64encode(binary).decode())})
+    fixtures({f"GET {server}{original} access": dict(base64=base64.b64encode(binary).decode())})
     run("audio", first["id"], root / "binary")
     assert (root / "binary").read_bytes() == binary
     # HTTP 200 headers can arrive before the connection drops. Exercise
     # the same classification as NSURLSession, including a full 206 retry.
-    media_key = f"GET {server}{part} access"
+    media_key = f"GET {server}{original} access"
     full = dict(base64=base64.b64encode(binary).decode(), contentRange="bytes 0-6/7")
     # Each sample advances the mock clock one second. Cancelled requests
     # deliver a valid but stale file after the replacement has finished.
@@ -777,7 +795,7 @@ def suite():
     with ExitStack() as stack:
         batch = [stack.enter_context(launch("cover", first["art"], root / f"{i}.jpg",
                                             hold=server + art if i < 4 else "")) for i in range(48)]
-        download = stack.enter_context(launch("audio", first["id"], root / "download", hold=server + part))
+        download = stack.enter_context(launch("audio", first["id"], root / "download", hold=server + original))
         run("audio", first["id"], root / "playback")
         assert run("catalog") == result
         assert not any(p.poll() is not None for p in batch)

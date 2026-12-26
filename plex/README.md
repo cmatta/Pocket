@@ -83,7 +83,9 @@ before parsing stdout. Pass opaque IDs as individual string arguments.
    unavailable (HTTP 401/403/404/405), the helper warns on stderr and skips
    that enrichment or playlist. Failure to read the track list is fatal.
 5. `plex/plex audio ID DEST` downloads the original single-part file from the
-   first media version without transcoding. After an interrupted response,
+   first media version without transcoding. Full and ranged requests use
+   `stripTags=0` because Plex counts ID3 tags in `Part.size` even when it
+   omits them from the default MP3 response. After an interrupted response,
    Pocket retries the same origin with a full GET and then `bytes=0-`,
    pausing 150 ms and 350 ms respectively. If that stream also drops,
    Pocket requests sequential 128 KiB ranges, halving the window on failure

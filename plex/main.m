@@ -1189,7 +1189,10 @@ static void audio(NSString *key, NSString *dest) {
     double started = plex_route_now();
     NSDictionary *part = audioPart(key, started);
     NSString *size = str(part[@"size"]);
-    routedRequest(part[@"key"], dest, NO, nil, started, digits(size) ? size.longLongValue : 0);
+    // Part.size includes ID3 tags that Plex may strip from the default response.
+    // Use the same original representation for full downloads and every range.
+    NSString *original = [part[@"key"] stringByAppendingString:@"?stripTags=0"];
+    routedRequest(original, dest, NO, nil, started, digits(size) ? size.longLongValue : 0);
 }
 #include "stream.inc"
 static NSData *jpeg(NSData *data, BOOL thumbnail) {

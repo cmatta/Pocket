@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory() as folder:
     run(root/"device/.build/bridge-test", "fixture", mount)
     silent = (root/"audio/fixtures/silence.flac").read_bytes()
     routes = fixtures["routes"]
-    routes[f'GET {fixtures["server"]}{fixtures["part"]} access'] = dict(base64=base64.b64encode(silent).decode())
+    for path in (fixtures["part"], fixtures["original"]):
+        routes[f'GET {fixtures["server"]}{path} access'] = dict(base64=base64.b64encode(silent).decode())
     if "--app" in sys.argv:
         routes = {key: value for key, value in routes.items() if "X-Plex-Container" not in key}
         album = dict(type="album", ratingKey=10, title="Record", parentTitle="Band", thumb=fixtures["art"])

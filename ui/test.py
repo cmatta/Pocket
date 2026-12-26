@@ -37,6 +37,7 @@ def routes(sample="silence.flac"):
     row = dict(fixtures["track"], Media=[dict(Part=[dict(key=part)])])
     table[f"GET {server}/library/metadata/12 access"] = dict(MediaContainer=dict(Metadata=[row]))
     table[f"GET {server}{part} access"] = media(sample)
+    table[f"GET {server}{part}?stripTags=0 access"] = table[f"GET {server}{part} access"]
     table[f"GET {server}{fixtures['art']} access"] = media("art.jpg")
     table[f"GET {server}/photo/:/transcode?width=400&height=400&minSize=0&upscale=0"
           "&url=%2Flibrary%2Fmetadata%2F9%2Fthumb%2F123 access"] = media("art.jpg")
@@ -235,7 +236,7 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
         saved_collection = collection.read_bytes()
         batch = json.loads(saved_collection)
         table = routes()
-        audio_key = f"GET {fixtures['server']}{fixtures['part']} access"
+        audio_key = f"GET {fixtures['server']}{fixtures['original']} access"
         table[audio_key] = dict(interrupted=True, rangeReply=table[audio_key])
         total = 211 if os.environ.get("POCKET_STRESS_COPY") else 10
         for key in range(13, 12+total):
