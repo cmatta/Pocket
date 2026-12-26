@@ -9,7 +9,10 @@ to reconnect silently at launch. **Sample Library** in the sidebar means
 the albums are fictional and have no artwork. Choose **Sign In to Plex…** for browser
 sign-in, Plex Home profile selection and a music library. **Connect to Plex**
 reuses the saved session. **Allow Plex Access** retries with Keychain
-interaction after a silent refusal. The legacy AppKit client uses separate credentials.
+interaction after a silent refusal. Provisioned builds use Pocket’s private
+Data Protection Keychain group. During migration the original login remains
+intact until the protected copy has been read back successfully. The legacy
+AppKit client uses separate credentials. See [Developer ID distribution](../docs/guide.md#local-developer-id-distribution).
 
 Live mode requests visible artwork and metadata pages, streams supported
 originals through AVPlayer, and keeps a per-library collection under

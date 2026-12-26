@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target="${POCKET_UI_TARGET:-$PWD/build/Pocket.app}"
 identity=${POCKET_SIGN_IDENTITY:--}
+if [[ "$identity" != - && -z ${POCKET_PROFILE:-} ]]; then
+    echo 'Set POCKET_PROFILE to the Developer ID profile for com.cmatta.Pocket.' >&2
+    exit 1
+fi
 root=$PWD
 bundle_id=$(plutil -extract CFBundleIdentifier raw native/Info.plist)
 check_target() {
@@ -40,7 +44,7 @@ cp ui/package.{blood,lock} "$work/"
 for source in src/*.blood; do
     [[ "$source" == *_tests.blood ]] || cp "$source" "$work/src/"
 done
-cp ui/src/*.blood "$work/src/"
+cp ui/src/*.blood ui/src/Keychain.m "$work/src/"
 export MACOSX_DEPLOYMENT_TARGET=26.0
 app="$work/Pocket.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -70,7 +74,15 @@ cp audio/{ffmpeg,ffprobe} "$app/Contents/MacOS/"
 cp -R audio/notices "$app/Contents/Resources/FFmpeg"
 install -m 644 audio/build-ffmpeg.sh "$app/Contents/Resources/FFmpeg/"
 cp -R plex/{src,build.sh,package.blood,main.m,worker.inc,stream.inc} "$work/plex/"
-sh "$work/plex/build.sh" --preview
+if [[ -n ${POCKET_PROFILE:-} ]]; then
+    [[ "$identity" != - ]] || { echo "Developer ID required for a profile" >&2; exit 1; }
+    security cms -D -i "$POCKET_PROFILE" -o "$work/profile.plist"
+    python3 ui/provision.py "$work/profile.plist" "$app/Contents/Info.plist" "$work/entitlements.plist"
+    cp "$POCKET_PROFILE" "$app/Contents/embedded.provisionprofile"
+    sh "$work/plex/build.sh" --broker
+else
+    sh "$work/plex/build.sh" --preview
+fi
 cp "$work/plex/plex" "$app/Contents/MacOS/"
 cd "$work"
 blood check
@@ -93,6 +105,12 @@ for file in "$app"/Contents/Frameworks/*.dylib "$app"/Contents/MacOS/*; do
         "${sign[@]}" "$file"
     fi
 done
+if [[ -n ${POCKET_PROFILE:-} ]]; then
+    hash=$(codesign -dvvv "$app/Contents/MacOS/plex" 2>&1 | sed -n 's/^CDHash=//p')
+    [[ ${#hash} == 40 ]] || exit 1
+    plutil -insert PocketPlexCDHash -string "$hash" "$app/Contents/Info.plist"
+    sign+=(--entitlements "$work/entitlements.plist")
+fi
 "${sign[@]}" "$app"
 codesign --verify --strict --deep "$app"
 cd "$root"

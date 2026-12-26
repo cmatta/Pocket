@@ -120,6 +120,23 @@ def main(work):
         require(info["CFBundleIdentifier"] == "com.cmatta.Pocket", "unexpected bundle identifier")
         for target, identifier in ((app, "com.cmatta.Pocket"), (bin_dir / "plex", "com.cmatta.Pocket.plex")):
             run("/usr/bin/codesign", "--verify", "-R", f'=identifier "{identifier}"', target)
+        if os.environ.get("POCKET_PROFILE") or "PocketPlexCDHash" in info:
+            profile = contents / "embedded.provisionprofile"
+            require(profile.is_file(), "missing Keychain provisioning profile")
+            run("/usr/bin/codesign", "--verify", "-R",
+                '=cdhash H"{}"'.format(info["PocketPlexCDHash"]), bin_dir / "plex")
+            run("/usr/bin/codesign", "-d", f"--extract-certificates={work / 'leaf'}", app)
+            # Apple's CMS decoder needs the signing user's default keychain.
+            # Keep the packaged app and helpers in the isolated test HOME.
+            decoded = subprocess.run(["/usr/bin/security", "cms", "-D", "-i", profile],
+                                     capture_output=True, timeout=30)
+            require(decoded.returncode == 0, "cannot decode Developer ID provisioning profile")
+            provision = plistlib.loads(decoded.stdout)
+            require((work / "leaf0").read_bytes() in provision["DeveloperCertificates"],
+                    "profile does not authorize the signing certificate")
+            signed = plistlib.loads(run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app).encode())
+            expected = provision["ApplicationIdentifierPrefix"][0] + ".com.cmatta.Pocket"
+            require(signed["com.apple.application-identifier"] == expected, "wrong Keychain identity")
         require(info["CFBundleExecutable"] == "Pocket", "unexpected main executable")
         require(info["CFBundleDisplayName"] == "Pocket" and info["CFBundleName"] == "Pocket",
                 "unexpected app name")

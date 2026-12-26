@@ -50,8 +50,9 @@ fn device_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys
 fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.Env} {
     let total = if std.sys.Env.var_non_empty("POCKET_STRESS_COPY").is_some() { 211u64 } else { 10u64 }
     if stage == 0 {
-        if !d.session.needsApproval { return false }
-        desktop_action(mut d,"connect","")
+        // The session was migrated before these copy and resume launches.
+        assert !d.session.needsApproval && !d.session.approve
+        if !d.session.live { return false }
         stage = 10
         return false
     }
@@ -186,6 +187,14 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
             assert !d.session.live
             return d.session.message == "Cannot read the saved collection. Kept the original file."
         } else if restore {
+            if std.sys.Env.var_non_empty("MOCK_WRITE_FAILURE").is_some() {
+                assert !d.session.live
+                return d.session.message == "Pocket Keychain unavailable."
+            }
+            if std.sys.Env.var_non_empty("SILENT_RESTORE").is_some() {
+                assert !d.session.needsApproval && !d.session.approve
+                return d.session.live && d.core.loaded
+            }
             if !d.session.needsApproval { return false }
             desktop_action(mut d,"connect","")
         } else {

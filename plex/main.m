@@ -2,6 +2,7 @@
 #import <Security/Security.h>
 #import <ImageIO/ImageIO.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -129,7 +130,34 @@ static BOOL interactiveWorker;
 static NSString *const approvalNeeded = @"Choose Allow Plex Access in the sidebar to use the saved Plex session.";
 static void store(Operation op) {
     NSData *data = nil;
-#ifdef MOCK
+#ifdef POCKET_BROKER
+    // One private, inherited socket for exactly one transaction. No session
+    // data appears in the desktop protocol, arguments, environment or logs.
+    int fd = 3;
+    NSData *payload = op == Save ? encode(@{@"client":state[@"client"], @"scope":state[@"scope"],
+                                           @"server":state[@"server"]}) : nil;
+    check(payload.length <= 1048576, @"Plex session is too large.");
+    uint32_t size = (uint32_t)payload.length;
+    int yes = 1;
+    check(!setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes) &&
+          send(fd, &size, sizeof size, 0) == sizeof size, @"Pocket session unavailable.");
+    for (NSUInteger offset = 0; offset < size;) {
+        ssize_t n = send(fd, (const char *)payload.bytes + offset, size - offset, 0);
+        check(n > 0, @"Cannot save Plex login.");
+        offset += n;
+    }
+    OSStatus status;
+    check(recv(fd, &status, sizeof status, MSG_WAITALL) == sizeof status &&
+          recv(fd, &size, sizeof size, MSG_WAITALL) == sizeof size && size <= 1048576,
+          @"Cannot reach Pocket Keychain.");
+    NSMutableData *bytes = [NSMutableData dataWithLength:size];
+    check(!size || recv(fd, bytes.mutableBytes, size, MSG_WAITALL) == size, @"Incomplete Pocket session.");
+    close(fd);
+    if (op == Load && (status == errSecInteractionNotAllowed || status == errSecAuthFailed ||
+                       status == errSecUserCanceled)) check(NO, approvalNeeded);
+    check(!status || (op == Load && status == errSecItemNotFound), @"Pocket Keychain unavailable.");
+    if (size) data = bytes;
+#elif defined(MOCK)
     NSString *path = [sessionDirectory() stringByAppendingPathComponent:@"state"];
     if (op == Load && NSProcessInfo.processInfo.environment[@"MOCK_COUNT_LOADS"]) {
         int fd = open([path stringByAppendingString:@".loads"].fileSystemRepresentation,
@@ -1248,6 +1276,9 @@ int main(int argc, const char **argv) {
             }
             if (argc == 2 && [cmd isEqual:@"worker"]) return worker();
             if (argc == 2 && [cmd isEqual:@"--worker-child"]) return child();
+#ifdef POCKET_BROKER
+            check(argc == 2 && ([cmd isEqual:@"signin"] || [cmd isEqual:@"logout"]), @"Use Pocket to connect.");
+#endif
             thumbnailCommand = [cmd isEqual:@"thumbnail"];
             BOOL artwork = thumbnailCommand || [cmd isEqual:@"cover"];
             if (argc == 4 && artwork) acquireCoverSlot(thumbnailCommand);

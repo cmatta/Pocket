@@ -343,10 +343,14 @@ struct Launch {
     home:str, helper:str, scratch:str, shot:Option<str>, album:Option<str>
 }
 
-fn prepare_desktop() -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
+extern service SessionKeychain {
+    fn dispatch() -> i32 = "pocket_session_dispatch";
+}
+
+fn prepare_desktop(broker:bool) -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno } {
     let home = std.sys.home_dir() ?? ""
-    let helper = sibling_worker()?
+    let helper = if broker { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } else { sibling_worker()? }
     let scratch = std.os.temp_dir(std.sys.temp_dir(),"Pocket")?
     Launch { home:move home, helper:move helper, scratch:move scratch,
         shot:std.sys.Env.var_non_empty("POCKET_UI_SHOT"), album:std.sys.Env.var_non_empty("POCKET_UI_DETAIL") }
@@ -680,8 +684,10 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio } {
-        let config = try { prepare_desktop()? } catch {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain } {
+        let mode = SessionKeychain.dispatch()
+        if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
+        let config = try { prepare_desktop(mode == -2)? } catch {
             std.sys.IoError { .. } => return 5u8,
             std.os.Errno { .. } => return 4u8,
         }

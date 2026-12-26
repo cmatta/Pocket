@@ -57,7 +57,9 @@ static NSDictionary *workerSession(void) {
             if (!attempted) {
                 attempted = YES;
                 sessionFD = openLock(@"lock");
-                generation = readGeneration(LOCK_SH);
+                // The first read can migrate the legacy item. Serialize it
+                // against logout, account selection and other first reads.
+                generation = readGeneration(LOCK_EX);
                 @try { store(Load); }
                 @catch (NSException *exception) {
                     if ([exception.name isEqual:@"PlexWorkerError"]) loadFailure = exception.reason;

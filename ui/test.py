@@ -64,9 +64,11 @@ with tempfile.TemporaryDirectory() as folder:
         }
     }
 """))
-    subprocess.run(["sh", "build.sh", "--preview-mock"], cwd=tmp / "plex", check=True)
+    subprocess.run(["sh", "build.sh", "--broker-mock"], cwd=tmp / "plex", check=True)
     package = tmp / "desktop"
     shutil.copytree(root / "ui/src", package / "src")
+    adapter = package / "src/Keychain.m"
+    adapter.write_text("#define POCKET_KEYCHAIN_TEST 1\n" + adapter.read_text())
     for source in (root / "src").glob("*.blood"):
         if not source.name.endswith("_tests.blood"):
             shutil.copy(source, package / "src")
@@ -138,6 +140,8 @@ esac
     (tmp / "fixture.json").write_text(json.dumps(dict(name="Test",model="iPod Video",token="original",
         writable=True,tracks=[track],playlists=[dict(title="Favorites",ids=["22","22"])])))
     shutil.copy(tmp / "plex/plex-mock", helper)
+    signature = subprocess.check_output(["codesign", "-dvvv", helper], stderr=subprocess.STDOUT, text=True)
+    env["MOCK_HELPER_HASH"] = next(s.split("=")[1] for s in signature.splitlines() if s.startswith("CDHash="))
     if not (root / "audio/ffmpeg").exists():
         subprocess.run(["sh","audio/build-ffmpeg.sh"],check=True,cwd=root)
     shutil.copy(root / "audio/ffmpeg", package / "ffmpeg")
@@ -183,9 +187,21 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
             marker = tmp / "Library/Application Support/PlexIPodSync/preview/lock"
             marker.parent.mkdir(parents=True)
             shutil.copy(tmp / "preview/lock", marker)
+            # An older Pocket saved the full login in the file-based Keychain.
+            legacy = (tmp / "preview/state").rename(tmp / "preview/legacy")
+            legacy.write_text(json.dumps({**json.loads(legacy.read_text()), "login":"obsolete"}))
+            previous = legacy.read_bytes()
+            failed = {**env, "RESTORE":"1", "MOCK_WRITE_FAILURE":"1"}
+            failed.pop("MOCK_COUNT_LOADS")
+            subprocess.run([binary], env=failed, check=True, timeout=30)
+            assert legacy.read_bytes() == previous and not (tmp / "preview/state").exists()
         stage = dict(MOCK_REQUIRE_APPROVAL="1", RESTORE="1") if restore else {}
         subprocess.run([binary], env={**env, **stage}, check=True, timeout=30)
         assert (tmp / "preview/state.loads").read_bytes() == (b"..." if restore else b".")
+        assert set(json.loads((tmp / "preview/state").read_bytes())) == {"client", "scope", "server"}
+        assert not (tmp / "preview/legacy").exists()
+    subprocess.run([binary], env={**env, **stage, "SILENT_RESTORE":"1"}, check=True, timeout=30)
+    assert (tmp / "preview/state.loads").read_bytes() == b"...."
     if os.environ.get("POCKET_DEVICE_APP"):
         for name in ("convert", "ffprobe"):
             shutil.copy(cli.parent / name, package / name)

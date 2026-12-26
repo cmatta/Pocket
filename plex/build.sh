@@ -7,6 +7,8 @@ case "${1:-}" in
   "") ;;
   --mock) target=plex-mock; set -- -DMOCK ;;
   --preview) set -- -DPOCKET_PREVIEW ;;
+  --broker) set -- -DPOCKET_PREVIEW -DPOCKET_BROKER ;;
+  --broker-mock) target=plex-mock; set -- -DPOCKET_PREVIEW -DPOCKET_BROKER -DMOCK ;;
   --preview-mock) target=plex-mock; set -- -DPOCKET_PREVIEW -DMOCK ;;
   *) exit 2 ;;
 esac

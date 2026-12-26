@@ -48,9 +48,9 @@ If browsing stalls on a home network, check Pocket’s access under **System Set
 
 Click **Plex · Connected** at the bottom of the sidebar, then **Sign Out** to stop playback and remove Pocket’s saved Plex login from this Mac. Finish or cancel any iPod copy first. Your Collection stays on this Mac, and signing out of Pocket leaves your browser session unchanged.
 
-Pocket stores the Plex session in the macOS login keychain. One helper tries to read it silently at startup and shares the session across browsing, artwork, playback and sync downloads. If macOS requires approval, click **Allow Plex Access** in the sidebar.
+Provisioned Developer ID builds keep the selected Plex library session in Pocket’s private Data Protection Keychain group on this Mac. Pocket tries to import an existing login silently. If macOS requires approval for that migration, click **Allow Plex Access** in the sidebar. Pocket verifies the new item before removing the old one. Subsequent launches use the protected item while the Mac is unlocked.
 
-This development build uses ad-hoc signing. macOS can treat a rebuilt `plex` helper as a different program. **Allow** authorizes a single access; **Always Allow** can remember approval for this build. Only approve a prompt if you recognize the requesting helper and expected the action. The macOS prompt uses your login keychain password, separate from a Plex Home PIN. Pocket never needs you to type your Mac password into its own window.
+Ad-hoc development builds still use the login keychain and cannot access the protected session. macOS can treat a rebuilt `plex` helper as a different program. Only approve a prompt if you recognize the requester and expected the action. Pocket never needs you to type your Mac password into its own window.
 
 ## Build on macOS
 
@@ -72,13 +72,16 @@ Use `./build.sh --ui` to reuse the compiled device helpers and cached dependenci
 
 ### Local Developer ID distribution
 
-Choose a Developer ID Application identity from `security find-identity -v -p codesigning`. Configure `xcrun notarytool store-credentials Pocket` once on the signing Mac. Keep private keys outside the checkout.
+Choose a Developer ID Application identity from `security find-identity -v -p codesigning`. In Apple Developer, register `com.cmatta.Pocket` as an explicit App ID and download a Developer ID distribution profile for that certificate. Pocket uses its own application identifier as its private access group; no shared Keychain entitlement or helper App ID is required. Configure `xcrun notarytool store-credentials Pocket` once on the signing Mac. Keep private keys outside the checkout.
 
 ```sh
-POCKET_SIGN_IDENTITY="<certificate fingerprint>" ./verify.sh && ./notarize.sh
+POCKET_PROFILE="/absolute/path/Pocket.provisionprofile" \
+  POCKET_SIGN_IDENTITY="<certificate fingerprint>" ./verify.sh && ./notarize.sh
 ```
 
 The signed build enables hardened runtime and secure timestamps for the app, helpers and libraries. `notarize.sh` submits the verified ZIP using the `Pocket` Keychain profile (override with `POCKET_NOTARY_PROFILE`). It staples the accepted ticket to an extracted copy, checks the repackaged app with Gatekeeper and writes `build/SHA256SUMS.txt`. Distribute the final `build/Pocket.zip`; the original `build/Pocket.app` remains unstapled.
+
+With `POCKET_PROFILE` and `POCKET_SIGN_IDENTITY` exported, `bash tests/keychain_update.sh` checks access across two different signed test builds. It uses random, disposable Keychain service names and a fictional session. The first build saves the item. The second reads it with interaction disabled and signs out. Neither build opens a window or contacts Plex.
 
 ## Data and compatibility
 

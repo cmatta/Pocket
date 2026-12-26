@@ -9,7 +9,11 @@ Package {
             "CGBitmapContextCreate","CGContextDrawImage","AVAudioPlayer","alloc",
             "initWithContentsOfURL:error:","duration","currentTime","setCurrentTime:",
             "isPlaying","play","pause","stop","release","setNumberOfLoops:"]
-        macos: Link { frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFAudio"] }
+        macos: Link {
+            c_sources: ["src/Keychain.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFAudio","Security","Foundation"]
+        }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },

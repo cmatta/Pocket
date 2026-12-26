@@ -21,7 +21,15 @@ browser launch, opaque ID codec, and media downloads and JPEG export. The
 synchronous `plex_catalog` call receives only the section key. Its callbacks
 return page bytes or scoped IDs. Credentials stay in the helper.
 
-The Blood desktop build uses `--preview`, a separate Keychain service
+Provisioned desktop builds use `--broker`. Only Pocket has the private
+application identifier entitlement. A background instance of Pocket verifies
+its parent and the signed helper's code hash, then performs one Keychain
+transaction over an inherited socket while the helper holds the generation
+lock. Only the client ID, selected server and library scope are persisted.
+No Plex login token or PIN is sent to the desktop UI. The mock desktop uses
+`--broker-mock` and a disposable store.
+
+The ad-hoc desktop build uses `--preview`, a separate Keychain service
 (`org.plex-ipod-sync.plex.preview`) and its own generation lock. Its `signin`
 command keeps a pending login in memory and commits only after successful
 library selection. `worker` accepts `["scope"]` to identify the selected
