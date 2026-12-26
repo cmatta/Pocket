@@ -170,6 +170,35 @@ fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.E
 }
 
 fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
+    if std.sys.Env.var_non_empty("RECOVERY_FLOW").is_some() {
+        if stage == 0 {
+            if !d.device.pending { return false }
+            desktop_action(mut d,"podOpen","")
+        } else if stage == 1 || stage == 3 {
+            if !d.pod.active || d.pod.busy { return false }
+            desktop_action(mut d,"podConfirmRecovery","")
+            assert !pod_committing(d.pod)
+            desktop_action(mut d,"podRecovery","")
+            assert d.pod.command is .CheckRecovery
+        } else if stage == 2 || stage == 4 {
+            if d.pod.busy { return false }
+            assert d.pod.page == "Recovery"
+            assert d.pod.recovery is .Some(plan) && plan.slots == 16 && !plan.journal
+            if stage == 2 {
+                desktop_action(mut d,"podCancel","")
+                assert d.pod.recovery.is_none() && !pod_committing(d.pod)
+            } else {
+                desktop_action(mut d,"podConfirmRecovery","")
+                assert pod_committing(d.pod) && !pod_can_leave(d.pod)
+            }
+        } else {
+            if d.pod.busy { return false }
+            assert !d.device.pending && d.core.loaded && d.pod.name == "New Name"
+            return true
+        }
+        stage = stage+1
+        return false
+    }
     if std.sys.Env.var_non_empty("COPY_TEST").is_some() { return copy_flow(mut d,mut stage) }
     if std.sys.Env.var_non_empty("DEVICE_FLOW").is_some() { return device_flow(mut d,mut stage) }
     let restore = std.sys.Env.var_non_empty("RESTORE").is_some()

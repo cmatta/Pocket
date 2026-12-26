@@ -1,5 +1,25 @@
 namespace pocket
 
+test "recovery refuses a busy device, a replacement mount and stale confirmation after failure" {
+    let d = test_pod(true)
+    d.device.pending = true
+    d.pod.running = .CheckRecovery
+    d.pod.reply = "locked"
+    pod_finish(mut d,true,initial().chosen)
+    assert d.pod.recovery.is_none() && d.pod.message.contains("syncing")
+    d.pod.page = "Recovery"
+    d.pod.recovery = .Some(PodRecovery { token:"fixture",journal:true,slots:0 })
+    d.device.identity = "replacement"
+    desktop_action(mut d,"podConfirmRecovery","")
+    assert !pod_committing(d.pod)
+    d.device.identity = d.pod.identity.clone()
+    d.pod.running = .Recover
+    pod_finish(mut d,false,initial().chosen)
+    assert d.pod.recovery.is_none() && d.pod.page == "Overview" && !d.core.loaded
+    desktop_action(mut d,"podConfirmRecovery","")
+    assert !pod_committing(d.pod) && d.device.pending
+}
+
 test "a paused addition cannot transfer to a replacement mount, Plex scope, changed database or edited selection" {
     provide { std.sys.MemFs } {
         let plex = preview_state()

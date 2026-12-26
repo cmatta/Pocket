@@ -67,7 +67,8 @@ device/ipod add "/Volumes/My iPod" /absolute/path/additions.json
 device/ipod stream "/Volumes/My iPod" /absolute/path/plan.json
 device/ipod identity "/Volumes/My iPod"
 device/ipod sync "/Volumes/My iPod" /absolute/path/manifest.json
-device/ipod recover "/Volumes/My iPod"
+device/ipod recovery "/Volumes/My iPod"
+device/ipod recover "/Volumes/My iPod" REVIEW_TOKEN
 ```
 
 Use a trusted, initialized original-firmware iPod with a readable `iTunesDB`
@@ -187,7 +188,11 @@ the previous `iTunes` and `Artwork` directories and removed audio in
 inside the pending transaction immediately before commit. It prunes `previous`
 only after commit. A no-op leaves the backup intact.
 
-After an interruption, reconnect and run `recover` before using the iPod.
+After an interruption, reconnect and choose **Review Recovery…** in Pocket.
+The `recovery` helper checks the shared lock and reports `locked` if unavailable.
+Otherwise it returns the journal status, staged audio file count and a review
+token. `recover MOUNT TOKEN` rechecks the token under an exclusive lock before
+any changes. The original `recover MOUNT` command remains available for manual recovery.
 It rolls back pending moves and restores any previous backup. `sync` refuses
 pending transactions. Inspect and review again after recovery, even when
 the original database was restored byte for byte. Recovery checks

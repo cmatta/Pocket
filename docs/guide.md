@@ -32,6 +32,16 @@ Additions preserve existing tracks. To remove songs, select them in the iPod lib
 
 libgpod rewrites the database and can lose unsupported fields. **FAT32 requires exclusive access:** no other app should change files on the iPod during sync or recovery. If interrupted, see [recovery](../device/README.md#recovery-and-limits). Never restore an empty database over an existing collection.
 
+### Recover an interrupted transfer
+
+Keep the iPod connected. If a transfer is still running, let it finish and refresh the iPod. If **Recovery needed** remains, close other apps that sync the iPod and back it up, including the hidden `iPod_Control` folder.
+
+1. Select the iPod in Pocket and choose **Review Recovery…** on the Overview screen. This check is read-only.
+2. Check the device name and proposed changes. **Cancel** leaves the iPod untouched. **Recover Library** discards staged files and rolls back any unfinished library changes.
+3. Wait for Pocket to reopen the library. Review missing songs before copying them again.
+
+If Pocket cannot verify the transfer, leave the pending folder intact. Don’t delete it or restore the iPod in Finder.
+
 ### Browsing and slow connections
 
 Pocket streams supported originals in small HTTPS ranges, including when you seek. If the server or format does not support streaming, Pocket can download a temporary copy for local playback. iPod transfers always require complete files.

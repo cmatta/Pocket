@@ -16,12 +16,16 @@ struct PodLibrary {
 struct PodChange { token:str, name:str, remove:Vec<str> }
 
 @derive(Copy,Eq)
-enum PodJob { Idle, Library, Cover, Audio, Manage, Eject, Add }
+enum PodJob { Idle, Library, Cover, Audio, Manage, Eject, Add, CheckRecovery, Recover }
+
+@derive(std.Json)
+struct PodRecovery { token:str, journal:bool, slots:u64 }
 
 @derive(std.Json)
 struct PodTransfer { token:str, ids:Vec<str> }
 
 struct PodState {
+    recovery:Option<PodRecovery> = .None,
     plex_ids:Map<str,str> = Map.new(),
     collection:Vec<Track> = [], additions:Vec<Track> = [], prep:PodPrep = PodPrep {},
     estimate:u64 = 0, cancelled:bool = false, begin_copy:bool = false,
@@ -162,9 +166,24 @@ fn pod_action(mut d:Desktop,action:str,arg:str) {
     if d.pod.busy || d.pod.leave { return }
     d.menu = .None
     if action == "podCancel" || action == "podOverview" {
+        d.pod.recovery = .None
         d.pod.page = "Overview"
         d.pod.review = .None
         d.pod.message = ""
+        return
+    }
+    if d.pod.page == "Recovery" {
+        if action == "podConfirmRecovery" && d.pod.recovery.is_some() && recovery_target(d) {
+            d.pod.command = .Recover
+            d.pod.busy = true
+            d.pod.message = "Recovering library… Keep the iPod connected."
+        }
+        return
+    }
+    if action == "podRecovery" && d.pod.page == "Overview" && recovery_target(d) {
+        d.pod.command = .CheckRecovery
+        d.pod.busy = true
+        d.pod.message = "Checking the interrupted transfer…"
         return
     }
     if action == "podScroll" || action == "podGrip" {
@@ -255,8 +274,14 @@ fn pod_action(mut d:Desktop,action:str,arg:str) {
     }
 }
 
+fn recovery_target(d:Desktop) -> bool {
+    d.pod.active && d.device.pending && !d.pod.identity.is_empty() && !d.pod.mount.is_empty() &&
+        d.pod.mount == d.device.mount && d.pod.identity == d.device.identity
+}
+
 fn pod_committing(p:PodState) -> bool {
-    p.running is .Manage || p.running is .Eject || p.command is .Manage || p.command is .Eject ||
+    p.running is .Recover || p.command is .Recover ||
+        p.running is .Manage || p.running is .Eject || p.command is .Manage || p.command is .Eject ||
         p.running is .Add || p.command is .Add
 }
 

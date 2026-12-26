@@ -236,6 +236,33 @@ fn unmanaged_paths(original: str, replacement: str, ids: Vec<str>) -> Set<str>
     paths
 }
 
+@derive(std.Json)
+struct RecoveryReview { token:str, journal:bool, slots:u64 }
+
+// The database may be between renames. Bind confirmation to the volume,
+// reserved generation and journal instead of requiring a readable library.
+fn recovery_review(root:str) -> RecoveryReview needs { Mac, std.sys.Fs }
+    fails { Failure, std.sys.IoError, std.Malformed } {
+    let pending = "$root/.plex-sync-pending"
+    owned(pending)?
+    let reserved = "$pending/generation"
+    let marker = if std.sys.Fs.exists(reserved)? { reserved.clone() } else { "$root/.plex-sync-generation" }
+    generation(marker)?
+    let key = volume_key(root)?
+    let stamp = fingerprint(marker,76)?
+    let journal = fingerprint("$pending/journal.json",METADATA_LIMIT)?
+    if journal == "none" { require_empty("$pending/old")? }
+    let slots = 0u64
+    let files = std.sys.Fs.list_lossless(pending)?
+    for entry in files.entries {
+        if entry.name.starts_with("slot-") && (entry.name.ends_with(".mp3") || entry.name.ends_with(".m4a")) {
+            slots = slots+1
+        }
+    }
+    let token = std.enc.hex_32(std.crypto.sha256("$key:$marker:$stamp:$journal:$slots"))
+    RecoveryReview { token:move token,journal:journal != "none",slots:slots }
+}
+
 fn recover(root: str) needs { Mac, std.sys.Fs, std.sys.Process }
     fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
     let pending = "$root/.plex-sync-pending"

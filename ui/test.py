@@ -116,7 +116,7 @@ if [ "$1" = eject ]; then
     echo '{"ok":true}'
     exit
 fi
-echo '[{"name":"Fixture iPod","database":true,"pending":false,"available":4000000000,"capacity":30000000000,"mount":"/mock/iPod","identity":"fixture"}]'
+echo '[{"name":"Fixture iPod","database":true,"pending":'${RECOVERY_FLOW:-false}',"available":4000000000,"capacity":30000000000,"mount":"/mock/iPod","identity":"fixture"}]'
 exec /bin/cat
 """)
     monitor.chmod(0o700)
@@ -181,6 +181,31 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
         final = snapshot()
         assert final["name"] == "New Name" and len(final["tracks"]) == 1
         print("Packaged iPod library, artwork, silent playback, rename and removal passed.")
+        control = disk / "iPod_Control"
+        pending = control / ".plex-sync-pending"
+        pending.mkdir()
+        (pending / "format").write_text("plex-sync-1")
+        (pending / "generation").write_text("plex-sync-1:" + "a"*64)
+        for i in range(16):
+            (pending / f"slot-{i}.m4a").write_bytes(b"fixture")
+            (pending / f"._slot-{i}.m4a").write_bytes(b"metadata")
+        import fcntl
+        lock = os.open(control, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert subprocess.check_output([cli,"recovery",disk]) == b"locked\n"
+        finally:
+            os.close(lock)
+        token = json.loads(subprocess.check_output([cli,"recovery",disk]))["token"]
+        (pending / "generation").write_text("plex-sync-1:" + "b"*64)
+        assert subprocess.run([cli,"recover",disk,token],capture_output=True).returncode != 0
+        assert (pending / "slot-15.m4a").exists()
+        subprocess.run([binary],env={**env,"RECOVERY_FLOW":"true","MOCK_CLI":str(cli)},check=True,timeout=300)
+        recovered = snapshot()
+        assert not pending.exists() and recovered["token"] != final["token"]
+        assert {**recovered,"token":final["token"]} == final
+        final = recovered
+        print("Recovery lock, stale confirmation, cancel, 16 staged files and library reload passed.")
 
     for restore in (False, True):
         if restore:

@@ -65,11 +65,19 @@ fn pod_start(d:Desktop,helper:str,job:PodJob,uid:str,path:str) -> Connection
     // The monitor can briefly retain the transaction marker after publication.
     // The library helper checks the actual marker under the volume lock.
     if mount.is_empty() || d.device.identity != d.pod.identity || d.device.mount != mount ||
-       (d.device.pending && !(job is .Library)) {
+       (d.device.pending && !(job is .Library || job is .CheckRecovery || job is .Recover)) {
         fail std.sys.IoError { kind:.Invalid,path:mount.clone() }
     }
     let cmd = std.sys.command(std.path.join(dir,if job is .Eject { "volumes" } else { "ipod" }))
     cmd.args = match job {
+        .CheckRecovery => ["recovery",mount.clone()],
+        .Recover => {
+            let .Some(review) = d.pod.recovery else { fail std.sys.IoError { kind:.Invalid,path:"recovery" } }
+            if !recovery_target(d) || d.pod.page != "Recovery" || review.token.len() != 64 {
+                fail std.sys.IoError { kind:.Invalid,path:"recovery" }
+            }
+            ["recover",mount.clone(),review.token.clone()]
+        },
         .Library => {
             std.sys.Fs.make_dir_all(d.scratch)?
             ["library",mount.clone()]
@@ -112,12 +120,44 @@ fn pod_finish(mut d:Desktop,ok:bool,chosen:Chosen) {
         for c in mut d.covers.jobs { if c.id == id { c.done = .Some(ok) } }
     } else if job is .Audio {
         let _ = playback_reply(mut d,id,"{\"id\":$id,\"ok\":$ok,\"error\":\"Cannot read audio from the iPod.\"}")
+    } else if job is .CheckRecovery {
+        d.pod.message = "Can’t verify this transfer. Back up the iPod and keep the pending files intact."
+        if ok && reply == "locked" {
+            d.pod.message = "The iPod may still be syncing. Wait for the transfer to finish, then refresh."
+        } else if ok && recovery_target(d) {
+            let review = try { std.json.decode<PodRecovery>(reply)? } catch { std.json.Bad { .. } => return }
+            if review.token.len() != 64 { return }
+            d.pod.recovery = .Some(move review)
+            d.pod.page = "Recovery"
+            d.pod.message = ""
+        }
+    } else if job is .Recover {
+        d.pod.recovery = .None
+        d.pod.page = "Overview"
+        d.pod.review = .None
+        d.pod.writable = false
+        d.core.loaded = false
+        if ok {
+            d.pod.command = .Library
+            d.pod.busy = true
+            d.pod.message = "Recovery finished. Reading the iPod library…"
+        } else {
+            d.pod.message = "Recovery stopped. Refresh and review again. If it fails again, back up the iPod."
+        }
     } else if job is .Library {
         if !ok || !pod_install(mut d,reply,chosen) {
             d.core.loaded = false
             d.pod.writable = false
             d.pod.message = "Can’t read the iPod. Check Files and Folders → Removable Volumes for Pocket, then refresh."
-        } else { d.pod.message = "" }
+        } else {
+            d.pod.message = ""
+            // A successful locked library read proves the marker is gone,
+            // even if the volume monitor hasn't delivered its next update.
+            if d.device.pending && d.device.identity == d.pod.identity && d.device.mount == d.pod.mount {
+                d.device.pending = false
+                d.device.detail = "${size_label(d.device.available)} free"
+            }
+        }
     } else if job is .Manage || job is .Add {
         d.pod.page = "Overview"
         d.pod.review = .None
@@ -152,7 +192,7 @@ fn pod_step(mut d:Desktop,mut task:Option<Connection>,helper:str,now:u64,chosen:
         let job = d.pod.running
         let stop = d.pod.command != .Idle || (job is .Audio && d.playback.job != d.pod.request) ||
             (job is .Cover && d.playback.job != 0) || now > d.pod.started+60000
-        if stop && !(job is .Manage || job is .Eject || job is .Add) {
+        if stop && !(job is .Manage || job is .Eject || job is .Add || job is .Recover) {
             close_worker(move child)
             if job is .Cover && d.playback.job != 0 {
                 for c in mut d.covers.jobs {

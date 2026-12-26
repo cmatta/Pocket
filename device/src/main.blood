@@ -125,12 +125,16 @@ fn fingerprint(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sy
     std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read_regular_bounded_nofollow(path, limit)?))
 }
 
-fn identity(mount: str) -> str needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
-    let root = "$mount/iPod_Control"
+fn volume_key(root:str) -> str needs { Mac } fails { Failure } {
     let buf = std.bytes.Bytes.zeroed(48)
     let n = Mac.volume(root, mut buf)
     check(n > 0 && n <= buf.len(), "Cannot identify iPod volume")?
-    let volume = std.text.from_utf8_lossy(buf.view_of()[0..n])
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+fn identity(mount: str) -> str needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let root = "$mount/iPod_Control"
+    let volume = volume_key(root)?
     let db = database_hash("$root/iTunes/iTunesDB")?
     let owners = fingerprint("$root/iTunes/PlexSync.json", METADATA_LIMIT)?
     let generation = fingerprint("$root/.plex-sync-generation", 76)?
@@ -159,18 +163,29 @@ fn video_model(mount: str) -> str needs { Mac } {
 fn run() needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.tasks.Tasks }
     fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
     let args = std.os.args()
-    check((args.len() == 2 && (args[0] == "inspect" || args[0] == "recover" || args[0] == "identity" || args[0] == "library")) ||
-          (args.len() == 3 && (args[0] == "sync" || args[0] == "manage" || args[0] == "add" || args[0] == "stream")) ||
+    check((args.len() == 2 && (args[0] == "inspect" || args[0] == "recovery" || args[0] == "recover" || args[0] == "identity" || args[0] == "library")) ||
+          (args.len() == 3 && (args[0] == "recover" || args[0] == "sync" || args[0] == "manage" || args[0] == "add" || args[0] == "stream")) ||
           (args.len() == 4 && (args[0] == "art" || args[0] == "audio")),
-          "Usage: ipod inspect|library|identity|recover MOUNT / sync|manage|add MOUNT MANIFEST / stream MOUNT PLAN / art|audio MOUNT UID DEST")?
+          "Usage: ipod inspect|library|identity|recovery MOUNT / recover MOUNT [TOKEN] / sync|manage|add MOUNT MANIFEST / stream MOUNT PLAN / art|audio MOUNT UID DEST")?
     let mount = std.sys.Fs.resolve(args[1])?
     let root = "$mount/iPod_Control"
     check(std.sys.Fs.stat(root)?.kind is .Dir, "Expected iPod_Control directory")?
     let lock = std.sys.Fs.open(root, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move lock)
     let writing = args[0] == "recover" || args[0] == "manage" || args[0] == "sync" || args[0] == "add" || args[0] == "stream"
+    if args[0] == "recovery" {
+        try { std.sys.Fs.lock(lock,.SharedNonBlocking)? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.write_out("locked\n")?; return }
+        }
+        let review = recovery_review(root)?
+        std.sys.Stdio.write_out("${std.json.encode(review)}\n")?
+        return
+    }
     std.sys.Fs.lock(lock, if writing { .ExclusiveNonBlocking } else { .SharedNonBlocking })?
     if args[0] == "recover" {
+        if args.len() == 3 {
+            check(recovery_review(root)?.token == args[2], "The pending transfer changed. Review recovery again.")?
+        }
         recover(root)?
         return
     }

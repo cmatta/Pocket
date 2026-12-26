@@ -18,7 +18,8 @@ priv fn pod_link(mut v:ui.View<UiMsg>, title:str, icon:str, action:ButtonAction,
 }
 
 fn ipod_sidebar(d:Desktop,mut v:ui.View<UiMsg>) {
-    let enabled = !d.pod.busy && d.pod.page != "Review" && d.pod.page != "Eject" && d.pod.page != "Add"
+    let enabled = !d.pod.busy && d.pod.page != "Review" && d.pod.page != "Eject" && d.pod.page != "Add" &&
+        d.pod.page != "Recovery" && !d.device.pending
     let rail = v.style(ui.Style { bg:.Some(canvas_rgb(0xf2f2f5)) })
     v.col("ipodSidebar",ui.Box { w:.Fixed(205.0),h:.Fill,gap:4.0,style:rail }.with_pad_all(14.0)) { mut v =>
         v.spacer("top",.Fixed(1.0),.Fixed(18.0))
@@ -59,10 +60,14 @@ priv fn pod_overview(d:Desktop,mut v:ui.View<UiMsg>,w:f32) {
         }
         deck_button(mut v,"podRefresh","Refresh iPod","arrow.clockwise",16.0,if p.busy { .Disabled } else { .Normal })
     }
+    if d.device.pending {
+        canvas_label(mut v,"pending","Unfinished transfer",w,44.0,19.0,ui.FACE_SEMIBOLD,0x202024)
+        canvas_label(mut v,"wait","Keep the iPod connected. If a transfer is running, wait for it to finish.",w,26.0,14.0,ui.FACE_REGULAR,0x48484d)
+        canvas_label(mut v,"recovery","Review Recovery checks the transfer without changing your iPod.",w,26.0,14.0,ui.FACE_REGULAR,0x48484d)
+        return
+    }
     if !d.core.loaded {
-        if d.device.pending {
-            canvas_label(mut v,"recovery","Keep the iPod connected. Use Pocket’s recovery command before refreshing.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
-        } else if !p.busy {
+        if !p.busy {
             canvas_label(mut v,"unavailable","Refresh to try again, or eject the iPod before disconnecting it.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
         }
         return
@@ -181,8 +186,10 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
     let writable = d.core.loaded && p.writable
     let eject = p.page == "Eject"
     let adding = p.page == "Add"
+    let recovery = p.page == "Recovery"
     let copying = adding && p.busy
     let review = p.page == "Review" && writable && p.review.is_some()
+    let confirming = eject || review || adding || recovery
     let count = d.core.chosen.len()
     let rename = writable && p.name != p.draft
     if review && p.review is .Some(change) {
@@ -190,16 +197,29 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
         rename = !change.name.is_empty()
     }
     v.col("ipod",ui.Box { w:.Fixed(width),h:.Fixed(height),pad:ui.Insets.xy(28.0,16.0) }) { mut v =>
-        if eject || review || adding {
+        if confirming {
             if !p.busy { v.key(.Escape,ui.Mods {},.Action("podCancel","")) }
-            let heading = if copying { "Copying to iPod" } else if eject { "Eject iPod?" }
+            let heading = if recovery { if p.busy { "Recovering Library" } else { "Recover Library?" } }
+                else if copying { "Copying to iPod" } else if eject { "Eject iPod?" }
                 else if adding { "Review Additions" } else { "Review Changes" }
             canvas_label(mut v,"heading",heading,w,56.0,29.0,ui.FACE_BOLD,0x202024)
             let target = if p.name.is_empty() { "Finder volume: ${d.device.title}" } else { "${p.name}  ·  Finder volume: ${d.device.title}" }
             canvas_label(mut v,"target",target,w,26.0,15.0,ui.FACE_MEDIUM,0x48484d)
             // Insets, heading, target, count, warning, status and action row stay fixed.
             let list_height = height-32.0-56.0-26.0-42.0-32.0-32.0-38.0
-            if copying {
+            if recovery && p.recovery is .Some(plan) {
+                let detail = if plan.journal { "Pocket will check the sync journal and undo unfinished library changes." }
+                    else { "Pocket found no sync journal. It will discard the unfinished transfer." }
+                canvas_label(mut v,"detail",detail,w,44.0,15.0,ui.FACE_SEMIBOLD,0x202024)
+                if plan.slots > 0 {
+                    let files = if plan.slots == 1 { "1 staged audio file" } else { "${plan.slots} staged audio files" }
+                    canvas_label(mut v,"slots","$files will be discarded.",w,28.0,14.0,ui.FACE_MEDIUM,0xd62246)
+                }
+                canvas_label(mut v,"retry","Review and copy any missing songs again after recovery. Plex won’t change.",w,28.0,14.0,ui.FACE_REGULAR,0x48484d)
+                if !p.busy {
+                    canvas_label(mut v,"backup","Back up the iPod first. Keep it connected until recovery finishes.",w,36.0,14.0,ui.FACE_MEDIUM,0x48484d)
+                }
+            } else if copying {
                 copy_progress(p,mut v,w,d.transfer_tick)
             } else if adding {
                 pod_changes(d,mut v,w,list_height,[])
@@ -230,10 +250,14 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
             }
         } else if !p.busy {
             // Keep confirmation away from the button that opened the review.
-            v.row("actions",ui.Box { h:.Fixed(38.0),gap:10.0,align:.Center,justify:if review || eject || adding { .Start } else { .End } }) { mut v =>
-                if eject || review || adding {
+            v.row("actions",ui.Box { h:.Fixed(38.0),gap:10.0,align:.Center,justify:if confirming { .Start } else { .End } }) { mut v =>
+                if confirming {
                     signin_button(mut v,"cancel","Cancel",ButtonAction { name:"podCancel" },94.0)
-                    if adding {
+                    if recovery {
+                        if recovery_target(d) && p.recovery.is_some() {
+                            signin_button(mut v,"recover","Recover Library",ButtonAction { name:"podConfirmRecovery" },166.0,true)
+                        }
+                    } else if adding {
                         if pod_can_add(d) && p.estimate <= d.device.available {
                             signin_button(mut v,"copy","Add to iPod",ButtonAction { name:"podCopy" },152.0,true)
                         }
@@ -245,6 +269,9 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
                     } else if rename { signin_button(mut v,"rename","Rename Library",ButtonAction { name:"podApply" },158.0,true) }
                 } else if d.device.pending {
                     signin_button(mut v,"exit","Back to Plex",ButtonAction { name:"podExit" },120.0)
+                    if recovery_target(d) {
+                        signin_button(mut v,"inspect","Review Recovery…",ButtonAction { name:"podRecovery" },184.0,true)
+                    }
                 } else if !d.core.loaded {
                     signin_button(mut v,"eject","Eject iPod…",ButtonAction { name:"podEject" },120.0)
                 } else if pod_can_add(d) {
