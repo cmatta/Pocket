@@ -141,6 +141,8 @@ fn receive_line(mut d:Desktop,line:str,home:str) needs { std.sys.Fs } {
         d.model = screen(d.core)
         d.session.scope = move scope
         d.session.handshake = 0
+        d.session.needsApproval = false
+        d.session.approve = false
         d.session.live = true
         d.session.message = ""
         remote_begin(mut d)

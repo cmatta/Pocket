@@ -206,6 +206,7 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         assert d.device.title == "Fixture iPod" && d.device.detail == "4.0 GB free"
         assert d.model.section == "Albums" && d.model.total == 1
         if restore {
+            assert !d.session.needsApproval && !d.session.approve
             if d.find.query.is_empty() {
                 desktop_action(mut d,"find","Test")
                 return false

@@ -185,7 +185,7 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                 v.button_box("login","Sign In to Plex…",.Fill,.Fixed(34.0),idle,.Action("login",""))
             }
             if (d.session.live || d.session.needsApproval || account_open(d)) && (!d.signin.active || account_open(d)) {
-                let label = if d.session.needsApproval { "Plex  ·  Locked" } else { "Plex  ·  Connected" }
+                let label = if d.session.live { "Plex  ·  Connected" } else if d.signin.stage is .Logout { "Signing out…" } else { "Plex  ·  Approval needed" }
                 let status = v.style(base.with_color(muted).with_font(ui.Font.sized(12.0,ui.FACE_MEDIUM))
                     .with_radius(6.0).with_hover_bg(ui.Color.srgb(226,226,231,1.0)))
                 v.button_box("account",label,.Fill,.Fixed(24.0),status,.Action("logout",""))

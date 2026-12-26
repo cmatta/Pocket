@@ -223,7 +223,7 @@ fn draw_account(d:Desktop, mut v:ui.View<UiMsg>) {
         v.col("card",ui.Box { w:.Fixed(354.0),h:.Fixed(184.0),align:.Center,justify:.Center,gap:8.0,style:card }) { mut v =>
             v.system_symbol("person","person.crop.circle",32.0,28.0,0u8,.Color { color:canvas_rgb(0xda244f) })
             let busy = d.signin.stage is .Logout
-            let title = if busy { "Signing out of Plex…" } else if d.session.live { "Signed in to Plex" } else { "Plex login locked" }
+            let title = if busy { "Signing out of Plex…" } else if d.session.live { "Signed in to Plex" } else { "Keychain approval needed" }
             canvas_label(mut v,"status",title,320.0,26.0,18.0,ui.FACE_SEMIBOLD,0x202024,.Center)
             if !busy {
                 let blocked = logout_blocked(d)
