@@ -117,6 +117,9 @@ def main(work):
 
     def plist():
         info = plistlib.loads((contents / "Info.plist").read_bytes())
+        require(info["CFBundleIdentifier"] == "com.cmatta.Pocket", "unexpected bundle identifier")
+        for target, identifier in ((app, "com.cmatta.Pocket"), (bin_dir / "plex", "com.cmatta.Pocket.plex")):
+            run("/usr/bin/codesign", "--verify", "-R", f'=identifier "{identifier}"', target)
         require(info["CFBundleExecutable"] == "Pocket", "unexpected main executable")
         require(info["CFBundleDisplayName"] == "Pocket" and info["CFBundleName"] == "Pocket",
                 "unexpected app name")

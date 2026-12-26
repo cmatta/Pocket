@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 target="${POCKET_UI_TARGET:-$PWD/build/Pocket.app}"
 identity=${POCKET_SIGN_IDENTITY:--}
 root=$PWD
+bundle_id=$(plutil -extract CFBundleIdentifier raw native/Info.plist)
 check_target() {
     if [[ "$target" != /*.app || -L "$target" ]]; then
         echo 'Expected an absolute, non-symlink .app path.' >&2
@@ -12,7 +13,7 @@ check_target() {
     if [[ -e "$target" ]]; then
         local id
         id=$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist" 2>/dev/null || true)
-        if [[ "$id" != local.pocket.blood-preview &&
+        if [[ "$id" != "$bundle_id" && "$id" != local.pocket.blood-preview &&
               ! ( "$target" == "$root/build/Pocket.app" && "$id" == local.pocket.plex-ipod ) ]]; then
             echo 'Refusing to replace an unrelated app.' >&2
             exit 1
@@ -44,7 +45,6 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 app="$work/Pocket.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp native/Info.plist "$app/Contents/"
-plutil -replace CFBundleIdentifier -string local.pocket.blood-preview "$app/Contents/Info.plist"
 mkdir "$work/Pocket.iconset"
 clang -fobjc-arc native/Icon.m -framework AppKit -o "$work/icon"
 "$work/icon" "$work/master.png"
@@ -82,7 +82,7 @@ blood build -o "$app/Contents/MacOS/Pocket"
 for file in "$app"/Contents/Frameworks/*.dylib "$app"/Contents/MacOS/*; do
     [[ $(lipo -archs "$file") == arm64 ]] || { echo "Expected arm64: $file" >&2; exit 1; }
     if [[ "$file" == "$app/Contents/MacOS/plex" ]]; then
-        codesign -fs "$identity" -i local.pocket.blood-preview.plex "$file"
+        codesign -fs "$identity" -i "$bundle_id.plex" "$file"
     else
         codesign -fs "$identity" "$file"
     fi
