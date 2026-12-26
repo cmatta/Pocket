@@ -5,11 +5,12 @@ test "sign out requires confirmation and protects unfinished work" {
     d.session.live = true
     d.copy_status = "Copying"
     desktop_action(mut d,"logout","")
-    assert !d.signin.active
+    desktop_action(mut d,"logoutConfirm","")
+    assert d.signin.stage is .ConfirmLogout
     d.copy_status = ""
     d.session.dirty = true
-    desktop_action(mut d,"logout","")
-    assert !d.signin.active
+    desktop_action(mut d,"logoutConfirm","")
+    assert d.signin.stage is .ConfirmLogout
     d.session.dirty = false
     desktop_action(mut d,"logout","")
     assert d.signin.stage is .ConfirmLogout
@@ -19,6 +20,25 @@ test "sign out requires confirmation and protects unfinished work" {
     desktop_action(mut d,"logoutConfirm","")
     assert d.signin.stage is .Logout
     assert !signin_result(mut d,false) && d.session.needsApproval && d.session.disconnect
+}
+
+test "compact Plex status opens a modal with Done and Sign Out" {
+    let d = preview_state()
+    d.session.live = true
+    let w = ui.Scene.open<UiMsg>(4096,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    for x in [507.0f32,393.0f32] {
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        w.input_with(mut d,.Down { x:85.0,y:534.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:85.0,y:534.0 },desktop_draw,route_desktop)
+        assert d.signin.stage is .ConfirmLogout && d.session.live
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        w.input_with(mut d,.Down { x,y:332.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x,y:332.0 },desktop_draw,route_desktop)
+        if x > 450.0 { assert !d.signin.active && d.session.live }
+        else { assert d.signin.stage is .Logout }
+    }
 }
 
 test "explicit sign out prevents an automatic reconnect with the old lock" {

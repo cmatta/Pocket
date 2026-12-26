@@ -108,6 +108,13 @@ fn preview_action(mut d: Desktop, action: str, arg: str) {
 }
 
 fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
+    v.stack("desktop",ui.Box { h:.Fill }) { mut v =>
+        draw_library_window(d,mut v)
+        if account_open(d) && !d.session.closing { draw_account(d,mut v) }
+    }
+}
+
+fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
     let width = (v.width()-205.0).max(220.0)
     let height = (v.height()-130.0-transfer_height(d)).max(100.0)
     let ink = ui.Color.srgb(32,32,36,1.0)
@@ -150,7 +157,7 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
         v.col("sidebar",ui.Box { w:.Fixed(205.0), h:.Fill, gap:4.0, style:rail }.with_pad_all(14.0)) { mut v =>
             v.spacer("top",.Fixed(1.0),.Fixed(if v.height() < 620.0 { 4.0 } else { 18.0 }))
             v.text("library","  Library",small)
-            if !d.signin.active { library_search_field(mut v,d.find.query,base,muted) }
+            if !d.signin.active || account_open(d) { library_search_field(mut v,d.find.query,base,muted) }
             for link in d.links {
                 let name = link.name
                 let current = name == d.place.section && !showing_results(d.find)
@@ -172,15 +179,17 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
                 v.button_box("retry","Retry Save",.Fill,.Fixed(34.0),active,.Action("save",""))
             } else if !d.session.live && d.copy_status.is_empty() && (d.session.connect || d.session.handshake != 0) {
                 v.button_box("cancel","Cancel",.Fill,.Fixed(34.0),idle,.Action("demo",""))
-            } else if !d.session.live && d.copy_status.is_empty() && !d.signin.active {
+            } else if !d.session.live && d.copy_status.is_empty() && (!d.signin.active || account_open(d)) {
                 let label = if d.session.needsApproval { "Allow Plex Access" } else { "Connect to Plex" }
                 v.button_box("connect",label,.Fill,.Fixed(34.0),active,.Action("connect",""))
                 v.button_box("login","Sign In to Plex…",.Fill,.Fixed(34.0),idle,.Action("login",""))
             }
-            if !d.signin.active && (d.session.live || d.session.needsApproval) && d.copy_status.is_empty() {
-                v.button_box("logout","Sign Out of Plex…",.Fill,.Fixed(34.0),idle,.Action("logout",""))
-            }
-            v.text("user",if d.session.live { "Plex  ·  Connected" } else { "Sample Library" },small)
+            if (d.session.live || d.session.needsApproval || account_open(d)) && (!d.signin.active || account_open(d)) {
+                let label = if d.session.needsApproval { "Plex  ·  Locked" } else { "Plex  ·  Connected" }
+                let status = v.style(base.with_color(muted).with_font(ui.Font.sized(12.0,ui.FACE_MEDIUM))
+                    .with_radius(6.0).with_hover_bg(ui.Color.srgb(226,226,231,1.0)))
+                v.button_box("account",label,.Fill,.Fixed(24.0),status,.Action("logout",""))
+            } else { v.text("user","Sample Library",small) }
         }
         }
         if d.pod.active && d.pod.page != "Library" {
@@ -227,7 +236,7 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
             }
             let notes = album_notes(d,width)
             v.stack("content",ui.Box { h:.Fixed(height) }) { mut v =>
-                if d.signin.active { draw_signin(d,mut v,width,height) }
+                if d.signin.active && !account_open(d) { draw_signin(d,mut v,width,height) }
                 else if showing_results(d.find) {
                     draw_search(d,mut v,width,height)
                     if d.menu is .Some(i) && i < d.find.songs.len() { song_options(d,mut v,i,width,height) }
@@ -256,7 +265,7 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     d.session.viewport_dirty = true
-    if d.signin.stage is .ConfirmLogout || d.signin.stage is .Logout || action == "logout" {
+    if account_open(d) || action == "logout" {
         if !d.pod.active { signin_action(mut d,action,arg) }
         return
     }
@@ -317,6 +326,7 @@ fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
         .PlayRow(i) => desktop_action(mut d,"play","$i"),
         .Action(action,arg) => desktop_action(mut d,action,arg),
         .Scroll(y) => {
+            if account_open(d) { return }
             if showing_results(d.find) { d.find.y = y.max(0.0) } else { d.place.y = y.max(0.0) }
             d.session.viewport_dirty = true
             d.menu = .None

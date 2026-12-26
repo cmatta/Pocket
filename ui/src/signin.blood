@@ -14,17 +14,22 @@ struct SignIn {
     sent:u64 = 0, cancel:bool = false
 }
 
+fn account_open(d:Desktop) -> bool {
+    d.signin.stage is .ConfirmLogout || d.signin.stage is .Logout
+}
+
+fn logout_blocked(d:Desktop) -> str {
+    if !d.copy_status.is_empty() || d.transfer.total != 0 { return "Finish or cancel the copy before signing out." }
+    if d.session.dirty || d.remote.members != 0 || d.batch.job != 0 { return "Wait for your Collection to finish saving." }
+    ""
+}
+
 fn signin_action(mut d:Desktop, action:str, arg:str) {
     if !d.signin.active {
         if action == "login" { d.signin = SignIn { active:true } }
         if action == "logout" && (d.session.live || d.session.needsApproval) {
-            if !d.copy_status.is_empty() || d.transfer.total != 0 {
-                d.session.message = "Finish or cancel the copy before signing out."
-            } else if d.session.dirty || d.remote.members != 0 || d.batch.job != 0 {
-                d.session.message = "Wait for the Collection to finish saving."
-            } else {
-                d.signin = SignIn { active:true,stage:.ConfirmLogout }
-            }
+            d.menu = .None
+            d.signin = SignIn { active:true,stage:.ConfirmLogout }
         }
         return
     }
@@ -32,7 +37,7 @@ fn signin_action(mut d:Desktop, action:str, arg:str) {
     if stage is .Library || stage is .Logout || d.signin.cancel { return }
     if stage is .ConfirmLogout {
         if action == "signinCancel" { d.signin = SignIn {} }
-        if action == "logoutConfirm" && !d.session.dirty && d.copy_status.is_empty() && d.transfer.total == 0 {
+        if action == "logoutConfirm" && logout_blocked(d).is_empty() {
             d.signin.stage = .Logout
         }
         return
@@ -210,6 +215,29 @@ fn signin_button(mut v:ui.View<UiMsg>, key:str, title:str, action:ButtonAction, 
     v.button_box(key,title,.Fixed(w),.Fixed(34.0),style,.Action(action.name.clone(),action.arg.clone()))
 }
 
+fn draw_account(d:Desktop, mut v:ui.View<UiMsg>) {
+    let shade = v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(ui.Color.from_rgb(0x101018,0.24)) })
+    let card = v.style(ui.Style { radius:16.0,bg:.Some(canvas_rgb(0xffffff)) })
+    v.col("accountModal",ui.Box { h:.Fill,style:shade,align:.Center,justify:.Center }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Action("signinCancel",""))
+        v.col("card",ui.Box { w:.Fixed(354.0),h:.Fixed(184.0),align:.Center,justify:.Center,gap:8.0,style:card }) { mut v =>
+            v.system_symbol("person","person.crop.circle",32.0,28.0,0u8,.Color { color:canvas_rgb(0xda244f) })
+            let busy = d.signin.stage is .Logout
+            let title = if busy { "Signing out of Plex…" } else if d.session.live { "Signed in to Plex" } else { "Plex login locked" }
+            canvas_label(mut v,"status",title,320.0,26.0,18.0,ui.FACE_SEMIBOLD,0x202024,.Center)
+            if !busy {
+                let blocked = logout_blocked(d)
+                let note = if blocked.is_empty() { "Your Collection will stay on this Mac." } else { blocked.clone() }
+                canvas_label(mut v,"note",note,330.0,22.0,13.0,ui.FACE_REGULAR,0x64646c,.Center)
+                v.row("buttons",ui.Box { h:.Fixed(40.0),align:.Center,justify:.Center,gap:10.0 }) { mut v =>
+                    if blocked.is_empty() { signin_button(mut v,"logout","Sign Out",ButtonAction { name:"logoutConfirm" },104.0) }
+                    signin_button(mut v,"done","Done",ButtonAction { name:"signinCancel" },104.0,true)
+                }
+            }
+        }
+    }
+}
+
 fn draw_signin(d:Desktop, mut v:ui.View<UiMsg>, width:f32, height:f32) {
     let s = d.signin
     let title = match s.stage {
@@ -220,16 +248,12 @@ fn draw_signin(d:Desktop, mut v:ui.View<UiMsg>, width:f32, height:f32) {
         .Profile => "Finding music libraries…",
         .Libraries => "Choose a music library",
         .Library => "Connecting to your library…",
-        .ConfirmLogout => "Sign out of Plex?",
-        .Logout => "Signing out of Plex…",
+        .ConfirmLogout => return,
+        .Logout => return,
     }
     v.col("signin",ui.Box { w:.Fixed(width),h:.Fixed(height),align:.Center,justify:.Center,gap:10.0 }) { mut v =>
         canvas_label(mut v,"title",title,width,36.0,22.0,ui.FACE_SEMIBOLD,0x202024,.Center)
-        if s.stage is .ConfirmLogout {
-            canvas_label(mut v,"scope","This stops playback and removes the saved Plex login from this Mac.",width,22.0,14.0,ui.FACE_MEDIUM,0x202024,.Center)
-            canvas_label(mut v,"keep","Your Collection stays on this Mac. Your browser stays signed in.",width,22.0,14.0,ui.FACE_REGULAR,0x64646c,.Center)
-            signin_button(mut v,"logout","Sign Out",ButtonAction { name:"logoutConfirm" },140.0,true)
-        } else if s.stage is .Confirm {
+        if s.stage is .Confirm {
             canvas_label(mut v,"shared","Sign in through your browser, then choose a profile and library.",width,22.0,15.0,ui.FACE_MEDIUM,0x202024,.Center)
             canvas_label(mut v,"warning","Pocket saves your Plex login in this Mac’s Keychain.",width,22.0,14.0,ui.FACE_MEDIUM,0x64646c,.Center)
             signin_button(mut v,"confirm","Continue in browser",ButtonAction { name:"signinConfirm" },200.0,true)

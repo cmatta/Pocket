@@ -46,7 +46,7 @@ If browsing stalls on a home network, check Pocket’s access under **System Set
 
 ### Keychain prompts
 
-Choose **Sign Out of Plex…** in the sidebar to stop playback and remove Pocket’s saved Plex login from this Mac. Finish or cancel any iPod copy first. Your Collection stays on this Mac, and signing out of Pocket leaves your browser session unchanged.
+Click **Plex · Connected** at the bottom of the sidebar, then **Sign Out** to stop playback and remove Pocket’s saved Plex login from this Mac. Finish or cancel any iPod copy first. Your Collection stays on this Mac, and signing out of Pocket leaves your browser session unchanged.
 
 Pocket stores the Plex session in the macOS login keychain. One helper tries to read it silently at startup and shares the session across browsing, artwork, playback and sync downloads. If macOS requires approval, click **Allow Plex Access** in the sidebar.
 
