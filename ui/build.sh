@@ -79,15 +79,21 @@ if [[ ${POCKET_UI_TEST:-0} == 1 ]]; then
     blood test --release --guard
 fi
 blood build -o "$app/Contents/MacOS/Pocket"
+sign=(codesign --force --sign "$identity")
+if [[ "$identity" != - ]]; then
+    sign+=(--options runtime --timestamp)
+fi
 for file in "$app"/Contents/Frameworks/*.dylib "$app"/Contents/MacOS/*; do
     [[ $(lipo -archs "$file") == arm64 ]] || { echo "Expected arm64: $file" >&2; exit 1; }
+    # Signing the bundle below signs its main executable.
+    if [[ "$file" == "$app/Contents/MacOS/Pocket" ]]; then continue; fi
     if [[ "$file" == "$app/Contents/MacOS/plex" ]]; then
-        codesign -fs "$identity" -i "$bundle_id.plex" "$file"
+        "${sign[@]}" -i "$bundle_id.plex" "$file"
     else
-        codesign -fs "$identity" "$file"
+        "${sign[@]}" "$file"
     fi
 done
-codesign -fs "$identity" "$app"
+"${sign[@]}" "$app"
 codesign --verify --strict --deep "$app"
 cd "$root"
 if [[ ${1:-} == --release ]]; then

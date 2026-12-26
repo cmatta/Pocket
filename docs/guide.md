@@ -66,11 +66,19 @@ To build, install Blood (`blood toolchain install 0.0.22`), Xcode Command Line T
 open build/Pocket.app
 ```
 
-`build/Pocket.zip` contains the ad-hoc signed, unnotarized app. Distribute `build/Pocket-sources.zip` alongside it with equivalent access to the FFmpeg and libgpod sources and build scripts. Notices are in `Contents/Resources/FFmpeg` and `Contents/Resources/Licenses`. See [FFmpeg distribution requirements](../audio/README.md#building-and-shipping-ffmpeg).
+By default `build/Pocket.zip` contains an ad-hoc signed, unnotarized app. Distribute `build/Pocket-sources.zip` alongside it with equivalent access to the FFmpeg and libgpod sources and build scripts. Notices are in `Contents/Resources/FFmpeg` and `Contents/Resources/Licenses`. See [FFmpeg distribution requirements](../audio/README.md#building-and-shipping-ffmpeg).
 
 Use `./build.sh --ui` to reuse the compiled device helpers and cached dependencies. For an offline desktop check, run `POCKET_UI_SHOT="$PWD/build/Pocket.png" build/Pocket.app/Contents/MacOS/Pocket`. The legacy AppKit adapter remains available for regression tests via `native/build.sh`.
 
-To sign the app and its helpers with a consistent identity, set `POCKET_SIGN_IDENTITY` to a valid signing identity from `security find-identity -v -p codesigning` before building. The default is ad-hoc signing. Signing does not perform notarization.
+### Local Developer ID distribution
+
+Choose a Developer ID Application identity from `security find-identity -v -p codesigning`. Configure `xcrun notarytool store-credentials Pocket` once on the signing Mac. Keep private keys outside the checkout.
+
+```sh
+POCKET_SIGN_IDENTITY="<certificate fingerprint>" ./verify.sh && ./notarize.sh
+```
+
+The signed build enables hardened runtime and secure timestamps for the app, helpers and libraries. `notarize.sh` submits the verified ZIP using the `Pocket` Keychain profile (override with `POCKET_NOTARY_PROFILE`). It staples the accepted ticket to an extracted copy, checks the repackaged app with Gatekeeper and writes `build/SHA256SUMS.txt`. Distribute the final `build/Pocket.zip`; the original `build/Pocket.app` remains unstapled.
 
 ## Data and compatibility
 
