@@ -123,8 +123,8 @@ def main(work):
         require(info["CFBundleExecutable"] == "Pocket", "unexpected main executable")
         require(info["CFBundleDisplayName"] == "Pocket" and info["CFBundleName"] == "Pocket",
                 "unexpected app name")
-        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("1.0", "1"),
-                "expected Pocket 1.0 (build 1)")
+        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("0.3", "2"),
+                "expected Pocket 0.3 (build 2)")
         require((contents / "Resources/Pocket.icns").is_file(), "missing Pocket icon")
         minimum(info.get("LSMinimumSystemVersion", "0"))
         minimum(info.get("LSMinimumSystemVersionByArchitecture", {}).get("arm64", "0"))

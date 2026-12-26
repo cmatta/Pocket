@@ -1,4 +1,4 @@
-# Pocket 1.0 guide and developer notes
+# Pocket 0.3 guide and developer notes
 
 Pocket is a local macOS music browser and sync app for a **5.5-generation iPod Video running Apple firmware**. [Pocket.app](../ui/README.md) uses Blood `pkg/ui`, native SF Symbols, and direct Blood bindings for audio and artwork.
 
@@ -54,7 +54,7 @@ This development build uses ad-hoc signing. macOS can treat a rebuilt `plex` hel
 
 ## Build on macOS
 
-[GitHub Actions](https://github.com/cmatta/Pocket/actions/workflows/macos.yml) runs `./verify.sh` on macOS 26 for pushes to `main`, pull requests and manual builds. A `v` tag such as `v1.0.0` publishes the verified app, dependency sources and `SHA256SUMS.txt` to GitHub Releases. Tags containing a hyphen, such as `v1.0.0-rc.1`, publish as prereleases. To verify both downloaded ZIPs, put them and the checksum file in one directory and run `shasum -a 256 -c SHA256SUMS.txt` there.
+[GitHub Actions](https://github.com/cmatta/Pocket/actions/workflows/macos.yml) runs `./verify.sh` on macOS 26 for pushes to `main`, pull requests and manual builds. A `v` tag such as `v0.3.0` publishes the verified app, dependency sources and `SHA256SUMS.txt` to GitHub Releases. Tags containing a hyphen, such as `v0.3.0-beta.1`, publish as prereleases. To verify both downloaded ZIPs, put them and the checksum file in one directory and run `shasum -a 256 -c SHA256SUMS.txt` there.
 
 Pocket runs on Apple silicon (arm64) with macOS 26.0 or later. The app bundles FFmpeg, FFprobe and the device libraries. No Homebrew installation is required to run or build it.
 

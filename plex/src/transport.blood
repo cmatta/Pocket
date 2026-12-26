@@ -93,7 +93,7 @@ pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, cli
         URLSession.timeout(req, timeout)
         URLSession.header(req, client, ns(c"X-Plex-Client-Identifier"))
         URLSession.header(req, ns(c"Plex iPod Sync"), ns(c"X-Plex-Product"))
-        URLSession.header(req, ns(c"1.0"), ns(c"X-Plex-Version"))
+        URLSession.header(req, ns(c"0.3"), ns(c"X-Plex-Version"))
         URLSession.header(req, ns(c"macOS"), ns(c"X-Plex-Platform"))
         URLSession.header(req, ns(c"Mac"), ns(c"X-Plex-Device"))
         let accept = if xml { ns(c"application/xml") }
