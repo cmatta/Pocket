@@ -16,7 +16,7 @@ The [0.0.22 safety review](blood-review.md) maps the findings to runtime tests a
 
 ## Try it
 
-Unzip `Pocket.zip`, drag **Pocket.app** into **Applications**, and open it on an Apple silicon Mac running macOS 26 or 27. Homebrew is not required. Releases are ad-hoc signed and not notarized. If macOS blocks a trusted copy, use **System Settings → Privacy & Security → Open Anyway** after the first launch attempt.
+Unzip [Pocket.zip](https://github.com/cmatta/Pocket/releases/download/v0.3/Pocket.zip), drag **Pocket.app** into **Applications**, and open it on an Apple silicon Mac running macOS 26 or 27. Homebrew is not required. Pocket 0.3 is signed with Developer ID and notarized by Apple. If macOS blocks an older release candidate, download 0.3 instead.
 
 On first launch Pocket shows a sample library with fictional metadata and no playable audio. If you previously used the Blood preview, Pocket reuses its Plex login, collection and paused copies.
 
