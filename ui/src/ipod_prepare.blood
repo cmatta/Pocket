@@ -147,6 +147,13 @@ fn download_sample(mut p:PodPrep,ok:bool,elapsed:u64) {
     }
 }
 
+// Plex reports -2 for interrupted audio, 0 for unreachable endpoints and
+// 200 for incomplete bodies. Unknown failures retain the short retry budget.
+fn temporary_download_error(code:i64) -> bool {
+    code == -2 || code == 0 || code == 200 || code == 408 || code == 429 ||
+        code == 500 || code == 502 || code == 503 || code == 504
+}
+
 fn prep_reply(mut p:PodPrep,reply:Envelope,now:u64 = 0) -> bool {
     if reply.id == 0 { return false }
     let elapsed = 0u64
@@ -158,13 +165,15 @@ fn prep_reply(mut p:PodPrep,reply:Envelope,now:u64 = 0) -> bool {
         else { job.artwork = 0; job.need_art = !reply.ok }
         if !reply.ok {
             job.problem = reply.error.clone()
-            if reply.needsApproval || reply.error.starts_with("Access denied") ||
-               reply.error.starts_with("Cannot save") || job.retries >= 3 {
+            if reply.needsApproval || reply.requestStatus == 401 || reply.requestStatus == 403 ||
+               reply.requestStatus == -3 || reply.error.starts_with("Access denied") ||
+               reply.error.starts_with("Cannot save") || (job.retries >= 3 && !temporary_download_error(reply.requestStatus)) {
                 job.failed = true
             } else if job.retry_at == 0 {
-                let delay = if job.retries == 0 { 2000u64 } else if job.retries == 1 { 5000u64 } else { 15000u64 }
+                let delay = if job.retries == 0 { 2000u64 } else if job.retries == 1 { 5000u64 }
+                    else if job.retries == 2 { 15000u64 } else if job.retries == 3 { 30000u64 } else { 60000u64 }
                 job.retry_at = now+delay
-                job.retries = job.retries+1
+                if job.retries < 4 { job.retries = job.retries+1 }
             }
         }
         if !audio { return true }

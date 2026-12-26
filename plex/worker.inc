@@ -41,6 +41,7 @@ static int child(void) {
 @property BOOL cancelled;
 @property (weak) NSOperation *operation;
 @property NSNumber *key;
+@property NSNumber *requestStatus;
 @property NSFileHandle *control;
 @property BOOL streaming;
 @end
@@ -143,6 +144,7 @@ static id runJob(WorkerJob *job, NSArray *args) {
         [task waitUntilExit];
         NSDictionary *response = bytes.length ? decode(bytes) : nil;
         check([response isKindOfClass:NSDictionary.class], @"Helper exited without a response.");
+        job.requestStatus = response[@"requestStatus"];
         check(task.terminationStatus == 0 && response[@"data"], response[@"error"] ?: @"Helper request failed.");
         NSArray *urls = endpoints(session[@"server"]);
         NSUInteger index = [response[@"endpoint"] unsignedIntegerValue];
@@ -160,15 +162,21 @@ static id runJob(WorkerJob *job, NSArray *args) {
     }
 }
 
-static void sendReply(NSNumber *key, id data, NSString *error) {
+static void sendResult(NSNumber *key, id data, NSString *error, NSNumber *status) {
     NSDictionary *response = error ? @{@"id":key ?: NSNull.null, @"ok":@NO, @"error":error} :
                                       @{@"id":key, @"ok":@YES, @"data":data};
     if ([error isEqual:approvalNeeded])
         response = @{@"id":key, @"ok":@NO, @"error":error, @"needsApproval":@YES};
+    else if (error && status)
+        response = @{@"id":key, @"ok":@NO, @"error":error, @"requestStatus":status};
     @synchronized (NSFileHandle.class) {
         output(response);
         if (fflush(stdout) || ferror(stdout)) _exit(1);
     }
+}
+
+static void sendReply(NSNumber *key, id data, NSString *error) {
+    sendResult(key, data, error, nil);
 }
 
 static BOOL validID(id key) {
@@ -253,8 +261,10 @@ static int worker(void) {
                     if (jobs[key] != job) return;
                     [jobs removeObjectForKey:key];
                 }
-                @synchronized (job) { if (job.cancelled) error = @"Cancelled."; }
-                sendReply(key, data, error);
+                @synchronized (job) {
+                    if (job.cancelled) { error = @"Cancelled."; job.requestStatus = nil; }
+                }
+                sendResult(key, data, error, job.requestStatus);
             }
         }];
         job.operation = op;

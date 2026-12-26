@@ -88,7 +88,7 @@ fn restore_collection(mut s:State,home:str,scope:str) needs { std.sys.Fs } fails
 }
 
 @derive(std.Json)
-struct Envelope { id:u64,ok:bool,error:str = "",needsApproval:bool = false }
+struct Envelope { id:u64,ok:bool,error:str = "",needsApproval:bool = false,requestStatus:i64 = -999 }
 @derive(std.Json)
 struct ScopeReply { data:str }
 

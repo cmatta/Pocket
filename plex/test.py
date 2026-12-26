@@ -534,12 +534,14 @@ def worker_test(first, album):
             msg = dict(id=key, args=args) if args is not None else dict(cancel=key)
             p.stdin.write(json.dumps(msg).encode() + b"\n")
 
-        def receive(key, ok=True):
+        def receive(key, ok=True, status=None):
             assert select.select([p.stdout], [], [], 5)[0], key
             raw = p.stdout.readline()
             assert raw and all(secret not in raw for secret in [b"access", b"switched", b"https://", b"endpoint"])
             result = json.loads(raw)
             assert result["id"] == key and result["ok"] is ok, result
+            if status is not None:
+                assert not ok and result.pop("requestStatus") == status
             assert set(result) == {"id", "ok", "data" if ok else "error"}
             return result["data" if ok else "error"]
 
@@ -610,7 +612,7 @@ def worker_test(first, album):
             # alternate must be preferred in memory without updating storage.
             fixtures({album_route: dict(httpStatus=403)})
             send(30, browse)
-            assert "denied" in receive(30, False)
+            assert "denied" in receive(30, False, status=403)
             backup = album_route.replace(server, "https://offline")
             fixtures({album_route: dict(httpStatus=502), backup: routes[album_route]})
             send(31, browse)

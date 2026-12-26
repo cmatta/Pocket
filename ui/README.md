@@ -81,8 +81,10 @@ library together after finalization. If a download stops receiving bytes
 for 15 seconds, Pocket retries from the beginning of that song. Open the
 transfer panel to check whether Pocket is waiting for Plex. Each staged
 song frees another slot even if an earlier download is still pending.
-After a failed request, Pocket retries missing audio or artwork after 2, 5
-and 15 seconds. If retries run out or access is denied, open copy details
+Pocket retries missing audio or artwork after 2, 5 and 15 seconds. For
+interrupted downloads, unreachable servers and transient HTTP errors, it
+keeps trying after 30 seconds and then once a minute, even while you browse.
+If another error persists or access is denied, open copy details
 to see the affected song and choose **Retry Downloads**. Quitting at this
 point saves progress but requires a fresh review on relaunch. Pocket keeps
 finished tracks and waits for every reviewed song before updating the library.

@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory() as folder:
     env = dict(os.environ, MOCK_DIR=folder, MOCK_COUNT_LOADS="1", HOME=folder, TMPDIR=folder)
     (tmp / "routes").write_text(json.dumps(routes()))
     shutil.copytree(root / "plex", tmp / "plex", ignore=shutil.ignore_patterns(".blood", "plex", "plex-mock"))
-    # Reject an entire worker request once, after the first two stalled songs
-    # have been restored. Recovery must happen without another UI action.
+    # Exceed the old three-retry ceiling after restoring two stalled songs.
+    # The fifth request must succeed without another UI action.
     mock = tmp / "plex/main.m"
     signature = "static void audio(NSString *key, NSString *dest) {"
     assert mock.read_text().count(signature) == 1
@@ -57,9 +57,10 @@ with tempfile.TemporaryDirectory() as folder:
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     if (env[@"DENIED_COPY"] && [dest.lastPathComponent isEqual:@"audio-0"]) requestFailed(403);
     if (env[@"RESUME_COPY"] && [dest.lastPathComponent isEqual:@"audio-0"]) {
-        NSString *marker = [env[@"MOCK_DIR"] stringByAppendingPathComponent:@"audio-failed-once"];
-        if (![[NSFileManager defaultManager] fileExistsAtPath:marker]) {
-            [NSData.data writeToFile:marker atomically:YES];
+        NSString *marker = [env[@"MOCK_DIR"] stringByAppendingPathComponent:@"audio-failures"];
+        NSData *previous = [NSData dataWithContentsOfFile:marker];
+        if (previous.length < 4) {
+            [[NSMutableData dataWithLength:previous.length+1] writeToFile:marker atomically:YES];
             requestFailed(-2);
         }
     }
@@ -279,7 +280,7 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
             del table[f"GET {fixtures['server']}/library/metadata/{key} access"]
         (tmp / "routes").write_text(json.dumps(table))
         subprocess.run([binary],env={**copy_env,"RESUME_COPY":"1"},check=True,timeout=300)
-        assert (tmp / "audio-failed-once").exists() and not checkpoint.exists()
+        assert (tmp / "audio-failures").stat().st_size == 4 and not checkpoint.exists()
         collection.write_bytes(saved_collection)
         after = snapshot()
         assert after["name"] == "New Name" and len(after["tracks"]) == total+1

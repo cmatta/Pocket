@@ -107,7 +107,11 @@ fn copy_progress(p:PodState,mut v:ui.View<UiMsg>,w:f32,tick:u64) {
             let kind = if job.need_art { "Artwork" } else { "Audio" }
             "$kind: ${p.additions[i].title} — ${job.problem}"
         }
-        else if retrying_download(p.prep) is .Some(i) { "Retrying “${p.additions[i].title}”. Completed songs are safe." }
+        else if retrying_download(p.prep) is .Some(i) {
+            let due = p.prep.pending[i-p.prep.ready.len()].retry_at
+            if due > tick { "Retrying automatically in ${(due-tick+999)/1000}s · ${p.additions[i].title}" }
+            else { "Retrying “${p.additions[i].title}”. Completed songs are safe." }
+        }
         else if waiting_for_plex(p.prep,tick) { "Waiting for Plex. Quit normally to save completed conversions." }
         else { "Keep your iPod connected. Staged songs appear when the whole copy finishes." }
     canvas_label(mut v,"message",status,w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)

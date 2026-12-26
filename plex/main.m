@@ -39,11 +39,16 @@ static NSString *const cloud = @"https://plex.tv";
 static NSString *const product = @"Plex iPod Sync";
 #endif
 
+// Each worker child serves one request. Keep transport status separate from
+// human-readable errors so the desktop can choose its retry policy.
+static NSNumber *requestStatus;
 static void check(BOOL ok, NSString *message) {
     if (!ok) {
         if (workerParent) @throw [NSException exceptionWithName:@"PlexWorkerError" reason:message userInfo:nil];
         if (workerChild) {
-            NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"error":message} options:0 error:nil];
+            NSMutableDictionary *failure = [@{@"error":message} mutableCopy];
+            if (requestStatus) failure[@"requestStatus"] = requestStatus;
+            NSData *data = [NSJSONSerialization dataWithJSONObject:failure options:0 error:nil];
             fwrite(data.bytes, 1, data.length, stdout);
             exit(1);
         }
@@ -261,6 +266,7 @@ static NSString *escape(NSString *value) {
 // Download tasks keep original media off the heap. Only successful responses
 // are installed at the destination, while the temporary file is still valid.
 static void requestFailed(NSInteger code) {
+    if (workerChild) requestStatus = @(code);
     check(code != -2, @"Plex audio download interrupted. Check the server connection and retry.");
     check(code != -3, @"Cannot save audio on this Mac. Check disk space and permissions.");
     check(code != -1, @"Artwork exceeds the thumbnail download limit.");

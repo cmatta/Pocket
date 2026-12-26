@@ -136,6 +136,11 @@ arguments, all strings. Supported read commands are `scope`, `browse`,
 `members`, `thumbnail`, `cover`, `stream`, `listen` and `audio`.
 Use a separate destination for each concurrent file transfer.
 
+Failed network requests include a numeric `requestStatus` alongside `error`.
+Positive values are HTTP statuses (200 indicates an incomplete response).
+Zero means no reachable endpoint, −1 an oversized thumbnail, −2 interrupted
+audio and −3 a local audio write failure. Other errors omit the field.
+
 ```json
 {"id":1,"args":["browse","albums","","0","48",""]}
 {"id":2,"args":["thumbnail","<opaque art ID>","/path/to/image.jpg"]}

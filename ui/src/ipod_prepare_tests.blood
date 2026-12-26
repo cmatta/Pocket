@@ -34,7 +34,23 @@ test "a failed cover blocks its dependents and retries separately from audio" {
     assert prep_slot(p,1) == .Some(0) && retrying_download(p).is_none()
 }
 
-test "audio retries are bounded and preserve the reason for pausing" {
+test "interrupted transfers keep retrying with capped backoff without a manual action" {
+    let p = PodPrep {}
+    let next = 1u64
+    let now = 1u64
+    assert prep_queue(mut p,"",mut next,now)
+    for delay in [2000u64,5000u64,15000u64,30000u64,60000u64,60000u64] {
+        assert prep_reply(mut p,Envelope { id:next-1,ok:false,requestStatus:-2 },now)
+        assert p.pending[0].retry_at == now+delay && failed_audio(p).is_none()
+        assert retrying_download(p) == .Some(0) && prep_slot(p,1).is_none()
+        now = now+delay
+        assert prep_request(mut p,0,"",mut next,now)
+    }
+    assert prep_reply(mut p,Envelope { id:next-1,ok:true },now+1)
+    assert retrying_download(p).is_none() && prep_slot(p,1) == .Some(0)
+}
+
+test "unknown failures have bounded retries and preserve the reason for pausing" {
     let p = PodPrep {}
     let next = 1u64
     let now = 1u64
