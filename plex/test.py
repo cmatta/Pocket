@@ -88,6 +88,39 @@ def fixtures(overrides=None):
     (root / "routes").write_text(json.dumps({**routes, **(overrides or {})}))
 
 
+def concurrent_sessions(track_id):
+    # Hold both jobs at each request, including the retry and open range.
+    url = server + original
+    fixtures({f"GET {url} access": dict(interrupted=True, rangeReply=dict(
+        base64="YQ==", length=1, contentRange="bytes 0-0/1"))})
+    client = json.loads((root / "state").read_text())["client"].encode()
+    env = dict(os.environ, MOCK_DIR=str(root), MOCK_HOLD=url, MOCK_TRACE_SESSIONS="1")
+    with ExitStack() as stack:
+        jobs = [stack.enter_context(subprocess.Popen(
+            [here / "plex-mock", "audio", track_id, root / f"session-{i}"],
+            stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)) for i in range(2)]
+        try:
+            sessions = {}
+            for _ in range(3):
+                for job in jobs:
+                    assert select.select([job.stderr], [], [], 10)[0]
+                    label, device, playback = job.stderr.readline().split()
+                    assert label == b"session" and device == client
+                    assert sessions.setdefault(job, playback) == playback
+                    assert job.stderr.readline() == b"paused\n"
+                assert len(set(sessions.values())) == 2
+                for job in jobs:
+                    job.stdin.write(b"\n")
+            for i, job in enumerate(jobs):
+                assert job.wait(timeout=10) == 0
+                assert (root / f"session-{i}").read_bytes() == b"a"
+        finally:
+            for job in jobs:
+                if job.poll() is None:
+                    job.kill()
+    fixtures()
+
+
 def segmented_audio(track_id, dest):
     key = f"GET {server}{original} access"
     metadata = f"GET {server}/library/metadata/12 access"
@@ -769,6 +802,7 @@ def suite():
     assert target.read_bytes() == b"original"
     state.write_bytes(before)
     fixtures()
+    concurrent_sessions(first["id"])
     segmented_audio(first["id"], root / "segmented")
     fixtures()
     run("audio", first["id"], root / "audio")

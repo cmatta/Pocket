@@ -85,7 +85,11 @@ before parsing stdout. Pass opaque IDs as individual string arguments.
 5. `plex/plex audio ID DEST` downloads the original single-part file from the
    first media version without transcoding. Full and ranged requests use
    `stripTags=0` because Plex counts ID3 tags in `Part.size` even when it
-   omits them from the default MP3 response. After an interrupted response,
+   omits them from the default MP3 response. Each download or playback gets
+   its own `X-Plex-Session-Identifier`, shared by its retries and ranges.
+   All requests retain the installation's `X-Plex-Client-Identifier`.
+   This lets Plex distinguish concurrent sessions on one device.
+   After an interrupted response,
    Pocket retries the same origin with a full GET and then `bytes=0-`,
    pausing 150 ms and 350 ms respectively. If that stream also drops,
    Pocket requests sequential 128 KiB ranges, halving the window on failure

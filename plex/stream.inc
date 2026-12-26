@@ -4,7 +4,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface PartLoader : NSObject <AVAssetResourceLoaderDelegate>
-@property NSString *url, *type, *validator;
+@property NSString *url, *type, *validator, *playbackID;
 @property uint64_t total;
 @property NSMapTable<AVAssetResourceLoadingRequest *, NSURLSessionTask *> *tasks;
 @end
@@ -30,6 +30,7 @@
     }
     AudioAttempt *a = [AudioAttempt new];
     a.streaming = YES;
+    a.playbackID = _playbackID;
     a.total = _total;
     a.offset = start;
     a.width = width;
@@ -94,6 +95,7 @@ static void streamTrack(NSDictionary *part) {
     if (![@[@"mp3",@"flac",@"m4a",@"aac",@"wav",@"aiff",@"aif",@"mp4"] containsObject:ext])
         streamFinish(@"fallback");
     streamLoader = [PartLoader new];
+    streamLoader.playbackID = NSUUID.UUID.UUIDString;
     streamLoader.type = [UTType typeWithFilenameExtension:ext].identifier;
     streamLoader.url = [state[@"server"][@"url"] stringByAppendingString:path];
     streamLoader.tasks = [NSMapTable strongToStrongObjectsMapTable];

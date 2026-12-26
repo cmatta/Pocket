@@ -279,7 +279,7 @@ static void requestFailed(NSInteger code) {
 // Each callback owns only its attempt. The waiting thread alone can append
 // to the assembly or publish a file, after acquiring the semaphore.
 @interface AudioAttempt : NSObject
-@property (copy) NSString *stage, *range, *validator, *etag, *modified;
+@property (copy) NSString *stage, *range, *validator, *etag, *modified, *playbackID;
 @property (strong) dispatch_semaphore_t done;
 @property NSInteger status;
 @property uint64_t offset, width, total, received;
@@ -407,7 +407,25 @@ static NSData *fixture(NSString *url, NSString *token, BOOL post,
 
 typedef void (^Completion)(NSData *, NSInteger);
 #define HTTPS_OBJECT(object) ((__bridge const void *)(object))
-#ifndef MOCK
+#ifdef MOCK
+// Exercise Blood's real request builder without starting a network task.
+@interface MockDownloadSession : NSObject
+@end
+@implementation MockDownloadSession
+- (id)downloadTaskWithRequest:(NSURLRequest *)request completionHandler:(id)callback {
+    (void)callback;
+    NSString *client = [request valueForHTTPHeaderField:@"X-Plex-Client-Identifier"];
+    NSString *playback = [request valueForHTTPHeaderField:@"X-Plex-Session-Identifier"];
+    check(client && [client isEqual:state[@"client"]] && ![playback isEqual:client] &&
+          [[NSUUID alloc] initWithUUIDString:playback], @"Invalid playback identity.");
+    if (getenv("MOCK_TRACE_SESSIONS")) {
+        fprintf(stderr, "session %s %s\n", client.UTF8String, playback.UTF8String);
+    }
+    return self;
+}
+- (void)resume {}
+@end
+#else
 // Bound even chunked originals from servers without a photo transcoder.
 // NSURLSession serializes these callbacks on its delegate queue.
 @interface ThumbnailReader : Transport <NSURLSessionDataDelegate>
@@ -431,9 +449,17 @@ typedef void (^Completion)(NSData *, NSInteger);
 static NSURLSessionTask *startTransfer(NSString *url, NSString *token, BOOL post, BOOL xml,
                                       NSTimeInterval timeout, AudioAttempt *a, Completion complete) {
     NSURL *u = [NSURL URLWithString:url];
+    const plexcatalog_HttpOptions options = {
+        .post = post, .xml = xml, .download = a != nil, .thumbnail = thumbnailCommand
+    };
 #ifdef MOCK
     check(plex_https_valid(HTTPS_OBJECT(u)), @"Invalid HTTPS URL.");
-    (void)xml;
+    if (a) {
+        MockDownloadSession *mock = [MockDownloadSession new];
+        check(plex_https_start(HTTPS_OBJECT(mock), HTTPS_OBJECT(u), HTTPS_OBJECT(state[@"client"]),
+            HTTPS_OBJECT(token), &options, timeout, HTTPS_OBJECT(a.range), HTTPS_OBJECT(a.validator),
+            HTTPS_OBJECT(a.playbackID), HTTPS_OBJECT(complete)) != NULL, @"Invalid mock download.");
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             NSInteger status;
@@ -485,12 +511,10 @@ static NSURLSessionTask *startTransfer(NSString *url, NSString *token, BOOL post
             complete(!err && code >= 200 && code < 300 ? body : nil, err && code < 400 ? 0 : code);
         };
     }
-    const plexcatalog_HttpOptions options = {
-        .post = post, .xml = xml, .download = a != nil, .thumbnail = thumbnailCommand
-    };
     NSURLSessionTask *task = (__bridge NSURLSessionTask *)plex_https_start(
         HTTPS_OBJECT(session), HTTPS_OBJECT(u), HTTPS_OBJECT(state[@"client"]), HTTPS_OBJECT(token),
-        &options, timeout, HTTPS_OBJECT(a.range), HTTPS_OBJECT(a.validator), HTTPS_OBJECT(callback));
+        &options, timeout, HTTPS_OBJECT(a.range), HTTPS_OBJECT(a.validator), HTTPS_OBJECT(a.playbackID),
+        HTTPS_OBJECT(callback));
     check(task != nil, @"Invalid HTTPS URL.");
     return task;
 #endif
@@ -599,7 +623,7 @@ typedef struct RouteIO RouteIO;
 typedef void (^RouteReply)(RouteIO *);
 struct RouteIO {
     NSArray<NSString *> *urls;
-    NSString *token, *path, *resize, *dest, *origin;
+    NSString *token, *path, *resize, *dest, *origin, *playbackID;
     NSData *body;
     NSInteger status;
     NSMutableArray<NSURLSessionTask *> *tasks;
@@ -678,6 +702,7 @@ void plex_route_send(uint64_t handle, uint64_t index, double timeout, bool resiz
         return;
     }
     AudioAttempt *attempt = io->attempt = [AudioAttempt new];
+    attempt.playbackID = io->playbackID;
     AudioAttempt *prefix = io->assembly;
     attempt.total = prefix ? prefix.total : io->mediaSize;
     attempt.offset = prefix.received;
@@ -890,7 +915,8 @@ static NSData *routedRequest(NSString *path, NSString *dest, BOOL optional, NSSt
                              double audioStart, uint64_t mediaSize) {
     NSDictionary *server = state[@"server"];
     RouteIO io = {.urls = localRoutes(endpoints(server), dest != nil), .token = server[@"token"], .path = path,
-                  .dest = dest, .resize = resize, .audioStart = audioStart, .mediaSize = mediaSize};
+                  .dest = dest, .resize = resize, .audioStart = audioStart, .mediaSize = mediaSize,
+                  .playbackID = dest ? NSUUID.UUID.UUIDString : nil};
     const plexcatalog_RouteOptions options = {
         .browsing = browsing, .download = dest != nil, .optional = optional, .thumbnail = resize != nil,
         .audio = audioStart > 0

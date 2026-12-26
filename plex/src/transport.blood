@@ -83,7 +83,7 @@ pub struct HttpOptions { post: bool, xml: bool, download: bool, thumbnail: bool 
 pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, client: std.ffi.Ptr<()>,
                    token: Option<std.ffi.Ptr<()>>, options: HttpOptions, timeout: f64,
                    range: Option<std.ffi.Ptr<()>>, validator: Option<std.ffi.Ptr<()>>,
-                   callback: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> {
+                   playback: Option<std.ffi.Ptr<()>>, callback: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> {
     let HttpOptions { post, xml, download, thumbnail } = options
     if !https_valid(value) { return .None }
     let .Some(url) = value else { return .None }
@@ -100,6 +100,9 @@ pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, cli
             else if download || image_url(url) { ns(c"*/*") } else { ns(c"application/json") }
         URLSession.header(req, accept, ns(c"Accept"))
         if download {
+            // Without a playback ID, Plex may evict another active transfer
+            // associated with this installation's client identifier.
+            if playback is .Some(id) { URLSession.header(req, id, ns(c"X-Plex-Session-Identifier")) }
             URLSession.header(req, ns(c"identity"), ns(c"Accept-Encoding"))
             if range is .Some(bytes) { URLSession.header(req, bytes, ns(c"Range")) }
             if validator is .Some(tag) { URLSession.header(req, tag, ns(c"If-Range")) }
