@@ -4,6 +4,12 @@
 @end
 
 @implementation PocketAbout
++ (NSString *)releaseVersion:(NSDictionary *)info {
+    NSString *version = info[@"CFBundleShortVersionString"] ?: @"";
+    NSString *suffix = info[@"PocketPrerelease"];
+    return suffix.length ? [version stringByAppendingFormat:@"-%@", suffix] : version;
+}
+
 + (void)showAbout:(id)sender {
     (void)sender;
     NSURL *licenses = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Licenses" isDirectory:YES];
@@ -18,13 +24,19 @@
         attributes[NSLinkAttributeName] = url;
         [credits appendAttributedString:[[NSAttributedString alloc] initWithString:title attributes:attributes]];
     };
+    link(@"What’s New", [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"CHANGELOG.md"]);
+    [credits appendAttributedString:[[NSAttributedString alloc] initWithString:@"   ·   " attributes:style]];
     link(@"Source Code", [NSURL URLWithString:@"https://github.com/cmatta/Pocket"]);
     [credits appendAttributedString:[[NSAttributedString alloc] initWithString:@"   ·   " attributes:style]];
     link(@"GPL v3.0 only", [licenses URLByAppendingPathComponent:@"Pocket.txt"]);
     [credits appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:style]];
     link(@"Third-Party Notices", licenses);
     [credits appendAttributedString:[[NSAttributedString alloc] initWithString:@"\nProvided without warranty." attributes:style]];
-    [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:credits}];
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{
+        NSAboutPanelOptionCredits:credits,
+        NSAboutPanelOptionApplicationVersion:[self releaseVersion:NSBundle.mainBundle.infoDictionary],
+        NSAboutPanelOptionVersion:@""
+    }];
 }
 @end
 

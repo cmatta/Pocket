@@ -1,4 +1,4 @@
-# Pocket 0.3 guide and developer notes
+# Pocket guide and developer notes
 
 Pocket is a local macOS music browser and sync app for a **5.5-generation iPod Video running Apple firmware**. [Pocket.app](../ui/README.md) uses Blood `pkg/ui`, native SF Symbols, and direct Blood bindings for audio and artwork.
 
@@ -16,7 +16,7 @@ The [0.0.22 safety review](blood-review.md) maps the findings to runtime tests a
 
 ## Try it
 
-Unzip [Pocket.zip](https://github.com/cmatta/Pocket/releases/download/v0.3/Pocket.zip), drag **Pocket.app** into **Applications**, and open it on an Apple silicon Mac running macOS 26 or 27. Homebrew is not required. Pocket 0.3 is signed with Developer ID and notarized by Apple. If macOS blocks an older release candidate, download 0.3 instead.
+Unzip [Pocket.zip](https://github.com/cmatta/Pocket/releases/latest/download/Pocket.zip), drag **Pocket.app** into **Applications**, and open it on an Apple silicon Mac running macOS 26 or 27. Homebrew is not required. See [What’s new](../CHANGELOG.md) for changes by version.
 
 On first launch Pocket shows a sample library with fictional metadata and no playable audio. If you previously used the Blood preview, Pocket reuses its Plex login, collection and paused copies.
 
@@ -62,9 +62,25 @@ Provisioned Developer ID builds keep the selected Plex library session in Pocket
 
 Ad-hoc development builds still use the login keychain and cannot access the protected session. macOS can treat a rebuilt `plex` helper as a different program. Only approve a prompt if you recognize the requester and expected the action. Pocket never needs you to type your Mac password into its own window.
 
+## Versioning
+
+Pocket uses `major.minor.patch`. Increment the patch for fixes and the minor
+version for new features. During 0.x, use a minor version for breaking
+changes and document them in the changelog. Starting at 1.0.0, breaking
+changes require a new major version.
+
+Set `CFBundleShortVersionString` in `native/Info.plist` and `X-Plex-Version`
+in `plex/src/transport.blood` to the same numeric version. Increment
+`CFBundleVersion` for every distributed build, including test builds.
+About Pocket shows the release version and keeps the build number internal.
+For prereleases, add a `PocketPrerelease` string such as `beta.1` or `rc.1`
+to the plist. Remove it for the final release. Add a matching heading to
+`CHANGELOG.md`, for example `## 0.5.0-beta.1`. The app and source archive
+both include this file.
+
 ## Build on macOS
 
-[GitHub Actions](https://github.com/cmatta/Pocket/actions/workflows/macos.yml) runs `./verify.sh` on macOS 26 for pushes to `main`, pull requests and manual builds. A `v` tag such as `v0.3.0` publishes the verified app, dependency sources and `SHA256SUMS.txt` to GitHub Releases. Tags containing a hyphen, such as `v0.3.0-beta.1`, publish as prereleases. To verify both downloaded ZIPs, put them and the checksum file in one directory and run `shasum -a 256 -c SHA256SUMS.txt` there.
+[GitHub Actions](https://github.com/cmatta/Pocket/actions/workflows/macos.yml) runs `./verify.sh` on macOS 26 for pushes to `main`, pull requests and manual builds. A matching `v` tag such as `v0.4.0` publishes the verified app, dependency sources and `SHA256SUMS.txt` to GitHub Releases. Tags such as `v0.5.0-beta.1` publish as prereleases. The current workflow uses ad-hoc signing. Use the Developer ID distribution process for notarized downloads. To verify both downloaded ZIPs, put them and the checksum file in one directory and run `shasum -a 256 -c SHA256SUMS.txt` there.
 
 Pocket runs on Apple silicon (arm64) with macOS 26.0 or later. The app bundles FFmpeg, FFprobe and the device libraries. No Homebrew installation is required to run or build it.
 

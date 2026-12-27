@@ -49,6 +49,7 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 app="$work/Pocket.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp native/Info.plist "$app/Contents/"
+install -m 644 CHANGELOG.md "$app/Contents/Resources/"
 mkdir "$work/Pocket.iconset"
 clang -fobjc-arc native/Icon.m -framework AppKit -o "$work/icon"
 "$work/icon" "$work/master.png"
@@ -123,7 +124,7 @@ if [[ ${1:-} == --release ]]; then
     # Include the source used for this build, even outside a Git checkout.
     # Never archive the working directory, signing material or test data.
     zip -q -MM "$work/Pocket-sources.zip" \
-        LICENSE README.md AGENTS.md BLOOD_GUIDE.md licenses/README.md licenses/Blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} \
+        LICENSE README.md CHANGELOG.md AGENTS.md BLOOD_GUIDE.md licenses/README.md licenses/Blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} \
         build.sh verify.sh notarize.sh package.{blood,lock} src/*.blood src/appkit/*.blood \
         {ui,audio,device,plex}/{README.md,package.blood,build.sh,src/*.blood} {ui,device,plex}/test.py \
         ui/{package.lock,flow.blood,provision.py,volumes.m,src/Keychain.m,src/About.m,src/PlaylistInput.m} \

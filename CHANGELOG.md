@@ -1,0 +1,26 @@
+# What’s new in Pocket
+
+## 0.4.0
+
+### Playback and browsing
+
+- Start an album at any song to play from there to the end. Use Play Next and Add to Queue to decide what follows.
+- Open Queue to jump to a song, drag songs into a new order, remove them or clear the queue. Shuffle keeps the current song and listening history in place.
+- Right-click a song and choose Go to Artist or Go to Album. Pocket stays in the library you’re browsing, on Plex or on your iPod. Back returns to the source list.
+
+### Playlists
+
+- Save a queue to Plex or On My Mac. Add songs from the right-click menu or drag them onto a playlist.
+- Browse local playlists without changing playback. Drag songs to reorder them, or duplicate a Plex playlist to edit a local copy.
+- Rename a local playlist by clicking its selected name again or choosing Rename from its menu. Press Return to save or Escape to cancel.
+
+### iPod transfers
+
+- Select Sync to iPod beside Shuffle on a local playlist. Review the playlist name and song order before creating or replacing it on the iPod.
+- Repeated songs keep their positions. Pocket copies missing audio once, even when several playlists share a song. Turning sync off leaves the iPod copy intact.
+- Interrupted downloads retry automatically. Pocket preserves ID3 tags on original downloads and uses separate Plex sessions for playback and transfers.
+
+## 0.3
+
+- Stream from Plex on Apple silicon Macs, save a Collection and review transfers to an iPod Video running Apple firmware.
+- Sign in with Plex Home and reconnect using a session stored in the macOS Keychain.

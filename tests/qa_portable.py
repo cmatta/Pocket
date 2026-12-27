@@ -141,8 +141,23 @@ def main(work):
         require(info["CFBundleExecutable"] == "Pocket", "unexpected main executable")
         require(info["CFBundleDisplayName"] == "Pocket" and info["CFBundleName"] == "Pocket",
                 "unexpected app name")
-        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("0.3", "16"),
-                "expected Pocket 0.3 (build 16)")
+        source = plistlib.loads((ROOT / "native/Info.plist").read_bytes())
+        for key in ("CFBundleShortVersionString", "CFBundleVersion", "PocketPrerelease"):
+            require(info.get(key) == source.get(key), f"bundle differs from source: {key}")
+        version = info["CFBundleShortVersionString"]
+        number = r"(?:0|[1-9][0-9]*)"
+        require(re.fullmatch(rf"{number}\.{number}\.{number}", version), "expected major.minor.patch")
+        require(re.fullmatch(r"[1-9][0-9]*", info["CFBundleVersion"]), "expected a positive build number")
+        suffix = info.get("PocketPrerelease", "")
+        require(not suffix or re.fullmatch(r"(?:beta|rc)\.[1-9][0-9]*", suffix), "invalid prerelease")
+        release = f"{version}-{suffix}" if suffix else version
+        if os.environ.get("GITHUB_REF_TYPE") == "tag":
+            require(os.environ.get("GITHUB_REF_NAME") == f"v{release}", "tag differs from app version")
+        transport = (ROOT / "plex/src/transport.blood").read_text()
+        require(f'ns(c"{version}"), ns(c"X-Plex-Version")' in transport, "Plex version differs from app")
+        notes = (contents / "Resources/CHANGELOG.md").read_bytes()
+        require(notes == (ROOT / "CHANGELOG.md").read_bytes(), "outdated bundled changelog")
+        require(f"## {release}" in notes.decode().splitlines(), "missing release notes")
         require((contents / "Resources/Pocket.icns").is_file(), "missing Pocket icon")
         minimum(info.get("LSMinimumSystemVersion", "0"))
         minimum(info.get("LSMinimumSystemVersionByArchitecture", {}).get("arm64", "0"))
@@ -158,7 +173,7 @@ def main(work):
                      "FFmpeg/FFmpeg.txt", "libgpod-COPYING.txt"]:
             require((licenses / name).stat().st_size > 0, "missing notice: " + name)
         with zipfile.ZipFile(ROOT / "build/Pocket-sources.zip") as sources:
-            for name in ["LICENSE", "AGENTS.md", "BLOOD_GUIDE.md", "ui/src/About.m", "ui/src/PlaylistInput.m",
+            for name in ["LICENSE", "CHANGELOG.md", "AGENTS.md", "BLOOD_GUIDE.md", "ui/src/About.m", "ui/src/PlaylistInput.m",
                          "ui/src/playlist_gestures.blood", "ui/src/shell.blood", "plex/main.m",
                          "native/Info.plist", "src/appkit/entry.blood", "device/bridge.m", "audio/src/main.blood", "ui/build.sh"]:
                 require(sources.read(name) == (ROOT / name).read_bytes(), "source mismatch: " + name)

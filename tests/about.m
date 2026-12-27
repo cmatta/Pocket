@@ -1,6 +1,9 @@
 #import <AppKit/AppKit.h>
 
 void pocket_install_about(void);
+@interface PocketAbout : NSObject
++ (NSString *)releaseVersion:(NSDictionary *)info;
+@end
 
 // Capture the actual menu action without ever putting a panel onscreen.
 @interface AboutTestApp : NSApplication
@@ -10,8 +13,10 @@ void pocket_install_about(void);
 @implementation AboutTestApp
 - (void)orderFrontStandardAboutPanelWithOptions:(NSDictionary *)options {
     NSAttributedString *credits = options[NSAboutPanelOptionCredits];
-    NSArray *labels = @[@"Source Code", @"GPL v3.0 only", @"Third-Party Notices"];
-    NSArray *destinations = @[@"https://github.com/cmatta/Pocket", @"Pocket.txt", @"Licenses"];
+    NSCAssert([options[NSAboutPanelOptionVersion] isEqual:@""], @"Internal build must stay hidden");
+    NSCAssert(options[NSAboutPanelOptionApplicationVersion] != nil, @"Missing release version");
+    NSArray *labels = @[@"Source Code", @"GPL v3.0 only", @"Third-Party Notices", @"What’s New"];
+    NSArray *destinations = @[@"https://github.com/cmatta/Pocket", @"Pocket.txt", @"Licenses", @"CHANGELOG.md"];
     for (NSUInteger i = 0; i < labels.count; ++i) {
         NSRange range = [credits.string rangeOfString:labels[i]];
         NSCAssert(range.location != NSNotFound, @"Missing About link");
@@ -25,6 +30,10 @@ void pocket_install_about(void);
 
 int main(void) {
     @autoreleasepool {
+        NSMutableDictionary *info = [@{@"CFBundleShortVersionString":@"0.4.0", @"CFBundleVersion":@"17"} mutableCopy];
+        NSCAssert([[PocketAbout releaseVersion:info] isEqual:@"0.4.0"], @"Unexpected release version");
+        info[@"PocketPrerelease"] = @"beta.2";
+        NSCAssert([[PocketAbout releaseVersion:info] isEqual:@"0.4.0-beta.2"], @"Missing prerelease suffix");
         AboutTestApp *app = [AboutTestApp sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
         app.mainMenu = [NSMenu new];
