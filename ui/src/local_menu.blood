@@ -1,0 +1,119 @@
+namespace pocket
+
+struct LocalMenu {
+    title:str = "", x:f32 = 0.0, y:f32 = 0.0, confirm:bool = false
+}
+
+fn sidebar_top(height:f32) -> f32 { if height < 620.0 { 4.0 } else { 18.0 } }
+fn sidebar_playlist_room(height:f32) -> u64 { ((height-570.0).max(0.0)/34.0).to_u64() }
+
+fn context_input(mut v:ui.View<UiMsg>) {
+    let width = v.width()
+    let height = v.height()
+    v.on_input() { move ev =>
+        if ev.kind is .Down { .. } && (ev.mods.ctrl || ev.kind is .Down { button:.Right,.. }) {
+            return .Send(.Context(ev.x+ev.rect.x,ev.y+ev.rect.y,width,height))
+        }
+        .Pass
+    }
+}
+
+fn local_menu_open(mut d:Desktop,x:f32,y:f32,width:f32,height:f32) -> bool {
+    if !d.session.live || d.session.disconnect || d.pod.active || account_open(d) { return false }
+    let i = std.u64.MAX
+    if x >= 14.0 && x < 191.0 {
+        // Rail padding, spacer, heading, search field, links and On My Mac.
+        let top = 14.0+sidebar_top(height)+4.0+18.0+36.0+d.links.len().to_f32()*38.0+36.0
+        if y < top { return false }
+        i = ((y-top)/34.0).to_u64()
+        if i >= sidebar_playlist_room(height) || y-top-i.to_f32()*34.0 >= 30.0 { return false }
+    } else if d.drawer.open && d.drawer.lists && !d.drawer.naming && d.drawer.slide == 1.0 &&
+              x >= width-328.0 && x < width-84.0 {
+        let body = height-76.0-transfer_height(d)-117.0
+        if y < 57.0 || y >= body+57.0 { return false }
+        let limit = (d.core.local_lists.len().to_f32()*QUEUE_ROW-body).max(0.0)
+        i = ((y-57.0+d.drawer.y.min(limit))/QUEUE_ROW).to_u64()
+    }
+    if i >= d.core.local_lists.len() { return false }
+    d.local_menu = LocalMenu { title:d.core.local_lists[i].title.clone(),x,y }
+    d.drawer.remove = .None
+    true
+}
+
+fn delete_local_playlist(mut d:Desktop,i:u64) {
+    if !d.session.live || d.session.disconnect || d.pod.active || i >= d.core.local_lists.len() { return }
+    let token = "local:${d.core.local_lists[i].title}"
+    d.core.playlist_activity.retain { item => item.id != token }
+    let lists = std.mem.take(mut d.core.local_lists)
+    for j in 0..lists.len() {
+        if j != i { d.core.local_lists.push(lists[j].clone()) }
+    }
+    collection_changed(mut d)
+    playlist_targets_rebuild(mut d)
+    d.drawer.remove = .None
+    if d.core.section == "On My Mac" && token == "local:${d.model.header.title}" {
+        d.session.query = .None
+        remote_render(mut d)
+        remote_action(mut d,"back","")
+    }
+}
+
+fn local_menu_action(mut d:Desktop,action:str) -> bool {
+    if d.local_menu.title.is_empty() { return false }
+    if action == "localDelete" { d.local_menu.confirm = true; return true }
+    if action == "localConfirm" && d.local_menu.confirm {
+        let title = d.local_menu.title.clone()
+        let found = d.core.local_lists.find_index { list => list.title == title }
+        if found is .Some(i) { delete_local_playlist(mut d,i) }
+    }
+    d.local_menu = LocalMenu {}
+    true
+}
+
+priv fn local_delete_prompt(mut v:ui.View<UiMsg>,title:str) {
+    let card = v.style(ui.Style { radius:16.0,bg:.Some(canvas_rgb(0xffffff)) })
+    v.col("center",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+        v.col("prompt",ui.Box { w:.Fixed(360.0),h:.Fixed(184.0),style:card,
+            align:.Center,justify:.Center,gap:4.0 }) { mut v =>
+            canvas_label(mut v,"heading","Delete Playlist?",320.0,26.0,18.0,ui.FACE_SEMIBOLD,0x202024,.Center)
+            canvas_label(mut v,"name",title,320.0,22.0,15.0,ui.FACE_MEDIUM,0x202024,.Center)
+            canvas_label(mut v,"scope","Only the playlist on this Mac will be removed.",320.0,20.0,13.0,ui.FACE_REGULAR,0x64646c,.Center)
+            canvas_label(mut v,"songs","Your songs and queue won’t change.",320.0,20.0,13.0,ui.FACE_REGULAR,0x64646c,.Center)
+            v.row("buttons",ui.Box { h:.Fixed(40.0),align:.Center,justify:.Center,gap:12.0 }) { mut v =>
+                signin_button(mut v,"cancel","Cancel",ButtonAction { name:"localDismiss" },104.0)
+                signin_button(mut v,"delete","Delete",ButtonAction { name:"localConfirm" },104.0,true)
+            }
+        }
+    }
+}
+
+fn draw_local_menu(d:Desktop,mut v:ui.View<UiMsg>) {
+    let menu = d.local_menu
+    if menu.title.is_empty() { return }
+    let overlay = v.style(ui.Style { overlay:true,blocks_input:true })
+    v.stack("localMenu",ui.Box { h:.Fill,style:overlay }) { mut v =>
+        let shade = v.style(ui.Style { color:.Some(ui.Color.clear()),
+            bg:.Some(if menu.confirm { ui.Color.from_rgb(0x101018,0.24) } else { ui.Color.clear() }) })
+        v.button_box("outside","Dismiss",.Fill,.Fill,shade,.Action("localDismiss",""))
+        if menu.confirm {
+            local_delete_prompt(mut v,menu.title)
+        } else {
+            let left = menu.x.min(v.width()-192.0).max(0.0)
+            let top = menu.y.min(v.height()-44.0).max(0.0)
+            let panel = v.style(ui.Style { radius:12.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d5)),
+                bg:.Some(canvas_rgb(0xfcfcfd)),shadow_alpha:0.18,shadow_dy:4.0,shadow_blur:10.0 })
+            v.row("anchor",ui.Box { h:.Fill,pad:ui.Insets { left,top } }) { mut v =>
+                v.stack("menu",ui.Box { w:.Fixed(192.0),h:.Fixed(44.0),style:panel,pad:ui.Insets.xy(6.0,6.0) }) { mut v =>
+                    let label = "Delete Playlist…"
+                    v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0,pad:ui.Insets { left:8.0 } }) { mut v =>
+                        v.system_symbol("icon","trash",20.0,14.0,0u8,.Color { color:canvas_rgb(0xd62246) })
+                        canvas_label(mut v,"label",label,140.0,22.0,13.0,ui.FACE_MEDIUM,0xd62246)
+                    }
+                    let hit = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+                        radius:6.0,hover_bg:.Some(ui.Color.from_rgb(0xd62246,0.08)) })
+                    v.button_box("delete",label,.Fill,.Fill,hit,.Action("localDelete",""))
+                }
+            }
+        }
+    }
+}

@@ -164,17 +164,7 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
     if !d.drawer.lists || i >= d.core.local_lists.len() { return }
     if action == "queueDelete" { d.drawer.remove = .Some(i) }
     if action == "queueConfirm" && d.drawer.remove == .Some(i) {
-        let token = "local:${d.core.local_lists[i].title}"
-        d.core.playlist_activity.retain { item => item.id != token }
-        let lists = std.mem.take(mut d.core.local_lists)
-        for j in 0..lists.len() {
-            if j != i { d.core.local_lists.push(lists[j].clone()) }
-        }
-        collection_changed(mut d)
-        playlist_targets_rebuild(mut d)
-        if d.core.section == "On My Mac" && token == "local:${d.model.header.title}" {
-            remote_action(mut d,"back","")
-        }
+        delete_local_playlist(mut d,i)
         queue_panel(mut d.drawer,true,true)
     }
 }

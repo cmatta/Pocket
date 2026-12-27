@@ -154,7 +154,11 @@ Hold near the top or bottom to scroll, or press Escape to cancel.
   of its available songs without changing playback.
 - **On My Mac** lists local playlists. Click a name to browse its songs in the
   main window without changing playback or the queue. Choose **Play**, **Shuffle**,
-  or double-click a song to start playback. To update a playlist,
+  or double-click a song to start playback. Clear the playlist search and
+  drag a song up or down to reorder it. The dark line shows where it will land.
+  Right-click a local playlist name and choose **Delete Playlist…** to remove
+  the saved list after confirmation. Your songs and queue stay intact.
+  To replace a playlist,
   edit the queue and save locally under the same name, then choose **Replace**.
   **Copy to Plex** opens a draft for review and leaves the local copy intact.
 

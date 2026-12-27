@@ -6,6 +6,8 @@ const PICKER_HEAD: f32 = 32.0
 const PICKER_PAD: f32 = 7.0
 const PICKER_RAIL: f32 = 8.0
 const PICKER_STATUS: f32 = 38.0
+const PICKER_WIDTH: f32 = 244.0
+const PICKER_GAP: f32 = 6.0
 
 @derive(Copy)
 priv struct PickerLayout {
@@ -31,13 +33,20 @@ priv fn picker_status(d:Desktop) -> str {
     ""
 }
 
+fn picker_opens_right(d:Desktop,inner_width:f32) -> bool {
+    d.context.is_some() && song_menu_left(d,inner_width)+SONG_MENU_WIDTH+PICKER_GAP+PICKER_WIDTH <= inner_width
+}
+
 priv fn picker_layout(d:Desktop,width:f32,height:f32) -> PickerLayout {
     let inner_width = (width-205.0).max(220.0)
     let inner_height = (height-130.0-transfer_height(d)).max(100.0)
-    let parent_x = 205.0+song_menu_left(inner_width)
-    let panel_width = if d.picker.dragging { 244.0f32.min((width-20.0).max(0.0)) }
-        else { 244.0f32.min((parent_x-16.0).max(0.0)) }
-    let x = if d.picker.dragging { 10.0f32 } else { parent_x-6.0-panel_width }
+    let parent_x = 205.0+song_menu_left(d,inner_width)
+    let right = picker_opens_right(d,inner_width)
+    let panel_width = if d.picker.dragging { PICKER_WIDTH.min((width-20.0).max(0.0)) }
+        else if right { PICKER_WIDTH }
+        else { PICKER_WIDTH.min((parent_x-PICKER_GAP-10.0).max(0.0)) }
+    let x = if d.picker.dragging { 10.0f32 } else if right { parent_x+SONG_MENU_WIDTH+PICKER_GAP }
+        else { parent_x-PICKER_GAP-panel_width }
     let anchor = if d.picker.dragging { 54.0f32 }
         else { 54.0+song_menu_top(d,d.menu ?? 0,inner_width,inner_height)+song_playlist_row_top() }
     let total = d.targets.rows.len().to_f32()*PICKER_ROW
@@ -191,6 +200,10 @@ fn draw_playlist_picker(d:Desktop,mut v:ui.View<UiMsg>) {
     let width = v.width()
     let height = v.height()
     let p = picker_layout(d,width,height)
+    if d.picker.dragging && !d.picker.reorder_title.is_empty() && d.picker.x > 254.0 {
+        picker_song_card(d,mut v,p,width,height)
+        return
+    }
     let panel = v.style(ui.Style { radius:11.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d7)),
         bg:.Some(canvas_rgb(0xfcfcfd)),shadow_alpha:0.18,shadow_dy:4.0,shadow_blur:12.0 })
     v.col("playlistPickerAnchor",ui.Box { h:.Fill,pad:ui.Insets { top:p.y,left:p.x } }) { mut v =>

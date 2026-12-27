@@ -1,0 +1,75 @@
+namespace pocket
+
+priv fn local_reorder_view(d:Desktop) -> bool {
+    if !d.session.live || d.session.disconnect || d.session.closing || d.signin.active || d.pod.active ||
+        showing_results(d.find) || d.core.section != "On My Mac" || d.model.section != "On My Mac" ||
+        !d.model.detail || d.model.grid || !d.core.query.is_empty() || !d.model.query.is_empty() ||
+        d.model.rows.is_empty() || playlist_song(d,d.picker.source) != .Some(d.picker.track) { return false }
+    let first = d.model.rows[0].index
+    d.picker.source >= first && d.picker.source-first < d.model.rows.len()
+}
+
+// The local renderer skips unavailable IDs. Only an exact mapping lets a
+// displayed occurrence stand in for a saved position, even on later pages.
+priv fn local_reorder_list(d:Desktop) -> Option<u64> {
+    if !local_reorder_view(d) { return .None }
+    for i in 0..d.core.local_lists.len() {
+        let list = d.core.local_lists[i]
+        if list.title != d.model.header.title { continue }
+        if list.ids.len() != d.core.results.len() { return .None }
+        for j in 0..list.ids.len() {
+            let index = d.core.lib.by_id.lookup(list.ids[j])?
+            if index >= d.core.lib.tracks.len() || index != d.core.results[j] { return .None }
+        }
+        return .Some(i)
+    }
+    .None
+}
+
+fn local_reorder_start(mut d:Desktop) {
+    d.picker.insertion = .None
+    d.picker.reorder_title = ""
+    d.picker.reorder_ids.clear()
+    let .Some(i) = local_reorder_list(d) else { return }
+    d.picker.reorder_title = d.core.local_lists[i].title.clone()
+    d.picker.reorder_ids = d.core.local_lists[i].ids.clone()
+}
+
+fn local_insertion(d:Desktop,x:f32,y:f32,width:f32,height:f32) -> Option<u64> {
+    if d.picker.reorder_ids.is_empty() || d.picker.reorder_title != d.model.header.title ||
+        !local_reorder_view(d) || x <= 254.0 || x >= width-24.0 ||
+        (d.drawer.slide > 0.0 && x >= width-344.0) { return .None }
+    let w = width-205.0
+    let h = height-130.0-transfer_height(d)
+    let pos = y-54.0
+    if pos < 0.0 || pos >= h { return .None }
+    let g = library_geometry(d.model,w)
+    let limit = library_scroll_limit(d.model,w,h,album_notes(d,w))
+    let at = pos+d.place.y.min(limit).max(0.0)-g.top
+    if at < 0.0 || at >= g.count.to_f32()*g.stride { return .None }
+    .Some(d.model.rows[0].index+(at/g.stride+0.5).to_u64())
+}
+
+fn local_reorder_commit(mut d:Desktop) {
+    let .Some(gap) = d.picker.insertion else { return }
+    let .Some(i) = local_reorder_list(d) else { return }
+    if d.model.header.title != d.picker.reorder_title || d.core.local_lists[i].ids != d.picker.reorder_ids ||
+        gap > d.picker.reorder_ids.len() { return }
+    let from = d.picker.source
+    let to = if gap > from { gap-1 } else { gap }
+    if from == to { return }
+    let low = std.num.min(from,to)
+    let high = std.num.max(from,to)
+    for step in 0..high-low {
+        let j = if from < to { low+step } else { high-step-1 }
+        d.core.local_lists[i].ids.swap(j,j+1)
+    }
+    // Selection follows its occurrence, including a row displaced by the drag.
+    let selected = number(d.selected) ?? std.u64.MAX
+    if selected == from { d.selected = "$to" }
+    else if selected >= low && selected <= high {
+        d.selected = if from < to { "${selected-1}" } else { "${selected+1}" }
+    }
+    collection_changed(mut d)
+    remote_render(mut d)
+}

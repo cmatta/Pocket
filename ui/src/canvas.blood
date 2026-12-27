@@ -3,7 +3,7 @@ namespace pocket
 // Scroll carries an absolute, clamped offset in content points.
 pub enum UiMsg {
     Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64),
-    QueueDrag(u64,ui.DragKind,f32), SongDrag(u64,ui.DragEvent,f32,f32)
+    QueueDrag(u64,ui.DragKind,f32), SongDrag(u64,ui.DragEvent,f32,f32), Context(f32,f32,f32,f32)
 }
 
 struct ButtonAction { name:str, arg:str = "" }
@@ -113,18 +113,19 @@ fn canvas_target(mut v: ui.View<UiMsg>, row:Row, action:str,scroll:ListScroll = 
     v.button_box("target",row.title,.Fill,.Fill,style,.Action(action.clone(),"${row.index}"))
     if action == "select" {
         let i = row.index
+        let width = v.width()
+        let height = v.height()
         if scroll.draggable {
-            let width = v.width()
-            let height = v.height()
             v.on_drag() { ev => .Some(.SongDrag(i,ev,width,height)) }
         }
         v.on_input() { move ev =>
-            if ev.kind is .Down { .. } && ev.mods.ctrl { return .Send(.Action("more","$i")) }
+            if ev.kind is .Down { .. } && (ev.mods.ctrl || ev.kind is .Down { button:.Right,.. }) {
+                return .Send(.Context(ev.x+ev.rect.x,ev.y+ev.rect.y,width,height))
+            }
             match ev.kind {
                 // pkg/ui delivers wheel and pan to the innermost input
                 // handler. Passing here skips the list's custom handler.
                 .Wheel { dy,.. } => .Send(wheel_scroll(scroll,dy)),
-                .Down { button:.Right,.. } => .Send(.Action("more","${row.index}")),
                 .Down { button:.Left,clicks:2 } => .Send(.PlayRow(row.index)),
                 _ => .Pass,
             }
@@ -309,7 +310,7 @@ priv fn draw_library(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, w
     draw_with_covers(s,mut v,offset,selected,width,height,Covers {})
 }
 
-fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false) {
+fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false,lift:Option<u64> = .None) {
     if width <= 0.0 || height <= 0.0 { return }
     let g = library_geometry(s,width)
     let limit = library_scroll_limit(s,width,height,notes)
@@ -318,6 +319,14 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
     // Index 0 is the variable-height heading. Every other row has a known
     // stride, so a jump to any page needs no prefix scan or per-item state.
     let visible = grid_slots(g.top.to_f64(),g.stride.to_f64(),1,g.lines,y.to_f64(),height.to_f64())
+    // Keep the captured row mounted when edge scrolling moves it offscreen.
+    if lift is .Some(source) && !s.rows.is_empty() && source >= s.rows[0].index {
+        let line = source-s.rows[0].index
+        if line < g.lines {
+            visible.first = std.num.min(visible.first,line)
+            visible.end = std.num.max(visible.end,line+1)
+        }
+    }
     let head = y < g.top
     let first = if head { 0u64 } else { visible.first+1 }
     let top = if head { -y } else { g.top+visible.first.to_f32()*g.stride-y }

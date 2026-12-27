@@ -1,0 +1,98 @@
+namespace pocket
+
+priv fn reorder_fixture(count:u64 = 4) -> Desktop {
+    let d = preview_state()
+    d.session.live = true
+    d.session.scope = "music"
+    let ids:Vec<str> = []
+    for i in 0..count { ids.push(d.core.lib.tracks[i%3].id.clone()) }
+    d.core.local_lists = [Playlist { title:"Sunday",art:"",ids:move ids }]
+    open_local_playlist(mut d,"0")
+    move d
+}
+
+priv fn reorder_lift(mut d:Desktop,source:u64) {
+    let track = d.core.results[source]
+    d.picker = PlaylistPicker { source,track,dragging:true,pressed:true,open:true }
+    local_reorder_start(mut d)
+}
+
+test "local reorder moves one duplicate, persists its position and leaves playback alone" {
+    provide { std.sys.MemFs } {
+        let d = reorder_fixture()
+        d.core.queue = d.core.results.clone()
+        d.core.position = 3
+        d.playback.track = .Some(d.core.lib.tracks[0].clone())
+        d.deck.loading(d.core.lib.tracks[0],true)
+        d.deck.elapsed = 17000
+        d.selected = "3"
+        reorder_lift(mut d,3)
+        d.picker.insertion = .Some(1)
+        local_reorder_commit(mut d)
+        assert d.core.results == [0,0,1,2] && d.selected == "1" && d.session.dirty
+        assert d.core.queue == [0,1,2,0] && d.core.position == 3
+        assert d.deck.playing && d.deck.elapsed == 17000 && d.playback.track.is_some()
+        assert d.core.chosen.is_empty() && d.session.pending.is_empty()
+        save_collection(d,"/home")?
+        let restored = initial()
+        restore_collection(mut restored,"/home","music")?
+        assert restored.local_lists[0].ids == d.core.local_lists[0].ids
+    }
+}
+
+test "local reorder resolves clamped scroll, row halves and the last gap on page two" {
+    let d = reorder_fixture(112)
+    desktop_action(mut d,"page","1")
+    reorder_lift(mut d,100)
+    d.place.y = -50.0
+    assert local_insertion(d,254.0,350.0,1120.0,740.0).is_none()
+    assert local_insertion(d,410.0,340.0,1120.0,740.0).is_none()
+    assert local_insertion(d,410.0,365.0,1120.0,740.0) == .Some(100)
+    assert local_insertion(d,410.0,366.0,1120.0,740.0) == .Some(101)
+    d.place.y = 5000.0
+    assert local_insertion(d,410.0,54.0,1120.0,740.0) == .Some(100)
+    assert local_insertion(d,410.0,664.0,1120.0,740.0).is_none()
+    let gap = local_insertion(d,410.0,634.0,1120.0,740.0)
+    assert gap == .Some(112)
+    d.selected = "101"
+    d.picker.insertion = gap
+    local_reorder_commit(mut d)
+    assert d.model.page == 1 && d.selected == "100"
+    assert d.core.results[99] == 0 && d.core.results[100] == 2 && d.core.results[111] == 1
+}
+
+test "local reorder rejects stale IDs, wrong source, invalid and unchanged boundaries" {
+    let d = reorder_fixture()
+    reorder_lift(mut d,1)
+    for gap in [1u64,2u64,5u64] {
+        d.picker.insertion = .Some(gap)
+        local_reorder_commit(mut d)
+    }
+    d.picker.insertion = .Some(4)
+    d.picker.track = 0
+    local_reorder_commit(mut d)
+    assert !d.session.dirty && d.core.results == [0,1,2,0]
+    reorder_lift(mut d,1)
+    d.picker.insertion = .Some(4)
+    d.core.local_lists[0].ids.swap(0,2)
+    remote_render(mut d)
+    local_reorder_commit(mut d)
+    assert !d.session.dirty && d.core.results == [2,1,0,0]
+}
+
+test "local reorder excludes search, filtered lists and unavailable songs" {
+    let d = reorder_fixture()
+    d.find = LibrarySearch { query:"song",songs:[0] }
+    reorder_lift(mut d,0)
+    assert d.picker.reorder_ids.is_empty()
+    d.find = LibrarySearch {}
+    d.core.query = d.core.lib.tracks[0].title.clone()
+    remote_render(mut d)
+    reorder_lift(mut d,0)
+    assert d.picker.reorder_ids.is_empty()
+    d.core.query = ""
+    d.core.local_lists[0].ids.push("missing")
+    remote_render(mut d)
+    reorder_lift(mut d,0)
+    assert d.picker.reorder_ids.is_empty()
+}

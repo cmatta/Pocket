@@ -1,0 +1,56 @@
+namespace pocket
+
+test "song context menu stays open across pointer moves into a right-hand playlist picker" {
+    let d = preview_state()
+    desktop_action(mut d,"section","Songs")
+    d.session.live = true
+    d.targets.loaded = true
+    d.core.local_lists = [Playlist { title:"Sunday",ids:[],art:"" }]
+    d.core.queue = [4,2]
+    let song = d.core.lib.tracks[d.core.results[1]].id.clone()
+    assert playlist_pointer(mut d,"context",420.0,225.0,1120.0,740.0)
+    assert d.menu == .Some(1) && picker_opens_right(d,915.0)
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:430.0,y:231.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:495.0,y:310.0 },desktop_draw,route_desktop)
+    assert d.menu == .Some(1) && !d.picker.open
+    w.input_with(mut d,.Move { x:495.0,y:385.0 },desktop_draw,route_desktop)
+    assert d.picker.open && d.picker.track == d.core.results[1]
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    // Cross the gap between panels before moving down to the first recent playlist.
+    w.input_with(mut d,.Move { x:669.0,y:385.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:730.0,y:477.0 },desktop_draw,route_desktop)
+    assert d.menu == .Some(1) && d.picker.open
+    w.input_with(mut d,.Down { x:730.0,y:477.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:730.0,y:477.0 },desktop_draw,route_desktop)
+    assert d.menu.is_none() && !d.picker.open
+    assert d.core.local_lists[0].ids == [song] && d.core.queue == [4,2]
+}
+
+test "song context menu clamps at the bottom right and opens the playlist picker left" {
+    let d = preview_state()
+    desktop_action(mut d,"section","Songs")
+    d.session.live = true
+    d.targets.loaded = true
+    assert playlist_pointer(mut d,"context",1080.0,575.0,1120.0,740.0)
+    let .Some(i) = d.menu else { assert false; return }
+    assert song_menu_left(d,915.0) == 669.0 && song_menu_top(d,i,915.0,610.0) == 354.0
+    assert !picker_opens_right(d,915.0)
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:960.0,y:568.0 },desktop_draw,route_desktop)
+    assert d.picker.open
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:725.0,y:606.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Down { x:725.0,y:606.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:725.0,y:606.0 },desktop_draw,route_desktop)
+    assert d.drawer.naming && d.drawer.draft == [d.core.lib.tracks[d.core.results[i]].id.clone()]
+    desktop_action(mut d,"queueBack","")
+    desktop_action(mut d,"more","0")
+    assert song_menu_left(d,915.0) == 603.0 && !picker_opens_right(d,915.0)
+}

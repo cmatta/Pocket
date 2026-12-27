@@ -6,6 +6,7 @@ struct Location {
 }
 
 struct Desktop {
+    context:Option<ContextClick> = .None, local_menu:LocalMenu = LocalMenu {},
     targets:PlaylistTargets = PlaylistTargets {}, picker:PlaylistPicker = PlaylistPicker {},
     drawer:QueueDrawer = QueueDrawer {},
     playlist_job:u64 = 0, playlist_title:str = "",
@@ -116,7 +117,13 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
         if d.drawer.slide > 0.0 && !d.session.closing && !d.signin.active &&
             (!d.pod.active || d.pod.page == "Library") { draw_queue(d,mut v) }
         if account_open(d) && !d.session.closing { draw_account(d,mut v) }
-        if d.picker.open && !d.session.closing && !d.signin.active { draw_playlist_picker(d,mut v) }
+        if !d.session.closing && !d.signin.active {
+            if d.picker.open {
+                draw_local_insertion(d,mut v)
+                draw_playlist_picker(d,mut v)
+            }
+            draw_local_menu(d,mut v)
+        }
     }
 }
 
@@ -146,7 +153,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
         }
         return
     }
-    if d.picker.open { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
+    if !d.local_menu.title.is_empty() { v.key(.Escape,ui.Mods {},.Action("localDismiss","")) }
+    else if d.picker.open { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
     else if d.drawer.open { v.key(.Escape,ui.Mods {},.Action("queueBack","")) }
     else if d.menu.is_some() { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
     else if !d.signin.active {
@@ -163,8 +171,10 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
         if d.pod.active { ipod_sidebar(d,mut v) }
         else {
         v.col("sidebar",ui.Box { w:.Fixed(205.0), h:.Fill, gap:4.0, style:rail }.with_pad_all(14.0)) { mut v =>
-            v.spacer("top",.Fixed(1.0),.Fixed(if v.height() < 620.0 { 4.0 } else { 18.0 }))
-            v.text("library","  Library",small)
+            v.spacer("top",.Fixed(1.0),.Fixed(sidebar_top(v.height())))
+            v.row("label",ui.Box { h:.Fixed(14.0),align:.Center }) { mut v =>
+                v.text("library","  Library",small)
+            }
             if !d.signin.active || account_open(d) { library_search_field(mut v,d.find.query,base,muted) }
             for link in d.links {
                 let name = link.name
@@ -194,7 +204,7 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
             if d.session.live && !d.core.local_lists.is_empty() {
                 v.button_box("localLists","On My Mac  ›",.Fill,.Fixed(32.0),
                     if d.drawer.open && d.drawer.lists { active } else { idle },.Action("queueLists",""))
-                let room = ((v.height()-570.0).max(0.0)/34.0).to_u64()
+                let room = sidebar_playlist_room(v.height())
                 for i in 0..std.num.min(room,d.core.local_lists.len()) {
                     let name = d.core.local_lists[i].title
                     let current = d.place.section == "On My Mac" && d.model.header.title == name && !showing_results(d.find)
@@ -206,6 +216,7 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                         let hit = v.style(ui.Style { radius:7.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
                             hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
                         v.button_box("open","Open $name",.Fill,.Fill,hit,.Action("localPlaylist","$i"))
+                        context_input(mut v)
                     }
                 }
             }
@@ -282,7 +293,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                     let highlight = if d.picker.dragging { "${d.picker.source}" }
                         else if d.menu is .Some(row) { "$row" } else { d.selected.clone() }
                     draw_with_covers(d.model,mut v,d.place.y,highlight,width,height,d.covers,notes,
-                        playlist_duplicate_offered(d),d.session.live && !d.pod.active)
+                        playlist_duplicate_offered(d),d.session.live && !d.pod.active,
+                        if d.picker.reorder_title.is_empty() { .None } else { .Some(d.picker.source) })
                     draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
                     if d.menu is .Some(i) {
                         if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
@@ -305,6 +317,8 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     d.session.viewport_dirty = true
+    if local_menu_action(mut d,action) { return }
+    if action == "more" { d.context = .None }
     if playlist_picker_action(mut d,action,arg) { return }
     if playlist_shortcut_blocked(d,action) {
         d.status = playlist_busy_status(d)
@@ -381,9 +395,10 @@ fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
         .PlayRow(i) => desktop_action(mut d,"play","$i"),
         .QueueDrag(i,kind,dy) => queue_drag(mut d,i,kind,dy),
         .SongDrag(i,ev,width,height) => playlist_drag(mut d,i,ev,width,height),
+        .Context(x,y,width,height) => { let _ = playlist_pointer(mut d,"context",x,y,width,height) },
         .Action(action,arg) => desktop_action(mut d,action,arg),
         .Scroll(y) => {
-            if account_open(d) || d.picker.open { return }
+            if account_open(d) || d.picker.open || d.menu.is_some() || !d.local_menu.title.is_empty() { return }
             if showing_results(d.find) { d.find.y = y.max(0.0) } else { d.place.y = y.max(0.0) }
             d.session.viewport_dirty = true
             d.menu = .None

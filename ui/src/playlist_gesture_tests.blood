@@ -94,7 +94,7 @@ test "drag onto a recent local playlist adds one song without changing the queue
 test "hovering Add to Playlist and choosing New Playlist drafts only the clicked song" {
     let d = gesture_library()
     d.targets.loaded = true
-    assert playlist_pointer(mut d,"context",400.0,175.0,1120.0,740.0)
+    desktop_action(mut d,"more","0")
     let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
     let sh = ui.FakeShell {}
     w.prefer(.Instant)
