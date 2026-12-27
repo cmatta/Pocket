@@ -6,6 +6,7 @@ struct Location {
 }
 
 struct Desktop {
+    targets:PlaylistTargets = PlaylistTargets {}, picker:PlaylistPicker = PlaylistPicker {},
     drawer:QueueDrawer = QueueDrawer {},
     playlist_job:u64 = 0, playlist_title:str = "",
     find:LibrarySearch = LibrarySearch {}, copy_status:str = "",
@@ -115,6 +116,7 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
         if d.drawer.slide > 0.0 && !d.session.closing && !d.signin.active &&
             (!d.pod.active || d.pod.page == "Library") { draw_queue(d,mut v) }
         if account_open(d) && !d.session.closing { draw_account(d,mut v) }
+        if d.picker.open && !d.session.closing && !d.signin.active { draw_playlist_picker(d,mut v) }
     }
 }
 
@@ -144,7 +146,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
         }
         return
     }
-    if d.drawer.open { v.key(.Escape,ui.Mods {},.Action("queueBack","")) }
+    if d.picker.open { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
+    else if d.drawer.open { v.key(.Escape,ui.Mods {},.Action("queueBack","")) }
     else if d.menu.is_some() { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
     else if !d.signin.active {
         if !d.find.query.is_empty() {
@@ -274,8 +277,10 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                     if d.menu is .Some(i) && i < d.find.songs.len() { song_options(d,mut v,i,width,height) }
                 }
                 else {
-                    draw_with_covers(d.model,mut v,d.place.y,d.selected,width,height,d.covers,notes,
-                        playlist_duplicate_offered(d))
+                    let highlight = if d.picker.dragging { "${d.picker.source}" }
+                        else if d.menu is .Some(row) { "$row" } else { d.selected.clone() }
+                    draw_with_covers(d.model,mut v,d.place.y,highlight,width,height,d.covers,notes,
+                        playlist_duplicate_offered(d),d.session.live && !d.pod.active)
                     draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
                     if d.menu is .Some(i) {
                         if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
@@ -298,6 +303,7 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     d.session.viewport_dirty = true
+    if playlist_picker_action(mut d,action,arg) { return }
     if playlist_shortcut_blocked(d,action) {
         d.status = playlist_busy_status(d)
         return
@@ -356,7 +362,10 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         } else { d.session.query = .Some(arg.clone()) }
     } else {
         d.menu = .None
-        if action == "refresh" { retry_failed_covers(mut d.covers) }
+        if action == "refresh" {
+            retry_failed_covers(mut d.covers)
+            playlist_targets_invalidate(mut d)
+        }
         if action == "section" || action == "back" || action == "open" { d.session.query = .None }
         remote_action(mut d,action,arg)
     }
@@ -368,9 +377,10 @@ fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
         .ShuffleGroup => desktop_action(mut d,"shuffleGroup","0"),
         .PlayRow(i) => desktop_action(mut d,"play","$i"),
         .QueueDrag(i,kind,dy) => queue_drag(mut d,i,kind,dy),
+        .SongDrag(i,ev,width,height) => playlist_drag(mut d,i,ev,width,height),
         .Action(action,arg) => desktop_action(mut d,action,arg),
         .Scroll(y) => {
-            if account_open(d) { return }
+            if account_open(d) || d.picker.open { return }
             if showing_results(d.find) { d.find.y = y.max(0.0) } else { d.place.y = y.max(0.0) }
             d.session.viewport_dirty = true
             d.menu = .None
@@ -405,14 +415,18 @@ extern service AppMenu {
 }
 
 fn run_desktop(config:Launch) -> u8
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput } {
     let shot = config.shot
     let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
         else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
     let host = ui.Window.open(1120.0,740.0,"Pocket",ui.tokens.Theme.Light,surface)
     if !host.is_open() { return 2u8 }
     defer host.close()
-    if shot.is_none() { AppMenu.install_about() }
+    if shot.is_none() {
+        AppMenu.install_about()
+        PlaylistInput.install()
+    }
+    defer PlaylistInput.uninstall()
     let scene = ui.Scene.new<UiMsg>(1120.0,740.0)
     let d = preview_state()
     let helper = config.helper
@@ -446,6 +460,7 @@ fn run_desktop(config:Launch) -> u8
     let empty = ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 }
     let events = [empty,empty,empty,empty,empty,empty,empty,empty]
     loop {
+        d.session.playlist_now = playlist_wall_ms(std.sys.Clock.wall())
         if monitor.take() is .Some(watcher) {
             for line in poll_replies(mut watcher) {
                 let next = device_notice(line)
@@ -468,17 +483,18 @@ fn run_desktop(config:Launch) -> u8
             scene.invalidate()
         }
         let sliding = queue_slide(mut d.drawer,clock.elapsed_ms())
-        if sliding { scene.invalidate() }
+        if playlist_drag_tick(mut d,scene.draft.vw,scene.draft.vh,clock.elapsed_ms()) || sliding { scene.invalidate() }
         let frame = scene.step_host_with(d,mut host,desktop_draw)
         let _ = host.present(mut scene,frame,false)
         if shot is .Some(path) { result = if host.screenshot(path) { 0u8 } else { 3u8 }; break }
-        let wait = if sliding { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
+        let wait = if sliding || d.picker.dragging { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
         let quit = false
         if !host.poll_inputs_with(wait,mut events,mut scene,mut d,ui.OutlineText {},desktop_draw,route_desktop) {
             quit = true
             scene.quit = false
             scene.invalidate()
         }
+        if playlist_input(mut d,scene.draft.vw,scene.draft.vh) { scene.invalidate() }
         if draining {
             if !stage_drained(mut device_job) { continue }
             draining = false
@@ -736,7 +752,7 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu, PlaylistInput } {
         let mode = SessionKeychain.dispatch()
         if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
         let config = try { prepare_desktop(mode == -2)? } catch {

@@ -104,7 +104,7 @@ fn draw_search(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
     if width <= 0.0 || height <= 0.0 { return }
     let layout = search_layout(d,width)
     let limit = (layout.height-height).max(0.0)
-    let scroll = ListScroll { y:d.find.y.max(0.0).min(limit),limit }
+    let scroll = ListScroll { y:d.find.y.max(0.0).min(limit),limit,draggable:d.session.live && !d.pod.active }
     let style = v.style(ui.Style { clip_children:true })
     let count = layout.shelves.len()+if layout.hint.is_empty() { 0u64 } else { 1u64 }
     let at = ui.ListAt { first:0,anchor:0,top:-scroll.y,sticky:.None,end:count,count }

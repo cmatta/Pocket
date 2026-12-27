@@ -1,12 +1,15 @@
 namespace pocket
 
 // Scroll carries an absolute, clamped offset in content points.
-pub enum UiMsg { Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64), QueueDrag(u64,ui.DragKind,f32) }
+pub enum UiMsg {
+    Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64),
+    QueueDrag(u64,ui.DragKind,f32), SongDrag(u64,ui.DragEvent,f32,f32)
+}
 
 struct ButtonAction { name:str, arg:str = "" }
 
 @derive(Copy)
-struct ListScroll { y:f32 = 0.0, limit:f32 = 0.0 }
+struct ListScroll { y:f32 = 0.0, limit:f32 = 0.0, draggable:bool = false }
 
 fn wheel_scroll(scroll:ListScroll,dy:f32) -> UiMsg {
     .Scroll((scroll.y+dy).max(0.0).min(scroll.limit))
@@ -109,7 +112,14 @@ fn canvas_target(mut v: ui.View<UiMsg>, row:Row, action:str,scroll:ListScroll = 
         radius:8.0 })
     v.button_box("target",row.title,.Fill,.Fill,style,.Action(action.clone(),"${row.index}"))
     if action == "select" {
+        let i = row.index
+        if scroll.draggable {
+            let width = v.width()
+            let height = v.height()
+            v.on_drag() { ev => .Some(.SongDrag(i,ev,width,height)) }
+        }
         v.on_input() { move ev =>
+            if ev.kind is .Down { .. } && ev.mods.ctrl { return .Send(.Action("more","$i")) }
             match ev.kind {
                 // pkg/ui delivers wheel and pan to the innermost input
                 // handler. Passing here skips the list's custom handler.
@@ -299,12 +309,12 @@ priv fn draw_library(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, w
     draw_with_covers(s,mut v,offset,selected,width,height,Covers {})
 }
 
-fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false) {
+fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false) {
     if width <= 0.0 || height <= 0.0 { return }
     let g = library_geometry(s,width)
     let limit = library_scroll_limit(s,width,height,notes)
     let y = std.num.min(limit,std.num.max(0.0f32,offset))
-    let scroll = ListScroll { y,limit }
+    let scroll = ListScroll { y,limit,draggable }
     // Index 0 is the variable-height heading. Every other row has a known
     // stride, so a jump to any page needs no prefix scan or per-item state.
     let visible = grid_slots(g.top.to_f64(),g.stride.to_f64(),1,g.lines,y.to_f64(),height.to_f64())

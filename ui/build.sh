@@ -44,7 +44,7 @@ cp ui/package.{blood,lock} "$work/"
 for source in src/*.blood; do
     [[ "$source" == *_tests.blood ]] || cp "$source" "$work/src/"
 done
-cp ui/src/*.blood ui/src/{Keychain,About}.m "$work/src/"
+cp ui/src/*.blood ui/src/{Keychain,About,PlaylistInput}.m "$work/src/"
 export MACOSX_DEPLOYMENT_TARGET=26.0
 app="$work/Pocket.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -126,7 +126,7 @@ if [[ ${1:-} == --release ]]; then
         LICENSE README.md AGENTS.md BLOOD_GUIDE.md licenses/README.md licenses/Blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} \
         build.sh verify.sh notarize.sh package.{blood,lock} src/*.blood src/appkit/*.blood \
         {ui,audio,device,plex}/{README.md,package.blood,build.sh,src/*.blood} {ui,device,plex}/test.py \
-        ui/{package.lock,flow.blood,provision.py,volumes.m,src/Keychain.m,src/About.m} \
+        ui/{package.lock,flow.blood,provision.py,volumes.m,src/Keychain.m,src/About.m,src/PlaylistInput.m} \
         native/*.{c,m,h,plist,sh} plex/{main.m,stream.inc,worker.inc} \
         audio/.build/ffmpeg-8.1.4.tar.xz audio/{build-ffmpeg.sh,test.sh,test_broker.py} \
         audio/notices/{COPYING.LGPLv2.1,FFmpeg.txt} audio/fixtures/{alac.m4a,art.jpg,silence.{aac,aiff,flac,m4a,mp3,ogg,opus,wav}} \

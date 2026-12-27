@@ -102,6 +102,7 @@ fn probe_update(mut p:CanvasProbe, move msg:UiMsg, move cmds:ui.Cmds<UiMsg>) -> 
         .ShuffleGroup => p.action = "shuffle",
         .Scroll(y) => p.offset = y,
         .QueueDrag(_,_,_) => {},
+        .SongDrag(_,_,_,_) => {},
         .Action(a,i) => { p.action = move a; p.arg = move i }
     }
     move cmds

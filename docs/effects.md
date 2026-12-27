@@ -64,6 +64,9 @@ fn pocket.remote_action(mut d:Desktop, action:str, arg:str)
 fn pocket.remote_viewport(mut d:Desktop,width:f32,height:f32)
 fn pocket.request(mut d:Desktop, move command:WorkerRequest) -> u64
 fn pocket.worker_args(move command:WorkerRequest,scratch:str) -> Vec<str>
+fn pocket.playlist_input(mut d:Desktop,width:f32,height:f32) -> bool needs { PlaylistInput }
+fn pocket.playlist_drag(mut d:Desktop,i:u64,ev:ui.DragEvent,width:f32,height:f32)
+fn pocket.playlist_target_add(mut d:Desktop,id:str,track:u64)
 fn pocket.playlist_submit(mut d:Desktop, move title:str)
 fn pocket.playlist_save_reply(mut d:Desktop,id:u64,line:str) -> bool
 fn pocket.send_pending(mut d:Desktop,mut link:Connection)
@@ -97,7 +100,7 @@ fn pocket.checkpoint_copy(mut reader:Desktop,scope:str,home:str,mut link:Option<
 fn pocket.pause_copy(d:Desktop,home:str,scope:str) needs { std.sys.Fs } fails { std.sys.IoError }
 fn pocket.restore_copy(mut reader:Desktop,plex:Desktop,dir:str,key:str) -> bool needs { std.sys.Fs } fails { std.sys.IoError,std.json.Bad,std.Malformed }
 fn pocket.prepare_desktop(broker:bool) -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError, std.os.Errno }
-fn pocket.run_desktop(config:Launch) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu }
+fn pocket.run_desktop(config:Launch) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput }
 ```
 
 ## plex

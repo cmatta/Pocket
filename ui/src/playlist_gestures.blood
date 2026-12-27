@@ -1,0 +1,151 @@
+namespace pocket
+
+struct PlaylistPicker {
+    open:bool = false, dragging:bool = false, pressed:bool = false,
+    track:u64 = 0, x:f32 = 0.0, y:f32 = 0.0, scroll:f32 = 0.0, hover:str = "",
+    last:u64 = 0, edge:f32 = 0.0, source:u64 = 0
+}
+
+fn playlist_song(d:Desktop,i:u64) -> Option<u64> {
+    if showing_results(d.find) {
+        if i < d.find.songs.len() { return .Some(d.find.songs[i]) }
+    } else if !d.model.grid && i < d.core.results.len() { return .Some(d.core.results[i]) }
+    .None
+}
+
+priv fn playlist_commit_pick(mut d:Desktop,id:str) {
+    let track = d.picker.track
+    d.picker = PlaylistPicker {}
+    d.menu = .None
+    if !id.is_empty() && track < d.core.lib.tracks.len() {
+        playlist_target_add(mut d,id,track)
+        d.session.viewport_dirty = true
+    }
+}
+
+fn playlist_picker_action(mut d:Desktop,action:str,arg:str) -> bool {
+    if action == "playlistScroll" {
+        if d.picker.open {
+            let n = try { number(arg)? } catch { std.json.Bad { .. } => return true }
+            d.picker.scroll = n.to_f32()/64.0
+            d.picker.hover = ""
+        }
+        return true
+    }
+    if action == "playlistChoose" {
+        let i = try { number(arg)? } catch { std.json.Bad { .. } => return true }
+        if d.menu != .Some(i) || !d.session.live || d.pod.active || d.signin.active { return true }
+        if playlist_song(d,i) is .Some(track) {
+            if !d.picker.open {
+                d.picker = PlaylistPicker { open:true,track }
+                playlist_targets_load(mut d)
+            }
+        }
+        return true
+    }
+    if action == "playlistPick" {
+        if d.picker.open && !d.picker.dragging { playlist_commit_pick(mut d,arg) }
+        return true
+    }
+    if d.picker.open || d.picker.pressed {
+        d.picker = PlaylistPicker {}
+        d.menu = .None
+    }
+    false
+}
+
+// Pointer capture stays with the song. The overlay never changes the source
+// list, and the drop must match the last destination shown under the cursor.
+fn playlist_drag(mut d:Desktop,i:u64,ev:ui.DragEvent,width:f32,height:f32) {
+    if ev.kind is .Cancel || !d.session.live || d.pod.active || d.signin.active {
+        d.picker = PlaylistPicker {}
+        return
+    }
+    if ev.kind is .Start {
+        if d.menu.is_some() || d.picker.open { return }
+        if playlist_song(d,i) is .Some(track) {
+            d.picker = PlaylistPicker { pressed:true,track,source:i }
+        }
+        return
+    }
+    if !d.picker.pressed { return }
+    if ev.kind is .End {
+        if d.picker.dragging {
+            let id = playlist_hover(d,ev.x,ev.y,width,height)
+            if !id.is_empty() && id == d.picker.hover {
+                playlist_commit_pick(mut d,id)
+                return
+            }
+        } else if ev.dx*ev.dx+ev.dy*ev.dy < 25.0 && playlist_song(d,i) == .Some(d.picker.track) {
+            d.selected = "$i"
+        }
+        d.picker = PlaylistPicker {}
+        return
+    }
+    if !d.picker.dragging {
+        if ev.dx*ev.dx+ev.dy*ev.dy < 25.0 { return }
+        d.picker.dragging = true
+        d.picker.open = true
+        playlist_targets_load(mut d)
+    }
+    d.picker.x = ev.x
+    d.picker.y = ev.y
+    let hover = playlist_hover(d,ev.x,ev.y,width,height)
+    d.picker.hover = move hover
+}
+
+// A short dwell keeps the first and last visible destinations easy to drop on.
+fn playlist_drag_tick(mut d:Desktop,width:f32,height:f32,now:u64) -> bool {
+    if !d.picker.dragging { return false }
+    let edge = playlist_edge(d,width,height)
+    if edge != d.picker.edge {
+        d.picker.edge = edge
+        d.picker.last = now+300
+    }
+    if edge == 0.0 || now <= d.picker.last { return false }
+    let delta = std.num.min(50u64,now-d.picker.last).to_f32()*0.32
+    d.picker.last = now
+    let limit = playlist_scroll_limit(d,width,height)
+    let offset = (d.picker.scroll+edge*delta).max(0.0).min(limit)
+    if offset == d.picker.scroll { return false }
+    d.picker.scroll = offset
+    let hover = playlist_hover(d,d.picker.x,d.picker.y,width,height)
+    d.picker.hover = move hover
+    true
+}
+
+// The macOS secondary click uses window points. Use the renderer's row
+// indices, including paged album rows and the independent search shelves.
+fn playlist_pointer(mut d:Desktop,kind:str,x:f32,y:f32,width:f32,height:f32) -> bool {
+    if kind != "context" || d.session.closing || d.signin.active || d.picker.dragging ||
+        (d.pod.active && d.pod.page != "Library") { return false }
+    if d.menu.is_some() || d.picker.open {
+        desktop_action(mut d,"dismiss","")
+        return true
+    }
+    let w = width-205.0
+    let h = height-130.0-transfer_height(d)
+    let pos = y-54.0
+    if x < 229.0 || x >= width-24.0 || pos < 0.0 || pos >= h ||
+        (d.drawer.slide > 0.0 && x >= width-344.0) { return false }
+    let row = std.u64.MAX
+    if showing_results(d.find) {
+        let layout = search_layout(d,w)
+        let content = pos+d.find.y.min(layout.height-h).max(0.0)
+        for shelf in layout.shelves {
+            if d.find.buckets[shelf.bucket].section != "Songs" { continue }
+            let at = content-shelf.top-SEARCH_HEADING
+            if at >= 0.0 && at < shelf.count.to_f32()*50.0 { row = (at/50.0).to_u64() }
+        }
+    } else if !d.model.grid {
+        let g = library_geometry(d.model,w)
+        let limit = library_scroll_limit(d.model,w,h,album_notes(d,w))
+        let at = pos+d.place.y.min(limit).max(0.0)-g.top
+        if at >= 0.0 && at < g.count.to_f32()*g.stride {
+            row = d.model.rows[(at/g.stride).to_u64()].index
+        }
+    }
+    if playlist_song(d,row).is_none() { return false }
+    desktop_action(mut d,"more","$row")
+    true
+}

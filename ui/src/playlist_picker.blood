@@ -1,0 +1,242 @@
+namespace pocket
+
+const PICKER_ROW: f32 = 30.0
+const PICKER_GROUP: f32 = 24.0
+const PICKER_HEAD: f32 = 32.0
+const PICKER_PAD: f32 = 7.0
+const PICKER_RAIL: f32 = 8.0
+const PICKER_STATUS: f32 = 38.0
+
+@derive(Copy)
+priv struct PickerLayout {
+    x:f32, y:f32, width:f32, height:f32, body:f32, row_width:f32, offset:f32, limit:f32
+}
+
+priv fn picker_group_start(d:Desktop,i:u64) -> bool {
+    let row = d.targets.rows[i]
+    row.id != "new" && !row.group.is_empty() &&
+        (i == 0 || d.targets.rows[i-1].id == "new" || d.targets.rows[i-1].group != row.group)
+}
+
+priv fn picker_group_height(d:Desktop,i:u64) -> f32 {
+    if picker_group_start(d,i) { PICKER_GROUP } else { 0.0 }
+}
+
+priv fn picker_status(d:Desktop) -> str {
+    if d.targets.saving != 0 { return "Adding to Playlist…" }
+    if !d.targets.error.is_empty() { return d.targets.error.clone() }
+    if !d.targets.load_error.is_empty() { return "Plex playlists unavailable." }
+    if d.targets.loading != 0 { return "Loading Plex playlists…" }
+    if d.targets.rows.is_empty() { return "No playlists available." }
+    ""
+}
+
+priv fn picker_layout(d:Desktop,width:f32,height:f32) -> PickerLayout {
+    let inner_width = (width-205.0).max(220.0)
+    let inner_height = (height-130.0-transfer_height(d)).max(100.0)
+    let parent_x = 205.0+song_menu_left(inner_width)
+    let panel_width = if d.picker.dragging { 244.0f32.min((width-20.0).max(0.0)) }
+        else { 244.0f32.min((parent_x-16.0).max(0.0)) }
+    let x = if d.picker.dragging { 10.0f32 } else { parent_x-6.0-panel_width }
+    let anchor = if d.picker.dragging { 54.0f32 }
+        else { 54.0+song_menu_top(d,d.menu ?? 0,inner_width,inner_height)+song_playlist_row_top() }
+    let total = d.targets.rows.len().to_f32()*PICKER_ROW
+    for i in 0..d.targets.rows.len() { total = total+picker_group_height(d,i) }
+    let status = if picker_status(d).is_empty() { 0.0f32 } else { PICKER_STATUS }
+    let chrome = 2.0*PICKER_PAD+PICKER_HEAD+status
+    let body = total.min((inner_height-12.0-chrome).max(0.0))
+    let panel_height = chrome+body
+    let y = anchor.min(54.0+inner_height-6.0-panel_height).max(54.0)
+    let limit = (total-body).max(0.0)
+    let row_width = (panel_width-2.0*PICKER_PAD-if limit > 0.0 { PICKER_RAIL } else { 0.0f32 }).max(0.0)
+    PickerLayout { x,y,width:panel_width,height:panel_height,body,row_width,limit,
+        offset:d.picker.scroll.max(0.0).min(limit) }
+}
+
+fn playlist_scroll_limit(d:Desktop,width:f32,height:f32) -> f32 {
+    picker_layout(d,width,height).limit
+}
+
+priv fn picker_body_y(p:PickerLayout,y:f32) -> f32 { y-p.y-PICKER_PAD-PICKER_HEAD }
+
+priv fn picker_body_hit(p:PickerLayout,x:f32,y:f32) -> bool {
+    let body_y = picker_body_y(p,y)
+    x >= p.x+PICKER_PAD && x < p.x+PICKER_PAD+p.row_width && body_y >= 0.0 && body_y < p.body
+}
+
+fn playlist_edge(d:Desktop,width:f32,height:f32) -> f32 {
+    if !d.picker.open || !d.picker.dragging { return 0.0 }
+    let p = picker_layout(d,width,height)
+    if !picker_body_hit(p,d.picker.x,d.picker.y) { return 0.0 }
+    let y = picker_body_y(p,d.picker.y)
+    let edge = 22.0f32.min(p.body*0.5)
+    if y < edge && p.offset > 0.0 { return -1.0 }
+    if y >= p.body-edge && p.offset < p.limit { return 1.0 }
+    0.0
+}
+
+fn playlist_hover(d:Desktop,x:f32,y:f32,width:f32,height:f32) -> str {
+    if !d.picker.open || d.targets.saving != 0 { return "" }
+    let p = picker_layout(d,width,height)
+    if !picker_body_hit(p,x,y) { return "" }
+    let hit = picker_body_y(p,y)+p.offset
+    let top = 0.0f32
+    for i in 0..d.targets.rows.len() {
+        top = top+picker_group_height(d,i)
+        if hit < top { return "" }
+        if hit < top+PICKER_ROW { return d.targets.rows[i].id.clone() }
+        top = top+PICKER_ROW
+    }
+    ""
+}
+
+priv fn picker_row(d:Desktop,mut v:ui.View<UiMsg>,p:PickerLayout,i:u64,y:f32) {
+    let target = d.targets.rows[i]
+    let enabled = d.targets.saving == 0
+    let relative_y = picker_body_y(p,d.picker.y)
+    let over = enabled && d.picker.dragging && d.picker.hover == target.id &&
+        picker_body_hit(p,d.picker.x,d.picker.y) && relative_y >= y && relative_y < y+PICKER_ROW
+    let accent = target.id == "new" || over
+    let icon = if target.id == "new" { "plus.circle" } else { "music.note.list" }
+    let face = v.style(ui.Style { radius:6.0,opacity:if enabled { 1.0 } else { 0.5 },
+        bg:.Some(if over { canvas_rgb(0xfbe1e8) } else { ui.Color.clear() }) })
+    v.stack("target",ui.Box { w:.Fixed(p.row_width),h:.Fixed(PICKER_ROW),style:face }) { mut v =>
+        v.row("face",ui.Box { h:.Fill,align:.Center,gap:6.0,pad:ui.Insets.xy(7.0,0.0) }) { mut v =>
+            v.system_symbol("icon",icon,19.0,14.0,1u8,.Color { color:canvas_rgb(if accent { 0xd62246 } else { 0x77777e }) })
+            let recent = target.group == "Recents"
+            let label = p.row_width-39.0-if recent { 37.0f32 } else { 0.0f32 }
+            canvas_label(mut v,"title",target.title,label.max(0.0),22.0,13.0,
+                if accent { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM },if accent { 0xc51e3e } else { 0x212124 })
+            if recent {
+                canvas_label(mut v,"location",if target.id.starts_with("plex:") { "Plex" } else { "Mac" },
+                    31.0,20.0,11.0,ui.FACE_MEDIUM,0x68686f,.Right)
+            }
+        }
+        if enabled && !d.picker.dragging {
+            let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                hover_bg:.Some(ui.Color.from_rgb(0xd62246,0.09)),pressed_bg:.Some(ui.Color.from_rgb(0xd62246,0.17)),radius:6.0 })
+            // Recents can reorder between press and release when Plex replies.
+            v.button_box(target.id,target.title,.Fill,.Fill,hit,.Action("playlistPick",target.id.clone()))
+        }
+    }
+}
+
+priv fn picker_rows(d:Desktop,mut v:ui.View<UiMsg>,p:PickerLayout) {
+    let count = d.targets.rows.len()
+    let first = 0u64
+    let top = 0.0f32
+    while first < count {
+        let next = top+picker_group_height(d,first)+PICKER_ROW
+        if next > p.offset { break }
+        top = next
+        first = first+1
+    }
+    let end = first
+    let bottom = top
+    while end < count && bottom < p.offset+p.body {
+        bottom = bottom+picker_group_height(d,end)+PICKER_ROW
+        end = end+1
+    }
+    let clip = v.style(ui.Style { clip_children:true })
+    let at = ui.ListAt { first,end,anchor:first,top:top-p.offset,sticky:.None,count }
+    v.list("choices",ui.Box { w:.Fixed(p.row_width),h:.Fixed(p.body),style:clip },at) { mut v =>
+        let y = top-p.offset
+        for i in first..end {
+            let heading = picker_group_height(d,i)
+            let row_y = y+heading
+            v.col_ix(i,ui.Box { h:.Fixed(heading+PICKER_ROW) }) { mut v =>
+                if heading > 0.0 {
+                    v.col("section",ui.Box { h:.Fixed(heading),pad:ui.Insets { left:7.0,right:7.0 } }) { mut v =>
+                        let rule = v.style(ui.Style { bg:.Some(canvas_rgb(0xe8e8ed)) })
+                        v.rect("rule",ui.Box { h:.Fixed(1.0),style:rule })
+                        canvas_label(mut v,"heading",d.targets.rows[i].group,(p.row_width-14.0).max(0.0),
+                            heading-1.0,11.0,ui.FACE_SEMIBOLD,0x6e6e76)
+                    }
+                }
+                picker_row(d,mut v,p,i,row_y)
+            }
+            y = row_y+PICKER_ROW
+        }
+    }
+}
+
+priv fn picker_song_card(d:Desktop,mut v:ui.View<UiMsg>,p:PickerLayout,width:f32,height:f32) {
+    let i = d.picker.track
+    if i >= d.core.lib.tracks.len() { return }
+    let track = d.core.lib.tracks[i]
+    let card_width = 218.0f32
+    let min_x = p.x+p.width+10.0
+    let max_x = width-card_width-8.0
+    let right = d.picker.x+15.0
+    let left = d.picker.x-card_width-15.0
+    let x = (if right > max_x && left >= min_x { left } else { right }).max(min_x).min(max_x)
+    let y = (d.picker.y+15.0).min(height-57.0).max(7.0)
+    let style = v.style(ui.Style { radius:10.0,bg:.Some(canvas_rgb(0xffffff)),
+        border_w:1.0,border:.Some(canvas_rgb(0xd1d1d7)),shadow_alpha:0.23,shadow_dy:4.0,shadow_blur:12.0 })
+    v.col("songLift",ui.Box { h:.Fill,pad:ui.Insets { top:y,left:x } }) { mut v =>
+        v.row("card",ui.Box { w:.Fixed(card_width),h:.Fixed(49.0),align:.Center,gap:8.0,
+            style,pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+            draw_sleeve(mut v,Row { title:track.title.clone(),subtitle:track.artist.clone(),art:track.art.clone(),
+                time:"",index:i,mark:0 },33.0,false,d.covers)
+            v.col("labels",ui.Box { w:.Fixed(159.0) }) { mut v =>
+                canvas_label(mut v,"title",track.title,159.0,19.0,13.0,ui.FACE_SEMIBOLD,0x212124)
+                canvas_label(mut v,"artist",track.artist,159.0,16.0,11.0,ui.FACE_REGULAR,0x696970)
+            }
+        }
+    }
+}
+
+fn draw_playlist_picker(d:Desktop,mut v:ui.View<UiMsg>) {
+    if !d.picker.open { return }
+    let width = v.width()
+    let height = v.height()
+    let p = picker_layout(d,width,height)
+    let panel = v.style(ui.Style { radius:11.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d7)),
+        bg:.Some(canvas_rgb(0xfcfcfd)),shadow_alpha:0.18,shadow_dy:4.0,shadow_blur:12.0 })
+    v.col("playlistPickerAnchor",ui.Box { h:.Fill,pad:ui.Insets { top:p.y,left:p.x } }) { mut v =>
+        v.stack("playlistPicker",ui.Box { w:.Fixed(p.width),h:.Fixed(p.height),style:panel }) { mut v =>
+            if !d.picker.dragging {
+                v.spacer("background",.Fill,.Fill)
+                v.on_input() { move ev =>
+                    match ev.kind {
+                        .Down { .. } => .Take,
+                        _ => .Pass,
+                    }
+                }
+            }
+            v.col("contents",ui.Box { h:.Fill,pad:ui.Insets.xy(PICKER_PAD,PICKER_PAD) }) { mut v =>
+                v.row("header",ui.Box { h:.Fixed(PICKER_HEAD),align:.Center,gap:5.0,pad:ui.Insets.xy(7.0,0.0) }) { mut v =>
+                    v.system_symbol("icon","music.note.list",18.0,13.0,1u8,.Color { color:canvas_rgb(0xd62246) })
+                    canvas_label(mut v,"heading","Add to Playlist",(p.width-51.0).max(0.0),20.0,
+                        13.0,ui.FACE_SEMIBOLD,0x212124)
+                }
+                if p.body > 0.0 {
+                    v.row("body",ui.Box { h:.Fixed(p.body) }) { mut v =>
+                        picker_rows(d,mut v,p)
+                        if p.limit > 0.0 {
+                            let thumb = (p.body*p.body/(p.body+p.limit)).max(20.0).min(p.body)
+                            let y = (p.body-thumb)*p.offset/p.limit
+                            v.stack("rail",ui.Box { w:.Fixed(PICKER_RAIL),h:.Fill }) { mut v =>
+                                sleeve_shape(mut v,1.0,3.0,y,4.0,thumb,2.0,ui.Color.from_rgb(0x36363c,0.28))
+                            }
+                        }
+                    }
+                }
+                let status = picker_status(d)
+                if !status.is_empty() {
+                    let ink = if !d.targets.error.is_empty() || !d.targets.load_error.is_empty() { 0xc51e3e } else { 0x696970 }
+                    v.row("status",ui.Box { h:.Fixed(PICKER_STATUS),align:.Center,pad:ui.Insets.xy(7.0,0.0) }) { mut v =>
+                        canvas_label(mut v,"message",status,(p.width-28.0).max(0.0),34.0,11.0,ui.FACE_MEDIUM,ink)
+                    }
+                }
+            }
+        }
+        v.on_input() { move ev =>
+            match ev.kind {
+                .Wheel { dy,.. } => .Send(.Action("playlistScroll","${((p.offset+dy).max(0.0).min(p.limit)*64.0).to_u64()}")),
+                _ => .Pass,
+            }
+        }
+    }
+    if d.picker.dragging { picker_song_card(d,mut v,p,width,height) }
+}

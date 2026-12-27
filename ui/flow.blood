@@ -326,9 +326,22 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         desktop_action(mut d,"queueName","Morning & Evening")
         desktop_action(mut d,"queueSave","")
         assert d.drawer.saving != 0
-    } else {
+    } else if stage == 8 {
         if d.drawer.saving != 0 { return false }
         assert d.drawer.error.is_empty() && !d.drawer.naming && d.core.local_lists.is_empty()
+        desktop_action(mut d,"more","0")
+        desktop_action(mut d,"playlistChoose","0")
+        assert d.picker.open && d.targets.loading != 0
+    } else if stage == 9 {
+        if d.targets.loading != 0 { return false }
+        assert d.targets.loaded && d.targets.plex.len() == 1 && d.targets.plex[0].title == "Road Trip"
+        let id = "plex:${d.targets.plex[0].id}"
+        desktop_action(mut d,"playlistPick",id)
+        assert !d.picker.open && d.targets.saving != 0
+    } else {
+        if d.targets.saving != 0 { return false }
+        assert d.targets.error.is_empty() && d.targets.rows[1].group == "Recents"
+        assert d.targets.rows[1].title == "Road Trip"
         assert !d.deck.playing && d.deck.elapsed > 0
         assert d.core.chosen.len() == 1 && !d.session.dirty
         return true

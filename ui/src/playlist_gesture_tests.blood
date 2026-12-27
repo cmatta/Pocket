@@ -1,0 +1,149 @@
+namespace pocket
+
+priv fn gesture_library() -> Desktop {
+    let d = preview_state()
+    desktop_action(mut d,"section","Songs")
+    d.session.live = true
+    d.core.queue = [4,2]
+    move d
+}
+
+test "secondary clicks resolve album rows, grouped search and drawer occlusion" {
+    let d = preview_state()
+    preview_action(mut d,"open","0")
+    d.session.live = true
+    assert playlist_pointer(mut d,"context",410.0,362.0,1120.0,740.0)
+    assert d.menu == .Some(1)
+    desktop_action(mut d,"dismiss","")
+    d.drawer = QueueDrawer { open:true,slide:1.0 }
+    assert !playlist_pointer(mut d,"context",923.0,362.0,1120.0,740.0)
+    d.drawer = QueueDrawer {}
+    d.find = LibrarySearch { query:"match",songs:[2,0],
+        buckets:[SearchBucket { section:"Songs",rows:[d.model.rows[0].clone(),d.model.rows[1].clone()] }] }
+    assert !playlist_pointer(mut d,"context",410.0,85.0,1120.0,740.0)
+    assert playlist_pointer(mut d,"context",410.0,122.0,1120.0,740.0)
+    assert d.menu == .Some(0)
+    desktop_action(mut d,"playlistChoose","0")
+    assert d.picker.track == 2
+}
+
+test "song click selects, a deliberate drag lifts and Escape cancels without playing" {
+    let d = gesture_library()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:420.0,y:225.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:422.0,y:224.0 },desktop_draw,route_desktop)
+    assert !d.picker.open
+    w.input_with(mut d,.Up { x:422.0,y:224.0 },desktop_draw,route_desktop)
+    assert d.selected == "1" && !d.picker.pressed
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:425.0,y:275.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:370.0,y:265.0 },desktop_draw,route_desktop)
+    assert d.picker.dragging && d.picker.track == d.core.results[2]
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:102.0,y:145.0 },desktop_draw,route_desktop)
+    assert d.picker.x == 102.0
+    w.input_with(mut d,.Key { key:.Escape },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:102.0,y:145.0 },desktop_draw,route_desktop)
+    assert !d.picker.open && d.core.queue == [4,2] && d.core.chosen.is_empty()
+    assert d.core.local_lists.is_empty() && !d.drawer.naming
+}
+
+test "secondary click and ellipsis choose the same song after scrolling" {
+    let d = gesture_library()
+    d.place.y = 50.0
+    assert !playlist_pointer(mut d,"context",433.0,61.0,1120.0,740.0)
+    assert playlist_pointer(mut d,"context",433.0,175.0,1120.0,740.0)
+    assert d.menu == .Some(1)
+    desktop_action(mut d,"playlistChoose","1")
+    assert d.picker.open && d.picker.track == d.core.results[1]
+    desktop_action(mut d,"dismiss","")
+    assert d.menu.is_none() && !d.picker.open
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1071.0,y:175.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1071.0,y:175.0 },desktop_draw,route_desktop)
+    assert d.menu == .Some(1)
+    assert d.core.queue == [4,2] && d.core.chosen.is_empty()
+}
+
+test "drag onto a recent local playlist adds one song without changing the queue" {
+    let d = gesture_library()
+    d.core.local_lists = [Playlist { title:"Sunday",ids:[],art:"" }]
+    d.targets.loaded = true
+    let song = d.core.lib.tracks[d.core.results[1]].id.clone()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:420.0,y:225.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:300.0,y:203.0 },desktop_draw,route_desktop)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:105.0,y:160.0 },desktop_draw,route_desktop)
+    assert d.picker.hover == "local:Sunday"
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Up { x:105.0,y:160.0 },desktop_draw,route_desktop)
+    assert !d.picker.open && d.core.local_lists[0].ids == [song]
+    assert d.core.queue == [4,2] && d.core.chosen.is_empty() && d.session.pending.is_empty()
+}
+
+test "hovering Add to Playlist and choosing New Playlist drafts only the clicked song" {
+    let d = gesture_library()
+    d.targets.loaded = true
+    assert playlist_pointer(mut d,"context",400.0,175.0,1120.0,740.0)
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:898.0,y:310.0 },desktop_draw,route_desktop)
+    assert d.picker.open && !d.picker.dragging
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:625.0,y:348.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:625.0,y:348.0 },desktop_draw,route_desktop)
+    assert !d.picker.open && d.menu.is_none() && d.drawer.naming
+    assert d.drawer.draft == [d.core.lib.tracks[d.core.results[0]].id.clone()]
+    assert d.core.queue == [4,2] && d.session.pending.is_empty()
+}
+
+test "a late Plex response cannot redirect a pressed local playlist choice" {
+    let d = gesture_library()
+    d.core.local_lists = [Playlist { title:"Sunday",ids:[],art:"" }]
+    desktop_action(mut d,"more","0")
+    desktop_action(mut d,"playlistChoose","0")
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.targets.rows[1].id == "local:Sunday"
+    w.input_with(mut d,.Down { x:620.0,y:400.0 },desktop_draw,route_desktop)
+    let id = d.targets.loading
+    assert playlist_targets_reply(mut d,id,"{\"ok\":true,\"data\":[{\"id\":\"p1\",\"title\":\"Other\",\"addedAt\":30}]}")
+    assert d.targets.rows[1].id == "plex:p1"
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Up { x:620.0,y:400.0 },desktop_draw,route_desktop)
+    assert d.targets.saving == 0 && d.core.local_lists[0].ids.is_empty()
+}
+
+test "long playlist drag scrolls after dwelling at an edge and cancels outside" {
+    let d = gesture_library()
+    d.targets.loaded = true
+    for i in 0..80 { d.core.local_lists.push(Playlist { title:"List $i",ids:[],art:"" }) }
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:415.0,y:173.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:88.0,y:638.0 },desktop_draw,route_desktop)
+    assert !playlist_drag_tick(mut d,1120.0,740.0,30)
+    assert !playlist_drag_tick(mut d,1120.0,740.0,220)
+    assert playlist_drag_tick(mut d,1120.0,740.0,380)
+    assert d.picker.scroll > 0.0 && d.place.y == 0.0
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Up { x:470.0,y:400.0 },desktop_draw,route_desktop)
+    assert !d.picker.open && !d.session.dirty
+}

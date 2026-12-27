@@ -1,0 +1,19 @@
+namespace pocket
+
+@repr(C) @derive(Copy)
+struct ContextClick { x:f32, y:f32 }
+
+extern service PlaylistInput {
+    fn install() = "pocket_install_playlist_input";
+    fn uninstall() = "pocket_uninstall_playlist_input";
+    fn next(mut point:ContextClick) -> u8 = "pocket_next_context_click";
+}
+
+fn playlist_input(mut d:Desktop,width:f32,height:f32) -> bool needs { PlaylistInput } {
+    let redraw = false
+    let point = ContextClick { x:0.0,y:0.0 }
+    while PlaylistInput.next(mut point) != 0u8 {
+        if playlist_pointer(mut d,"context",point.x,point.y,width,height) { redraw = true }
+    }
+    redraw
+}

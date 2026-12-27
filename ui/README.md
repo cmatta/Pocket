@@ -138,6 +138,15 @@ Choose **Plex** to create an audio playlist for your signed-in profile, or
 selects Plex and remembers the last successful destination for each library.
 Neither choice adds songs to your iPod Collection.
 
+To add one song, right-click it or click **•••**, then choose **Add to Playlist**.
+Choose **New Playlist…** to start with just that song. **Recents** shows up to
+three recently created or updated playlists. The full list follows under
+**On My Mac** and **Plex**. Plex smart playlists manage their own membership.
+
+You can also drag a song from an album, search results, or a song list to the
+playlist panel on the left. Release over a highlighted destination to add it.
+Hold near the top or bottom to scroll, or press Escape to cancel.
+
 - **Playlists** lists playlists on Plex. Saving to Plex creates a new playlist;
   it never replaces a server playlist. If a request times out, check Plex
   before submitting again. Pocket doesn't automatically repeat the write.

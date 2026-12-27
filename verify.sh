@@ -24,11 +24,14 @@ device/test.sh
 python3 tests/qa_portable.py
 tests/playback.sh
 (
-  work=$(mktemp -d "${TMPDIR:-/tmp}/Pocket-about.XXXXXXXX")
+  work=$(mktemp -d "${TMPDIR:-/tmp}/Pocket-appkit.XXXXXXXX")
   trap 'rm -rf "$work"' EXIT
   clang -fobjc-arc -Wall -Wextra -Werror tests/about.m ui/src/About.m -framework AppKit -o "$work/about"
   "$work/about"
   echo "About Pocket menu and links passed."
+  clang -fobjc-arc -Wall -Wextra -Werror tests/playlist_input.m ui/src/PlaylistInput.m -framework AppKit -o "$work/playlist-input"
+  "$work/playlist-input"
+  echo "Playlist secondary-click routing passed."
 )
 python3 tests/pipeline.py
 if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then

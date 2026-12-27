@@ -7,12 +7,14 @@ fn worker_args(move command:WorkerRequest,scratch:str) -> Vec<str> {
     match move command {
         .Authorize => ["authorize"],
         .Scope => ["scope"],
+        .PlaylistTargets => ["playlistTargets"],
         .Browse { kind,parent,offset,limit,query } => ["browse",move kind,move parent,"$offset","$limit",move query],
         .Members { kind,parent } => ["members",move kind,move parent],
         .Thumbnail { key,serial } => ["thumbnail",move key,thumbnail_path(scratch,serial)],
         .Stream { track } => ["stream",move track],
         .Audio { track,serial } => ["listen",move track,audio_path(scratch,serial)],
         .CreatePlaylist { title,ids } => ["createPlaylist",move title,std.json.encode(ids)],
+        .AppendPlaylist { playlist,track } => ["appendPlaylist",move playlist,move track],
     }
 }
 

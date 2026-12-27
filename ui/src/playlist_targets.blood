@@ -1,0 +1,280 @@
+namespace pocket
+
+struct PlaylistTarget { id:str, title:str, group:str }
+
+@derive(std.Json)
+struct PlexPlaylistTarget { id:str, title:str, addedAt:u64 = 0 }
+
+struct PlaylistTargets {
+    rows:Vec<PlaylistTarget> = [],
+    loading:u64 = 0, saving:u64 = 0, error:str = "", load_error:str = "",
+    loaded:bool = false, plex:Vec<PlexPlaylistTarget> = [],
+    adding:str = "", refreshing:u64 = 0
+}
+
+@derive(std.Json)
+priv struct PlaylistTargetsReply {
+    ok:bool, error:str = "", data:Option<Vec<PlexPlaylistTarget>> = .None
+}
+
+@derive(std.Json, Copy)
+priv struct PlaylistAdded { added:bool = false }
+
+@derive(std.Json)
+priv struct PlaylistAppendReply {
+    ok:bool, error:str = "", needsApproval:bool = false, requestStatus:i64 = -999,
+    data:Option<PlaylistAdded> = .None
+}
+
+priv struct RankedPlaylistTarget { row:PlaylistTarget, title_key:str, at:u64, fallback:u64 = 0 }
+
+fn playlist_wall_ms(wall:std.time.Timestamp) -> u64 {
+    std.num.max(wall.ns,0i64).to_u64()/1000000
+}
+
+fn playlist_target_record(mut d:Desktop,id:str) {
+    // Keep in-process events ordered even when two complete in one clock tick.
+    let at = std.num.max(1u64,d.session.playlist_now)
+    for activity in d.core.playlist_activity {
+        if activity.at >= at && activity.at < std.u64.MAX { at = activity.at+1 }
+    }
+    d.core.playlist_activity.retain { item => item.id != id }
+    d.core.playlist_activity.push(PlaylistActivity { id:id.clone(), at })
+}
+
+fn playlist_targets_rebuild(mut d:Desktop) {
+    let activity = Map.new<str,u64>()
+    for item in d.core.playlist_activity { activity.insert(item.id.clone(),item.at) }
+    let candidates:Vec<RankedPlaylistTarget> = []
+    let seen = Set.new<str>()
+    for i in 0..d.core.local_lists.len() {
+        let list = d.core.local_lists[i]
+        // Local saves match by exact title; replacing a list keeps its token.
+        let id = "local:${list.title}"
+        if !seen.insert(id.clone()) { continue }
+        let at = activity.lookup(id) ?? 0
+        candidates.push(RankedPlaylistTarget {
+            row:PlaylistTarget { id:move id,title:list.title.clone(),group:"On My Mac" },
+            title_key:std.text.lower(list.title),at, fallback:i+1
+        })
+    }
+    for p in d.targets.plex {
+        let id = "plex:${p.id}"
+        if p.id.is_empty() || !seen.insert(id.clone()) { continue }
+        let server_at = std.num.min(p.addedAt,std.u64.MAX/1000)*1000
+        let at = std.num.max(activity.lookup(id) ?? 0,server_at)
+        candidates.push(RankedPlaylistTarget {
+            row:PlaylistTarget { id:move id,title:p.title.clone(),group:"Plex" },
+            title_key:std.text.lower(p.title),at
+        })
+    }
+    candidates.sort_by { a,b =>
+        if a.at != b.at { b.at.cmp(a.at) }
+        else if a.fallback != b.fallback { b.fallback.cmp(a.fallback) }
+        else { a.row.id.cmp(b.row.id) }
+    }
+    let rows:Vec<PlaylistTarget> = [PlaylistTarget { id:"new",title:"New Playlist…",group:"" }]
+    for i in 0..std.num.min(3u64,candidates.len()) {
+        let candidate = candidates[i]
+        if candidate.at == 0 && candidate.fallback == 0 { break }
+        rows.push(PlaylistTarget { id:candidate.row.id.clone(),title:candidate.row.title.clone(),group:"Recents" })
+    }
+    candidates.sort_by { a,b =>
+        if a.row.group != b.row.group { a.row.group.cmp(b.row.group) }
+        else if a.title_key != b.title_key { a.title_key.cmp(b.title_key) }
+        else { a.row.id.cmp(b.row.id) }
+    }
+    for item in move candidates { rows.push(move item.row) }
+    d.targets.rows = move rows
+}
+
+fn playlist_targets_invalidate(mut d:Desktop) {
+    let loading = d.targets.loading
+    d.targets.loading = 0
+    if !d.session.disconnect { cancel(mut d,loading) }
+    d.targets.loaded = false
+    d.targets.plex.clear()
+    d.targets.load_error = ""
+    playlist_targets_rebuild(mut d)
+}
+
+priv fn playlist_targets_available(d:Desktop) -> bool {
+    d.session.live && !d.session.disconnect && !d.session.connect && !d.pod.active &&
+        !d.signin.active && !account_open(d)
+}
+
+fn playlist_targets_load(mut d:Desktop) {
+    if !playlist_targets_available(d) { return }
+    playlist_targets_rebuild(mut d)
+    if d.targets.loaded || d.targets.loading != 0 { return }
+    if d.session.next == 0 {
+        d.targets.load_error = "Could not load playlists from Plex."
+        return
+    }
+    d.targets.load_error = ""
+    d.targets.loading = request(mut d,.PlaylistTargets)
+}
+
+priv fn playlist_target_error(mut d:Desktop,move message:str) {
+    d.status = message.clone()
+    d.targets.error = move message
+}
+
+fn playlist_target_add(mut d:Desktop,id:str,track:u64) {
+    if !playlist_targets_available(d) || track >= d.core.lib.tracks.len() { return }
+    if playlist_operation_pending(d) {
+        d.status = playlist_busy_status(d)
+        return
+    }
+    let song = d.core.lib.tracks[track].id.clone()
+    if song.is_empty() { return }
+    if id == "new" {
+        if playlist_draft_active(d) {
+            d.status = "Finish saving or cancel the current playlist first."
+            return
+        }
+        d.drawer.open = true
+        d.drawer.naming = true
+        d.drawer.name = ""
+        d.drawer.draft = [move song]
+        d.drawer.lists = false
+        d.drawer.to_plex = d.core.save_to_plex
+        d.drawer.drag = .None
+        d.drawer.remove = .None
+        d.drawer.y = 0.0
+        d.drawer.error = ""
+        d.status = ""
+        return
+    }
+    if id.starts_with("local:") {
+        let title = id[6..id.len()]
+        for i in 0..d.core.local_lists.len() {
+            if title != d.core.local_lists[i].title { continue }
+            if d.core.local_lists[i].ids.contains(song) {
+                d.status = "This song is already on the playlist."
+                return
+            }
+            d.core.local_lists[i].ids.push(move song)
+            playlist_target_record(mut d,id)
+            collection_changed(mut d)
+            playlist_targets_rebuild(mut d)
+            d.status = "Song added to playlist."
+            return
+        }
+    } else if id.starts_with("plex:") && d.targets.loaded {
+        let target = id[5..id.len()]
+        for p in d.targets.plex {
+            if p.id.is_empty() || target != p.id { continue }
+            if d.session.next == 0 {
+                playlist_target_error(mut d,"Could not add the song to the Plex playlist.")
+                return
+            }
+            let playlist = p.id.clone()
+            d.targets.error = ""
+            d.targets.adding = id.clone()
+            d.targets.saving = request(mut d,.AppendPlaylist { playlist:move playlist,track:move song })
+            d.status = "Adding song to playlist…"
+            return
+        }
+    }
+    playlist_target_error(mut d,"This playlist is no longer available.")
+}
+
+priv fn playlist_append_failure(reply:PlaylistAppendReply) -> str {
+    let rejected = reply.needsApproval ||
+        (reply.requestStatus >= 400 && reply.requestStatus < 500 && reply.requestStatus != 408) ||
+        reply.requestStatus == -3
+    if rejected {
+        if !reply.error.is_empty() { return reply.error.clone() }
+        return "Plex denied adding the song to the playlist."
+    }
+    if reply.error.is_empty() { return "Plex may have added the song. Check Plex before trying again." }
+    if reply.error.contains("Check Plex") { return reply.error.clone() }
+    "${reply.error} Check Plex before trying again."
+}
+
+priv fn playlist_target_refresh_view(mut d:Desktop,playlist:str) {
+    let _ = d.core.known.remove(playlist)
+    remote_playlists_created(mut d)
+    if showing_results(d.find) || d.session.query.is_some() { return }
+    if d.remote.destination is .Some(dest) {
+        if dest.header.kind != "playlist" || dest.header.id != playlist { return }
+        let next = dest.clone()
+        remote_load(mut d,move next)
+    } else {
+        let .Some(page) = d.core.remote else { return }
+        if page.header.kind != "playlist" || page.header.id != playlist { return }
+        let next = Destination { section:page.section.clone(),query:page.query.clone(),
+            header:page.header.clone(),page:page.page,depth:d.remote.history.len() }
+        remote_load(mut d,move next)
+    }
+    d.targets.refreshing = d.remote.loading
+}
+
+fn playlist_target_remote_reply(mut d:Desktop,id:u64,line:str) {
+    if id != d.targets.refreshing || id == 0 || id != d.remote.loading {
+        remote_reply(mut d,id,line)
+        return
+    }
+    d.targets.refreshing = 0
+    let selected = d.selected.clone()
+    let row = try { number(selected)? } catch { std.json.Bad { .. } => std.u64.MAX }
+    let y = d.place.y
+    let track = d.core.results.get(row) ?? std.u64.MAX
+    let same_page = if d.remote.destination is .Some(dest) && d.core.remote is .Some(page) {
+        dest.section == page.section && dest.header.id == page.header.id && dest.page == page.page
+    } else { false }
+    remote_reply(mut d,id,line)
+    if !same_page { return }
+    d.place.y = y
+    if row < d.core.results.len() && d.core.results[row] == track {
+        d.selected = move selected
+    } else if track != std.u64.MAX {
+        let found = d.core.results.find_index { index => index == track }
+        if found is .Some(at) { d.selected = "$at" }
+    }
+}
+
+fn playlist_targets_reply(mut d:Desktop,id:u64,line:str) -> bool {
+    if id == 0 { return false }
+    if id == d.targets.loading {
+        d.targets.loading = 0
+        let reply = try { std.json.decode<PlaylistTargetsReply>(line)? } catch {
+            std.json.Bad { .. } => {
+                d.targets.load_error = "Plex returned unreadable playlists."
+                return true
+            }
+        }
+        if !reply.ok {
+            d.targets.load_error = if reply.error.is_empty() { "Could not load playlists from Plex." } else { move reply.error }
+        } else if move reply.data is .Some(plex) {
+            d.targets.plex = move plex
+            d.targets.loaded = true
+            playlist_targets_rebuild(mut d)
+        } else { d.targets.load_error = "Plex returned unreadable playlists." }
+        return true
+    }
+    if id != d.targets.saving { return false }
+    d.targets.saving = 0
+    let target = std.mem.take(mut d.targets.adding)
+    let reply = try { std.json.decode<PlaylistAppendReply>(line)? } catch {
+        std.json.Bad { .. } => {
+            playlist_target_error(mut d,"Plex returned an unreadable response. Check Plex before trying again.")
+            return true
+        }
+    }
+    if !reply.ok {
+        playlist_target_error(mut d,playlist_append_failure(reply))
+        return true
+    }
+    if !(reply.data is .Some(data) && data.added) {
+        playlist_target_error(mut d,"Plex may have added the song. Check Plex before trying again.")
+        return true
+    }
+    playlist_target_record(mut d,target)
+    collection_changed(mut d)
+    playlist_targets_rebuild(mut d)
+    playlist_target_refresh_view(mut d,target[5..target.len()])
+    d.status = "Song added to playlist."
+    true
+}

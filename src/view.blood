@@ -20,8 +20,12 @@ pub struct Screen {
 @derive(Copy, Eq)
 enum Persistence { Missing, Saved, SaveFailed }
 
+@derive(std.Json)
+struct PlaylistActivity { id:str, at:u64 }
+
 pub struct State {
     local_lists: Vec<Playlist> = [], save_to_plex: bool = true,
+    playlist_activity: Vec<PlaylistActivity> = [],
     remote: Option<Browse> = .None, known: Map<str,Vec<u64>>,
     lib: Library, chosen: Chosen = Chosen {}, section: str = "Albums", query: str = "",
     page: u64 = 0, previous: u64 = 0, group: Option<u64> = .None,

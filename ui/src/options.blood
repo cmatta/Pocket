@@ -1,18 +1,65 @@
 namespace pocket
 
+const SONG_MENU_WIDTH: f32 = 246.0
+const SONG_MENU_ROW: f32 = 32.0
+const SONG_MENU_GAP: f32 = 3.0
+const SONG_MENU_PAD: f32 = 10.0
+const SONG_MENU_TITLE: f32 = 26.0
+
+priv fn song_playlist_offered(d:Desktop) -> bool {
+    d.session.live && !d.session.disconnect && !d.pod.active && !d.signin.active
+}
+
+fn song_menu_left(width:f32) -> f32 { (width-312.0).max(0.0) }
+
+fn song_menu_top(d:Desktop,i:u64,width:f32,height:f32) -> f32 {
+    let g = library_geometry(d.model,width)
+    let y = if showing_results(d.find) { search_song_y(d,i,width) }
+        else { g.top+(i%page_size(d.core)).to_f32()*g.stride-d.place.y }
+    let menu_height = if song_playlist_offered(d) && !d.info {
+        2.0*SONG_MENU_PAD+SONG_MENU_TITLE+6.0*(SONG_MENU_GAP+SONG_MENU_ROW)
+    } else { 254.0f32 }
+    y.max(0.0).min((height-menu_height).max(0.0))
+}
+
+fn song_playlist_row_top() -> f32 { SONG_MENU_PAD+SONG_MENU_TITLE+SONG_MENU_GAP+3.0*(SONG_MENU_ROW+SONG_MENU_GAP) }
+
+priv fn song_playlist_row(d:Desktop,mut v:ui.View<UiMsg>,i:u64) {
+    let label = "Add to Playlist"
+    let open = d.picker.open && !d.picker.dragging
+    let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),radius:6.0,
+        bg:.Some(if open { canvas_rgb(0xfbe9ee) } else { ui.Color.clear() }),
+        hover_bg:.Some(canvas_rgb(0xfbe9ee)),pressed_bg:.Some(canvas_rgb(0xf7d9e1)) })
+    v.stack("playlistChoose",ui.Box { h:.Fixed(SONG_MENU_ROW) }) { mut v =>
+        v.button_box("action",label,.Fill,.Fill,hit,.Action("playlistChoose","$i"))
+        v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0 }) { mut v =>
+            v.system_symbol("icon","music.note.list",20.0,14.0,0u8,.Color { color:canvas_rgb(0xd62246) })
+            canvas_label(mut v,"label",label,172.0,22.0,13.0,ui.FACE_MEDIUM,if open { 0xc51e3e } else { 0x212124 })
+            v.system_symbol("arrow","chevron.left",12.0,10.0,2u8,.Color { color:canvas_rgb(0x77777e) })
+        }
+    }
+    if !open {
+        v.on_input() { move ev =>
+            match ev.kind {
+                .Move => .Send(.Action("playlistChoose","$i")),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
 fn song_options(d:Desktop, mut v:ui.View<UiMsg>, i:u64, width:f32, height:f32) {
     let searching = showing_results(d.find)
     let t = d.core.lib.tracks[if searching { d.find.songs[i] } else { d.core.results[i] }]
-    let g = library_geometry(d.model,width)
-    let y = if searching { search_song_y(d,i,width) } else { g.top+(i%page_size(d.core)).to_f32()*g.stride-d.place.y }
-    let top = y.max(0.0).min(height-254.0)
+    let top = song_menu_top(d,i,width,height)
     let shade = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x101020,0.04)),color:.Some(ui.Color.clear()) })
     v.button_box("dismiss","Close menu",.Fill,.Fill,shade,.Action("dismiss",""))
     let panel = v.style(ui.Style { radius:12.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d5)),
         bg:.Some(canvas_rgb(0xfcfcfd)) })
-    v.row("anchor",ui.Box { h:.Fill,pad:ui.Insets { top,left:width-312.0 } }) { mut v =>
-        v.col("menu",ui.Box { w:.Fixed(246.0),style:panel,pad:ui.Insets.xy(10.0,10.0),gap:3.0 }) { mut v =>
-            canvas_label(mut v,"title",t.title,222.0,26.0,14.0,ui.FACE_SEMIBOLD,0x212124)
+    v.row("anchor",ui.Box { h:.Fill,pad:ui.Insets { top,left:song_menu_left(width) } }) { mut v =>
+        v.col("menu",ui.Box { w:.Fixed(SONG_MENU_WIDTH),style:panel,
+            pad:ui.Insets.xy(SONG_MENU_PAD,SONG_MENU_PAD),gap:SONG_MENU_GAP }) { mut v =>
+            canvas_label(mut v,"title",t.title,222.0,SONG_MENU_TITLE,14.0,ui.FACE_SEMIBOLD,0x212124)
             if d.info {
                 for line in song_info(t).details.split("\n") {
                     canvas_label(mut v,line,line,222.0,21.0,13.0,ui.FACE_REGULAR,0x424247)
@@ -22,10 +69,11 @@ fn song_options(d:Desktop, mut v:ui.View<UiMsg>, i:u64, width:f32, height:f32) {
                 for cmd in interface_spec().songs {
                     if cmd.action == "copy" || (!d.session.live && !d.pod.active && cmd.action != "track" && cmd.action != "info") { continue }
                     if d.pod.active && !d.pod.writable && cmd.action == "track" { continue }
+                    if cmd.action == "track" && song_playlist_offered(d) { song_playlist_row(d,mut v,i) }
                     let label = if d.pod.active && cmd.action == "track" {
                         if d.core.chosen.contains(t.id) { "Keep on iPod" } else { "Select for Removal" }
                     } else if !cmd.selected.is_empty() && d.core.chosen.contains(t.id) { cmd.selected } else { cmd.title }
-                    v.stack(cmd.action,ui.Box { h:.Fixed(32.0) }) { mut v =>
+                    v.stack(cmd.action,ui.Box { h:.Fixed(SONG_MENU_ROW) }) { mut v =>
                         v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0 }) { mut v =>
                             v.system_symbol("icon",cmd.icon,20.0,14.0,0u8,.Color { color:canvas_rgb(0xd62246) })
                             canvas_label(mut v,"label",label,192.0,22.0,13.0,ui.FACE_MEDIUM,0x212124)

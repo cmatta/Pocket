@@ -1,7 +1,7 @@
 namespace pocket
 
-@derive(std.Json, Copy)
-struct PlaylistCreated { created:bool = false }
+@derive(std.Json)
+struct PlaylistCreated { created:bool = false, id:str = "" }
 
 @derive(std.Json)
 struct PlaylistSaveReply {
@@ -10,7 +10,7 @@ struct PlaylistSaveReply {
 }
 
 fn playlist_submit(mut d:Desktop, move title:str) {
-    if !d.session.live || d.pod.active || d.drawer.saving != 0 { return }
+    if !d.session.live || d.session.disconnect || d.pod.active || d.drawer.saving != 0 || d.targets.saving != 0 { return }
     if d.session.next == 0 {
         d.drawer.error = "Could not create the playlist on Plex. Try again."
         return
@@ -29,7 +29,7 @@ fn playlist_save_failure(reply:PlaylistSaveReply) -> str {
     "Plex could not create the playlist."
 }
 
-fn playlist_save_done(mut d:Desktop) {
+fn playlist_save_done(mut d:Desktop,id:str) {
     d.drawer.error = ""
     d.drawer.naming = false
     d.drawer.name = ""
@@ -38,7 +38,9 @@ fn playlist_save_done(mut d:Desktop) {
     d.drawer.drag = .None
     d.drawer.y = 0.0
     d.core.save_to_plex = true
+    if !id.is_empty() { playlist_target_record(mut d,"plex:$id") }
     collection_changed(mut d)
+    playlist_targets_invalidate(mut d)
     d.status = "Playlist saved to Plex."
     remote_playlists_created(mut d)
 }
@@ -58,7 +60,7 @@ fn playlist_save_reply(mut d:Desktop,id:u64,line:str) -> bool {
         return true
     }
     if reply.data is .Some(created) && created.created {
-        playlist_save_done(mut d)
+        playlist_save_done(mut d,created.id)
     } else {
         d.drawer.error = "Plex may not have created the playlist. Check Plex before trying again."
     }

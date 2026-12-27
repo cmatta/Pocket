@@ -7,6 +7,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 
 root = Path(__file__).resolve().parents[1]
 fixtures = runpy.run_path(str(root / "plex/test.py"))
@@ -38,6 +39,12 @@ def routes(sample="silence.flac"):
     table[f"GET {server}/library/metadata/12 access"] = dict(MediaContainer=dict(Metadata=[row]))
     title = "Morning & Evening"
     table.update(fixtures["playlist_routes"](title, ["12"], fixtures["playlist_metadata"](title, 1)))
+    target = fixtures["playlist_metadata"]("Road Trip", 3, "6")
+    table[fixtures["playlist_route"]] = target
+    table[f"GET {server}/playlists/6 access"] = target
+    uri = "server://machine/com.plexapp.plugins.library/library/metadata/12"
+    table[f"PUT {server}/playlists/6/items?uri={urllib.parse.quote(uri, safe='')} access"] = (
+        fixtures["playlist_metadata"]("Road Trip", 4, "6"))
     table[f"GET {server}{part} access"] = media(sample)
     table[f"GET {server}{part}?stripTags=0 access"] = table[f"GET {server}{part} access"]
     table[f"GET {server}{fixtures['art']} access"] = media("art.jpg")

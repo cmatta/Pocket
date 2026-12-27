@@ -141,8 +141,8 @@ def main(work):
         require(info["CFBundleExecutable"] == "Pocket", "unexpected main executable")
         require(info["CFBundleDisplayName"] == "Pocket" and info["CFBundleName"] == "Pocket",
                 "unexpected app name")
-        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("0.3", "10"),
-                "expected Pocket 0.3 (build 10)")
+        require((info["CFBundleShortVersionString"], info["CFBundleVersion"]) == ("0.3", "11"),
+                "expected Pocket 0.3 (build 11)")
         require((contents / "Resources/Pocket.icns").is_file(), "missing Pocket icon")
         minimum(info.get("LSMinimumSystemVersion", "0"))
         minimum(info.get("LSMinimumSystemVersionByArchitecture", {}).get("arm64", "0"))
@@ -158,7 +158,8 @@ def main(work):
                      "FFmpeg/FFmpeg.txt", "libgpod-COPYING.txt"]:
             require((licenses / name).stat().st_size > 0, "missing notice: " + name)
         with zipfile.ZipFile(ROOT / "build/Pocket-sources.zip") as sources:
-            for name in ["LICENSE", "AGENTS.md", "BLOOD_GUIDE.md", "ui/src/About.m", "ui/src/shell.blood", "plex/main.m",
+            for name in ["LICENSE", "AGENTS.md", "BLOOD_GUIDE.md", "ui/src/About.m", "ui/src/PlaylistInput.m",
+                         "ui/src/playlist_gestures.blood", "ui/src/shell.blood", "plex/main.m",
                          "native/Info.plist", "src/appkit/entry.blood", "device/bridge.m", "audio/src/main.blood", "ui/build.sh"]:
                 require(sources.read(name) == (ROOT / name).read_bytes(), "source mismatch: " + name)
 

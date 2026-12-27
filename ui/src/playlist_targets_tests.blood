@@ -1,0 +1,208 @@
+namespace pocket
+
+priv fn target_fixture() -> Desktop {
+    let d = preview_state()
+    d.session.live = true
+    d.session.scope = "music"
+    d.session.playlist_now = 40000
+    d.core.local_lists = [
+        Playlist { title:"zebra",art:"",ids:[] },
+        Playlist { title:"Alpha",art:"",ids:[] }
+    ]
+    move d
+}
+
+priv fn target_plex_reply(mut d:Desktop) needs { std.sys.Fs } {
+    let id = d.targets.loading
+    receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":[{\"id\":\"p1\",\"title\":\"zebra\",\"addedAt\":12},{\"id\":\"p2\",\"title\":\"alpha\",\"addedAt\":14},{\"id\":\"p3\",\"title\":\"Beta\",\"addedAt\":6}]}","/home")
+}
+
+test "playlist targets show local rows while loading then group all choices and recent activity" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        playlist_targets_load(mut d)
+        assert d.targets.rows.len() == 5 && d.targets.rows[0].id == "new"
+        assert d.targets.rows[1].group == "Recents" && d.targets.rows[1].title == "Alpha"
+        assert d.targets.rows[2].title == "zebra"
+        assert d.targets.rows[3].id == d.targets.rows[1].id
+        assert d.targets.rows[3].group == "On My Mac"
+        let .Send(id,.PlaylistTargets) = d.session.pending[0] else { assert false; return }
+        assert id == d.targets.loading
+        assert worker_args(.PlaylistTargets,"") == ["playlistTargets"]
+        playlist_targets_load(mut d)
+        assert d.session.pending.len() == 1
+        target_plex_reply(mut d)
+        assert d.targets.loaded && d.targets.rows.len() == 9
+        assert d.targets.rows[0].id == "new"
+        assert d.targets.rows[1].id == "plex:p2" && d.targets.rows[2].id == "plex:p1"
+        assert d.targets.rows[3].id == "plex:p3"
+        assert d.targets.rows[4].id == "local:Alpha" && d.targets.rows[5].id == "local:zebra"
+        assert d.targets.rows[6].id == "plex:p2" && d.targets.rows[6].group == "Plex"
+        assert d.targets.rows[7].id == "plex:p3" && d.targets.rows[8].id == "plex:p1"
+        playlist_targets_load(mut d)
+        assert d.session.pending.len() == 1
+    }
+}
+
+test "playlist target responses are ignored after a refresh or session change" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        playlist_targets_load(mut d)
+        let old = d.targets.loading
+        playlist_targets_invalidate(mut d)
+        playlist_targets_load(mut d)
+        let current = d.targets.loading
+        assert current != 0 && current != old
+        receive_line(mut d,"{\"id\":$old,\"ok\":true,\"data\":[]}","/home")
+        assert d.targets.loading == current && !d.targets.loaded
+        d.session.handshake = request(mut d,.Scope)
+        let handshake = d.session.handshake
+        receive_line(mut d,"{\"id\":$handshake,\"ok\":true,\"data\":\"other-library\"}","/home")
+        receive_line(mut d,"{\"id\":$current,\"ok\":true,\"data\":[]}","/home")
+        assert d.targets.loading == 0 && !d.targets.loaded && d.targets.rows.is_empty()
+    }
+}
+
+test "playlist target appends locally and persists activity separately from playback and selection" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        d.selected = "5"
+        d.core.queue = [0,2,1]
+        d.core.position = 1
+        let song = d.core.lib.tracks[1].id.clone()
+        playlist_target_add(mut d,"local:zebra",1)
+        playlist_target_add(mut d,"local:zebra",1)
+        assert d.core.local_lists[0].ids == [song.clone()]
+        assert d.core.playlist_activity.len() == 1 && d.core.playlist_activity[0].at == 40000
+        assert d.core.chosen.is_empty() && d.selected == "5" && d.core.queue == [0,2,1] && d.core.position == 1
+        assert d.session.dirty && d.session.pending.is_empty()
+        assert d.targets.rows[1].id == "local:zebra"
+        save_collection(d,"/home")?
+        let restored = initial()
+        restore_collection(mut restored,"/home","music")?
+        assert restored.local_lists[0].ids == [song.clone()]
+        assert restored.lib.by_id.contains(song)
+        assert restored.playlist_activity[0].id == "local:zebra" && restored.playlist_activity[0].at == 40000
+        let other = initial()
+        restore_collection(mut other,"/home","other")?
+        assert other.playlist_activity.is_empty()
+    }
+}
+
+test "new playlist target drafts just the requested song and preserves an existing draft" {
+    let d = target_fixture()
+    d.core.queue = [0,2,1]
+    d.core.position = 1
+    d.selected = "5"
+    let song = d.core.lib.tracks[0].id.clone()
+    playlist_target_add(mut d,"new",0)
+    playlist_target_add(mut d,"new",1)
+    assert d.drawer.open && d.drawer.naming && d.drawer.name.is_empty()
+    assert d.drawer.draft == [song.clone()]
+    assert d.core.chosen.is_empty() && d.selected == "5" && d.core.queue == [0,2,1] && d.core.position == 1
+    desktop_action(mut d,"queueName","Created here")
+    desktop_action(mut d,"queueDestination","local")
+    desktop_action(mut d,"queueSave","")
+    assert d.targets.rows[1].id == "local:Created here" && d.targets.rows[1].group == "Recents"
+    assert d.core.local_lists[2].ids == [song.clone()]
+    playlist_target_add(mut d,"local:Alpha",1)
+    assert d.targets.rows[1].id == "local:Alpha"
+    playlist_target_add(mut d,"new",2)
+    desktop_action(mut d,"queueName","Created here")
+    desktop_action(mut d,"queueReplace","")
+    assert d.targets.rows[1].id == "local:Created here"
+}
+
+test "quit waits for Plex playlist writes and allows closing after a reply" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        d.targets.saving = 1
+        assert !close_ready(mut d,"/home")
+        assert playlist_targets_reply(mut d,1,"{\"ok\":false,\"error\":\"Denied\",\"requestStatus\":403}")
+        assert close_ready(mut d,"/home")
+        d.drawer.saving = 2
+        assert !close_ready(mut d,"/home")
+        session_error(mut d,"Disconnected")
+        assert d.session.message.contains("Check Plex")
+        assert close_ready(mut d,"/home")
+    }
+}
+
+test "Plex playlist append is typed and single flight and refreshes the active detail without changing selection" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        let tracks = sample().tracks
+        desktop_action(mut d,"section","Playlists")
+        remote_answer(mut d,1,[Node { kind:"playlist",id:"p1",title:"zebra" }],[])
+        desktop_action(mut d,"open","0")
+        remote_answer(mut d,1,[],[tracks[0].clone()])
+        d.selected = "0"
+        d.core.queue = [0]
+        d.place.y = 21.0
+        playlist_targets_load(mut d)
+        target_plex_reply(mut d)
+        let second = remember(mut d.core,[tracks[1].clone()])
+        let at = d.session.pending.len()
+        playlist_target_add(mut d,"plex:p1",second[0])
+        let .Send(id,.AppendPlaylist { playlist,track }) = d.session.pending[at] else { assert false; return }
+        assert id == d.targets.saving && playlist == "p1" && track == tracks[1].id
+        assert worker_args(.AppendPlaylist { playlist:"p1",track:"s1" },"") == ["appendPlaylist","p1","s1"]
+        playlist_target_add(mut d,"plex:p1",second[0])
+        desktop_action(mut d,"logout","")
+        desktop_action(mut d,"podOpen","")
+        assert d.session.pending.len() == at+1 && !d.signin.active && !d.pod.enter
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"added\":true}}","/home")
+        assert d.targets.saving == 0 && d.targets.rows[1].id == "plex:p1"
+        assert d.remote.loading != 0 && d.selected == "0" && d.place.y == 21.0
+        let refreshed = d.remote.loading
+        let data = std.json.encode(RemoteChunk {
+            total:2,nextOffset:0,rows:[],tracks:[tracks[0].clone(),tracks[1].clone()]
+        })
+        receive_line(mut d,"{\"id\":$refreshed,\"ok\":true,\"data\":$data}","/home")
+        assert d.model.total == 2 && d.selected == "0" && d.place.y == 21.0
+        assert d.core.queue == [0] && d.core.chosen.is_empty() && d.session.dirty
+    }
+}
+
+test "Plex playlist append preserves outcomes across duplicate replies and clears the job on disconnect" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        playlist_targets_load(mut d)
+        target_plex_reply(mut d)
+        playlist_target_add(mut d,"plex:p1",0)
+        let id = d.targets.saving
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{}}","/home")
+        assert d.targets.error.contains("Check Plex") && d.targets.saving == 0
+        assert d.core.playlist_activity.is_empty() && !d.session.dirty
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"added\":true}}","/home")
+        assert d.targets.error.contains("Check Plex") && d.core.playlist_activity.is_empty()
+        playlist_targets_load(mut d)
+        assert d.targets.error.contains("Check Plex")
+        playlist_target_add(mut d,"plex:p2",0)
+        let timeout = d.targets.saving
+        receive_line(mut d,"{\"id\":$timeout,\"ok\":false,\"requestStatus\":504,\"error\":\"Gateway timeout.\"}","/home")
+        assert d.targets.error.contains("Gateway timeout.") && d.targets.error.contains("Check Plex")
+        playlist_target_add(mut d,"plex:p2",0)
+        assert d.targets.saving != 0
+        receive_line(mut d,"","/home")
+        assert d.session.disconnect && d.targets.saving == 0 && d.session.message.contains("Check Plex")
+    }
+}
+
+test "Plex creation records the returned ID and reloads the cached targets" {
+    provide { std.sys.MemFs } {
+        let d = target_fixture()
+        playlist_targets_load(mut d)
+        target_plex_reply(mut d)
+        playlist_target_add(mut d,"new",0)
+        desktop_action(mut d,"queueName","Created on Plex")
+        desktop_action(mut d,"queueSave","")
+        let id = d.drawer.saving
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"created\":true,\"id\":\"p4\"}}","/home")
+        assert !d.targets.loaded && d.core.playlist_activity[0].id == "plex:p4"
+        playlist_targets_load(mut d)
+        let load = d.targets.loading
+        receive_line(mut d,"{\"id\":$load,\"ok\":true,\"data\":[{\"id\":\"p4\",\"title\":\"Created on Plex\"}]}","/home")
+        assert d.targets.rows[1].id == "plex:p4" && d.targets.rows[1].group == "Recents"
+    }
+}

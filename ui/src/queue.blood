@@ -128,7 +128,7 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
         return
     }
     if action == "queueSave" || action == "queueReplace" {
-        if d.drawer.saving != 0 { return }
+        if d.drawer.saving != 0 || d.targets.saving != 0 { return }
         let name = d.drawer.name.trim().clone()
         if !d.drawer.naming || name.is_empty() || d.drawer.draft.is_empty() { return }
         if d.drawer.to_plex {
@@ -138,8 +138,11 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
         let found = playlist_match(d)
         if (action == "queueReplace") != found.is_some() { return }
         let list = Playlist { title:move name,art:"",ids:std.mem.take(mut d.drawer.draft) }
+        let token = "local:${list.title}"
         if found is .Some(at) { d.core.local_lists[at] = move list }
         else { d.core.local_lists.push(move list) }
+        playlist_target_record(mut d,token)
+        playlist_targets_rebuild(mut d)
         d.drawer.error = ""
         d.core.save_to_plex = false
         collection_changed(mut d)
@@ -160,11 +163,14 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
     if (!d.drawer.lists && action != "queueSidebar") || i >= d.core.local_lists.len() { return }
     if action == "queueDelete" { d.drawer.remove = .Some(i) }
     if action == "queueConfirm" && d.drawer.remove == .Some(i) {
+        let token = "local:${d.core.local_lists[i].title}"
+        d.core.playlist_activity.retain { item => item.id != token }
         let lists = std.mem.take(mut d.core.local_lists)
         for j in 0..lists.len() {
             if j != i { d.core.local_lists.push(lists[j].clone()) }
         }
         collection_changed(mut d)
+        playlist_targets_rebuild(mut d)
         queue_panel(mut d.drawer,true,true)
     }
     if action == "queuePlayList" || action == "queueSidebar" {
