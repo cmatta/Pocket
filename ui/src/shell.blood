@@ -7,6 +7,7 @@ struct Location {
 
 struct Desktop {
     drawer:QueueDrawer = QueueDrawer {},
+    playlist_job:u64 = 0, playlist_title:str = "",
     find:LibrarySearch = LibrarySearch {}, copy_status:str = "",
     transfer:TransferDisplay = TransferDisplay {}, transfer_tick:u64 = 0,
     device_name:str = "", device_status:str = "",
@@ -175,6 +176,16 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                     let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
                         radius:8.0,hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
                     v.button_box("choose",name,.Fill,.Fill,hit,.Action("section",name.clone()))
+                    if name == "Playlists" && playlist_shortcut_offered(d) {
+                        v.row("shortcut",ui.Box { h:.Fill,align:.Center,justify:.End,pad:ui.Insets { right:4.0 } }) { mut v =>
+                            v.stack("plus",ui.Box { w:.Fixed(24.0),h:.Fixed(24.0) }) { mut v =>
+                                v.system_symbol("icon","plus",24.0,13.0,2u8,.Color { color:pink })
+                                let plus = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                                    radius:6.0,hover_bg:.Some(ui.Color.from_rgb(0x333336,0.08)) })
+                                v.button_box("hit","Save queue as playlist",.Fill,.Fill,plus,.Action("playlistShortcut",""))
+                            }
+                        }
+                    }
                 }
             }
             if d.session.live && !d.core.local_lists.is_empty() {
@@ -263,7 +274,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                     if d.menu is .Some(i) && i < d.find.songs.len() { song_options(d,mut v,i,width,height) }
                 }
                 else {
-                    draw_with_covers(d.model,mut v,d.place.y,d.selected,width,height,d.covers,notes)
+                    draw_with_covers(d.model,mut v,d.place.y,d.selected,width,height,d.covers,notes,
+                        playlist_duplicate_offered(d))
                     draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
                     if d.menu is .Some(i) {
                         if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
@@ -286,10 +298,15 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     d.session.viewport_dirty = true
+    if playlist_shortcut_blocked(d,action) {
+        d.status = playlist_busy_status(d)
+        return
+    }
     if account_open(d) || action == "logout" {
         if !d.pod.active { signin_action(mut d,action,arg) }
         return
     }
+    if playlist_shortcut_action(mut d,action,arg) { return }
     if action == "demo" && !d.copy_status.is_empty() { return }
     if action == "more" || action == "info" { d.drawer.open = false }
     if action.starts_with("queue") {
@@ -495,14 +512,15 @@ fn run_desktop(config:Launch) -> u8
             scene.invalidate()
         }
         if d.session.live && !d.session.dirty && !d.signin.active && !d.pod.active &&
-           d.remote.members == 0 && !d.session.disconnect && warm is .Some(reader) && reader.core.loaded {
+           d.remote.members == 0 && !d.session.disconnect && !playlist_operation_pending(d) &&
+           warm is .Some(reader) && reader.core.loaded {
             let key = resume_key(d.session.scope,reader.pod.token)
             if key != resume_checked {
                 resume_checked = key.clone()
                 if resume_copy(mut warm,d,home,key) { d.pod.enter = true }
             }
         }
-        if d.pod.enter {
+        if d.pod.enter && !playlist_operation_pending(d) {
             d.pod.enter = false
             if background.is_some() && (d.session.dirty || d.remote.members != 0) {
                 d.status = "Wait for Plex to finish updating your collection, then open the iPod."

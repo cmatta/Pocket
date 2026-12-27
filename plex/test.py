@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import zlib
 import wave
 
@@ -86,6 +87,29 @@ def run(*args, line="", fail=False, progress=None, timeout=10):
 
 def fixtures(overrides=None):
     (root / "routes").write_text(json.dumps({**routes, **(overrides or {})}))
+
+
+def scoped_id(key, scope=("42", "machine", "7")):
+    return base64.urlsafe_b64encode(
+        json.dumps([*scope, str(key)], separators=(",", ":")).encode()).decode()
+
+
+def playlist_metadata(title, count, rating_key="66"):
+    return dict(MediaContainer=dict(size=1, Metadata=[dict(
+        ratingKey=rating_key, type="playlist", playlistType="audio",
+        title=title, smart=False, leafCount=count)]))
+
+
+def playlist_routes(title, keys, response):
+    uri = "server://machine/com.plexapp.plugins.library/library/metadata/" + ",".join(keys)
+    query = (f"type=audio&smart=0&title={urllib.parse.quote(title, safe='')}"
+             f"&uri={urllib.parse.quote(uri, safe='')}")
+    return {f"POST {server}/playlists?{query} access": response}
+
+
+def playlist_lookup(keys, rows, **container):
+    return {f"GET {server}/library/metadata/{','.join(keys)} access":
+            dict(MediaContainer=dict(Metadata=rows, **container))}
 
 
 def concurrent_sessions(track_id):
@@ -670,6 +694,161 @@ def worker_test(first, album):
     run("library", run("profile", "42", line="\n")[0]["id"])
 
 
+def playlist_worker_test():
+    saved = (root / "state").read_bytes()
+    posts = root / "playlist.posts"
+    title = "Road & Trip + é 🎷 / 100%"
+    ordered = [scoped_id(15), scoped_id(12), scoped_id(15)]
+    fifteen = dict(type="track", ratingKey="15")
+    sixteen = dict(type="track", ratingKey=16)
+    fixtures({**playlist_routes(title, ["15", "12", "15"], playlist_metadata(title, 3)),
+              **playlist_lookup(["15", "12"], [track, fifteen], librarySectionID="7")})
+    with subprocess.Popen([here / "plex-mock", "worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, bufsize=0,
+                           env=dict(os.environ, MOCK_DIR=str(root), MOCK_TRACE_PLAYLIST="1")) as p:
+        def send(key, args):
+            p.stdin.write(json.dumps(dict(id=key, args=args)).encode() + b"\n")
+
+        def receive(key, ok=True, status=None):
+            assert select.select([p.stdout], [], [], 5)[0], key
+            raw = p.stdout.readline()
+            assert raw and all(secret not in raw for secret in [b"access", b"switched", b"https://", b"endpoint"])
+            result = json.loads(raw)
+            assert result["id"] == key and result["ok"] is ok, result
+            if status is not None:
+                assert not ok and result.pop("requestStatus") == status
+            assert set(result) == {"id", "ok", "data" if ok else "error"}
+            return result["data" if ok else "error"]
+
+        try:
+            # Read each distinct key in a batch. The reply can use a different
+            # order; duplicates retain submission order in the playlist URI.
+            send(1, ["createPlaylist", title, json.dumps(ordered)])
+            assert receive(1) == {"created": True}
+            assert posts.read_bytes() == b"."
+
+            # Query-encoded titles and punctuation round-trip through the worker.
+            special = "Déjà Vu_1.0 (Live) ~ A&B + C?"
+            fixtures(playlist_routes(special, ["12"], playlist_metadata(special, 1)))
+            send(2, ["createPlaylist", special, json.dumps([scoped_id(12)])])
+            assert receive(2) == {"created": True}
+
+            # A shorter server playlist is an uncertain outcome, never success.
+            partial = "Partial Mix"
+            fixtures({**playlist_routes(partial, ["12", "15", "16"], playlist_metadata(partial, 2)),
+                      **playlist_lookup(["12", "15", "16"], [track, fifteen, sixteen], librarySectionID=7)})
+            send(3, ["createPlaylist", partial, json.dumps([scoped_id(12), scoped_id(15), scoped_id(16)])])
+            error = receive(3, False, status=200)
+            assert "different track count (2 instead of 3)" in error and "Check Plex" in error
+
+            malformed = "Malformed Response"
+            fixtures(playlist_routes(malformed, ["12"], playlist_metadata("Other", 1)))
+            send(4, ["createPlaylist", malformed, json.dumps([scoped_id(12)])])
+            error = receive(4, False, status=200)
+            assert "invalid playlist response" in error and "may have been created" in error
+
+            fixtures(playlist_routes("Denied", ["12"], {"httpStatus": 403}))
+            send(5, ["createPlaylist", "Denied", json.dumps([scoped_id(12)])])
+            assert receive(5, False, status=403) == (
+                "Access denied (HTTP 403). Check profile permissions, PIN or login.")
+
+            fixtures(playlist_routes("Rejected", ["12"], {"httpStatus": 400}))
+            send(6, ["createPlaylist", "Rejected", json.dumps([scoped_id(12)])])
+            error = receive(6, False, status=400)
+            assert "Plex rejected the playlist request (HTTP 400)." in error and "not created" in error
+
+            fixtures(playlist_routes("Uncertain", ["12"], {"httpStatus": 500}))
+            send(7, ["createPlaylist", "Uncertain", json.dumps([scoped_id(12)])])
+            error = receive(7, False, status=500)
+            assert "outcome is uncertain (HTTP 500)" in error and "may have been created" in error
+
+            fixtures()
+            send(8, ["createPlaylist", "Offline", json.dumps([scoped_id(12)])])
+            error = receive(8, False, status=0)
+            assert "server did not respond" in error and "may have been created" in error
+
+            # Invalid scoped identifiers and malformed lists fail before POST.
+            fixtures()
+            wrong_shape = base64.urlsafe_b64encode(json.dumps(["42", "machine", "7"]).encode()).decode()
+            invalid = [
+                (9, "Malformed", "{", "Invalid playlist track list."),
+                (10, "Non-string", '[1]', "Invalid playlist track list."),
+                (11, "Empty", "[]", "Playlist must contain at least one song."),
+                (12, "Blank", json.dumps([""]), "Invalid track identifier."),
+                (13, "Bad key", json.dumps([scoped_id("bad")]), "Invalid track identifier."),
+                (14, "Cross scope", json.dumps([scoped_id(12, ("42", "machine", "8"))]),
+                 "Identifier belongs to another library."),
+                (15, "Wrong shape", json.dumps([wrong_shape]), "Invalid identifier."),
+            ]
+            for key, name, raw, expected in invalid:
+                send(key, ["createPlaylist", name, raw])
+                assert receive(key, False) == expected, name
+
+            for key, bad_title, expected in [
+                (16, "   ", "Playlist title is required."),
+                (17, "Bad\nTitle", "Playlist title contains unsupported characters."),
+                (18, "x" * 256, "Playlist title is too long."),
+            ]:
+                send(key, ["createPlaylist", bad_title, json.dumps([scoped_id(12)])])
+                assert receive(key, False) == expected
+
+            # Forged or stale IDs still carry the correct tuple. A missing,
+            # foreign, non-track or malformed metadata row must stop the POST.
+            sent = posts.read_bytes()
+            assert sent == b"." * 8
+            batch = ["15", "12"]
+            lookup = f"GET {server}/library/metadata/15,12 access"
+            rejected = playlist_routes(title, ["15", "12", "15"], playlist_metadata(title, 3))
+            for key, rows, section in [
+                (20, [fifteen, dict(track, librarySectionID=8)], 7),
+                (21, [fifteen, track], 8),
+                (22, [dict(fifteen, type="album"), track], 7),
+                (23, [track], 7),
+                (24, [track, track], 7),
+                (25, [dict(fifteen, ratingKey="999"), track], 7),
+                (26, [fifteen, track], None),
+            ]:
+                fixtures({**rejected, **playlist_lookup(batch, rows, librarySectionID=section)})
+                send(key, ["createPlaylist", title, json.dumps(ordered)])
+                assert "not created" in receive(key, False, status=200)
+                assert posts.read_bytes() == sent
+
+            # A functional alternate does not rescue a failed selected origin.
+            backup = lookup.replace(server, "https://offline")
+            for key, status in enumerate((0, 302, 403, 404, 500), start=30):
+                fixtures({**rejected, lookup: dict(httpStatus=status),
+                          backup: playlist_lookup(batch, [fifteen, track], librarySectionID=7)[lookup]})
+                send(key, ["createPlaylist", title, json.dumps(ordered)])
+                assert "not created" in receive(key, False, status=status)
+                assert posts.read_bytes() == sent
+
+            # All batches must pass before a single POST, even if a duplicate
+            # repeats across a batch boundary in the submitted playlist.
+            unique = [str(i) for i in range(100, 151)]
+            submitted = unique + [unique[0]]
+            large = "Long Mix"
+            args = ["createPlaylist", large, json.dumps([scoped_id(i) for i in submitted])]
+            first = playlist_lookup(unique[:50], [
+                dict(type="track", ratingKey=k, librarySectionID="7") for k in unique[:50]])
+            last = playlist_lookup(unique[50:], [dict(sixteen, ratingKey=150)], librarySectionID=7)
+            write = playlist_routes(large, submitted, playlist_metadata(large, len(submitted)))
+            fixtures({**write, **first})
+            send(35, args)
+            assert "not created" in receive(35, False, status=0)
+            assert posts.read_bytes() == sent
+            fixtures({**write, **first, **last})
+            send(36, args)
+            assert receive(36) == {"created": True}
+            assert posts.read_bytes() == sent + b"."
+
+            assert p.communicate(timeout=5) == (b"", b"") and p.returncode == 0
+        finally:
+            if p.poll() is None:
+                p.kill()
+    fixtures()
+    assert (root / "state").read_bytes() == saved
+
+
 def suite():
     state = root / "state"
     discovery_test()
@@ -811,6 +990,7 @@ def suite():
     assert (root / "jpg").read_bytes().startswith(b"\xff\xd8")
     thumbnail_test(first)
     worker_test(first, album_parent)
+    playlist_worker_test()
     run("cover", first["id"], root / "jpg", fail=True)
     run("audio", second["id"], root / "audio", fail=True)
     assert (root / "audio").read_bytes() == b"original"

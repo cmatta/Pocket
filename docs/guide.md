@@ -10,7 +10,7 @@ All five packages pin **Blood 0.0.22**. The [effect report](effects.md) shows co
 fn save_collection(d:Desktop,home:str) needs { std.sys.Fs } fails { std.sys.IoError }
 ```
 
-`python3 tests/effects.py` compares the signatures and package capability limits to the reviewed report and verifies that the compiler rejects seven invalid callers. `./verify.sh` includes this check. See `blood guide effects` and `blood guide packages` for the language rules.
+`python3 tests/effects.py` compares the signatures and package capability limits to the reviewed report and verifies that the compiler rejects eight invalid callers. `./verify.sh` includes this check. See `blood guide effects` and `blood guide packages` for the language rules.
 
 The [0.0.22 safety review](blood-review.md) maps the findings to runtime tests and explains the remaining risks.
 

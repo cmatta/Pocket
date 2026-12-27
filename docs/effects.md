@@ -1,10 +1,11 @@
 # Pocket effect boundaries · Blood 0.0.22
 
 Run `python3 tests/effects.py` to check the five packages and compare these
-signatures with `blood show --sig`. Seven deliberately invalid callers must be
+signatures with `blood show --sig`. Eight deliberately invalid callers must be
 rejected: collection and device writes without filesystem authority, an
 undeclared save error, worker startup without process authority, and calls
-without the required playback or Plex services. The seventh probe adds
+without the required playback or Plex services. One probe checks that the
+Plex catalog service alone cannot create a playlist. Another adds
 standard error output to the UI entry point. Even though it provides
 `std.sys.Host`, its package ceiling excludes `.Stdio`. These checks only compile
 the callers. After an intentional change, regenerate with
@@ -63,6 +64,8 @@ fn pocket.remote_action(mut d:Desktop, action:str, arg:str)
 fn pocket.remote_viewport(mut d:Desktop,width:f32,height:f32)
 fn pocket.request(mut d:Desktop, move command:WorkerRequest) -> u64
 fn pocket.worker_args(move command:WorkerRequest,scratch:str) -> Vec<str>
+fn pocket.playlist_submit(mut d:Desktop, move title:str)
+fn pocket.playlist_save_reply(mut d:Desktop,id:u64,line:str) -> bool
 fn pocket.send_pending(mut d:Desktop,mut link:Connection)
 fn pocket.connect_worker(path: str, authorize: bool) -> Connection needs { std.sys.Process } fails { std.sys.IoError }
 fn pocket.signin_step(mut d:Desktop, mut task:Option<std.sys.IoChild>, helper:str) -> bool needs { std.sys.Process }
@@ -107,6 +110,7 @@ fn plexcatalog.switch_profile(s: Selection) -> i32 needs { Account, Plex } fails
 fn plexcatalog.page_request(handle: u64, count: u64) needs { Routes, Plex }
 fn plexcatalog.image_url(url: std.ffi.Ptr<()>) -> bool needs { URLSession }
 fn plexcatalog.fetch_page(path: str, start: u64, limit: u64, optional: bool) -> Option<Page> needs { Plex } fails { std.json.Bad }
+fn plexcatalog.create(req: PlaylistCreate) -> i32 needs { PlexPlaylist, Plex }
 ```
 
 ## audio

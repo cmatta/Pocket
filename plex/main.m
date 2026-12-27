@@ -1172,6 +1172,66 @@ void plex_output(const uint8_t *bytes, size_t len) {
         stagedProfiles = [decode([NSData dataWithBytes:bytes length:len]) valueForKey:@"id"];
     check(fwrite(bytes, 1, len, stdout) == len && puts("") >= 0 && fflush(stdout) == 0, @"Cannot write Plex response.");
 }
+// Playlist preflight and creation stay on the selected origin. Blood
+// validates the request and constructs the paths.
+static NSTimeInterval playlistPreflightDeadline;
+uint64_t plex_playlist_track(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        NSString *opaque = accountText(bytes, len);
+        check(opaque != nil, @"Invalid track identifier.");
+        NSString *key = local(opaque);
+        if (!digits(key)) return 0;
+        reply = [key dataUsingEncoding:NSUTF8StringEncoding];
+        return reply.length;
+    }
+}
+int64_t plex_playlist_request(const uint8_t *bytes, size_t len, bool post) {
+    @autoreleasepool {
+        check(workerChild, @"Playlist changes require the Plex worker.");
+        NSString *path = accountText(bytes, len);
+        NSString *prefix = post ? @"/playlists?type=audio&smart=0&title=" : @"/library/metadata/";
+        check(path != nil && len <= 65536 && [path hasPrefix:prefix], @"Invalid playlist request.");
+        NSDictionary *server = state[@"server"];
+        NSString *origin = server[@"url"];
+        NSString *token = server[@"token"];
+        NSURL *url = origin ? [NSURL URLWithString:[origin stringByAppendingString:path]] : nil;
+        check(token.length && url != nil && [url.scheme isEqual:@"https"] && url.host.length &&
+              [url.path isEqual:(post ? @"/playlists" : path)] && !url.user && !url.password && !url.fragment,
+              @"Invalid Plex server.");
+        reply = nil;
+        NSTimeInterval timeout = post ? 15.0 : playlistPreflightDeadline - NSProcessInfo.processInfo.systemUptime;
+        if (timeout <= 0) return 0;
+#ifdef MOCK
+        if (post && getenv("MOCK_TRACE_PLAYLIST")) {
+            NSString *log = [sessionDirectory() stringByAppendingPathComponent:@"playlist.posts"];
+            int fd = open(log.fileSystemRepresentation, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW, 0600);
+            check(fd >= 0 && write(fd, ".", 1) == 1, @"Cannot count mock playlist writes.");
+            close(fd);
+        }
+#endif
+        // Use the selected HTTPS origin directly. The transport rejects redirects.
+        NSInteger status = 0;
+        reply = transfer([origin stringByAppendingString:path], token, post, NO, timeout, &status);
+        return status;
+    }
+}
+uint64_t plex_playlist_response() {
+    return reply ? reply.length : 0;
+}
+void plex_playlist_fail(const uint8_t *bytes, size_t len, int64_t status) {
+    @autoreleasepool {
+        if (workerChild && status >= 0) requestStatus = @(status);
+        check(NO, accountText(bytes, len));
+    }
+}
+static void createPlaylist(NSArray<NSString *> *args) {
+    check(workerChild, @"Playlist changes require the Plex worker.");
+    NSArray *scope = state[@"scope"];
+    check([scope isKindOfClass:NSArray.class] && scope.count == 3, @"Choose a library first.");
+    NSData *request = encode(@{@"machine":scope[1], @"section":scope[2], @"title":args[2], @"ids":args[3]});
+    playlistPreflightDeadline = NSProcessInfo.processInfo.systemUptime + 15.0;
+    check(plex_create_playlist(request.bytes, request.length) == 1, @"Invalid playlist request.");
+}
 static void browse(NSArray<NSString *> *args, BOOL members) {
     browsing = YES;
     check(state[@"scope"] != nil, @"Choose a library first.");
@@ -1273,10 +1333,16 @@ static BOOL readCommand(NSArray *args) {
     if ([args[0] isEqual:@"listen"]) return args.count == 3;
     return args.count == 3 && [@[@"members", @"audio", @"thumbnail", @"cover"] containsObject:args[0]];
 }
+static BOOL writeCommand(NSArray *args) {
+    if (![args isKindOfClass:NSArray.class] || args.count != 3) return NO;
+    for (id arg in args) if (![arg isKindOfClass:NSString.class]) return NO;
+    return [args[0] isEqual:@"createPlaylist"];
+}
 static void runRead(NSArray *args) {
     NSString *cmd = args[1];
     check(state[@"scope"] != nil, @"Choose a library first.");
-    if ([cmd isEqual:@"browse"]) browse(args, NO);
+    if ([cmd isEqual:@"createPlaylist"]) createPlaylist(args);
+    else if ([cmd isEqual:@"browse"]) browse(args, NO);
     else if ([cmd isEqual:@"members"]) browse(args, YES);
     else if ([cmd isEqual:@"stream"]) {
         check(workerChild, @"Streaming requires a worker.");

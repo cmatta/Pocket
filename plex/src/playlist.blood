@@ -1,0 +1,349 @@
+namespace plexcatalog
+
+// The native adapter resolves scoped identifiers and sends requests to the
+// selected origin. Validate the resolved tracks before the single POST.
+extern service PlexPlaylist {
+    fn track(id: [u8]) -> u64 = "plex_playlist_track";
+    fn request(path: [u8], post: bool) -> i64 = "plex_playlist_request";
+    fn response() -> u64 = "plex_playlist_response";
+    fn fail(message: [u8], status: i64) = "plex_playlist_fail";
+}
+
+const MAX_TITLE_CHARS: u64 = 255
+const MAX_TRACKS: u64 = 10000
+const MAX_SCOPED_ID_BYTES: u64 = 2048
+const MAX_IDS_JSON_BYTES: u64 = 4 * 1024 * 1024
+const MAX_REQUEST_PATH_BYTES: u64 = 65536
+const PREFLIGHT_BATCH: u64 = 50
+const METADATA_PATH: str = "/library/metadata/"
+
+@derive(std.Json)
+struct PlaylistCreate {
+    title: str, ids: str, machine: str, section: str
+}
+@derive(std.Json)
+struct PlaylistTrackMetadata {
+    ratingKey: std.json.Value = .Null,
+    type: std.json.Value = .Null,
+    librarySectionID: std.json.Value = .Null
+}
+@derive(std.Json)
+struct PlaylistTrackContainer {
+    Metadata: Vec<PlaylistTrackMetadata> = [],
+    librarySectionID: std.json.Value = .Null
+}
+@derive(std.Json)
+struct PlaylistTrackResponse {
+    MediaContainer: PlaylistTrackContainer
+}
+@derive(Copy, std.Json)
+struct PlaylistCreated {
+    created: bool
+}
+@derive(std.Json)
+struct CreatedPlaylistMetadata {
+    ratingKey: std.json.Value = .Null,
+    type: std.json.Value = .Null,
+    playlistType: std.json.Value = .Null,
+    title: std.json.Value = .Null,
+    smart: std.json.Value = .Null,
+    leafCount: std.json.Value = .Null
+}
+@derive(std.Json)
+struct CreatedPlaylistContainer {
+    Metadata: Vec<CreatedPlaylistMetadata> = []
+}
+@derive(std.Json)
+struct CreatedPlaylistResponse {
+    MediaContainer: CreatedPlaylistContainer
+}
+
+@derive(Copy)
+enum IdsError { TooLarge, Malformed, Empty, TooMany, BadId }
+
+@derive(Copy)
+enum Verification { Ok, Malformed, DifferentCount { actual: u64 } }
+
+const TITLE_OK: u8 = 0
+const TITLE_REQUIRED: u8 = 1
+const TITLE_TOO_LONG: u8 = 2
+const TITLE_CONTROL: u8 = 3
+
+const STATUS_OK: u8 = 0
+const STATUS_DENIED: u8 = 1
+const STATUS_REJECTED: u8 = 2
+const STATUS_UNCERTAIN: u8 = 3
+
+fn valid_machine(machine: str) -> bool {
+    if machine.is_empty() || machine.len() > 128 { return false }
+    for i in 0..machine.len() {
+        let b = machine.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) ||
+             (b >= 97 && b <= 122) || b == 45 || b == 95) { return false }
+    }
+    true
+}
+
+fn title_error(title: str) -> u8 {
+    if title.trim().is_empty() { return TITLE_REQUIRED }
+    let count = 0u64
+    for c in title.chars() {
+        if c < 32u32 || c == 127u32 { return TITLE_CONTROL }
+        count = count + 1
+        if count > MAX_TITLE_CHARS { return TITLE_TOO_LONG }
+    }
+    TITLE_OK
+}
+
+// Strictly an array of strings. Duplicates and order are retained on purpose.
+fn parse_ids(raw: str) -> Vec<str> fails { IdsError } {
+    if raw.len() > MAX_IDS_JSON_BYTES { fail .TooLarge }
+    let ids = try { std.json.decode<Vec<str>>(raw)? } catch {
+        std.json.Bad { .. } => fail .Malformed,
+    }
+    if ids.is_empty() { fail .Empty }
+    if ids.len() > MAX_TRACKS { fail .TooMany }
+    for id in ids {
+        if id.is_empty() || id.len() > MAX_SCOPED_ID_BYTES { fail .BadId }
+    }
+    ids
+}
+
+fn hex_char(n: u8) -> u8 {
+    if n < 10 { 48u8 + n } else { 55u8 + n }
+}
+
+fn unreserved(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+        b == 45 || b == 46 || b == 95 || b == 126
+}
+
+fn append_encoded(mut out: std.bytes.Bytes, value: str) {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex_char(b >> 4))
+            out.push_byte(hex_char(b & 15))
+        }
+    }
+}
+
+fn encode_component(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    append_encoded(mut out, value)
+    out.into_str_lossy()
+}
+
+fn append_metadata_path(mut out: std.bytes.Bytes, keys: [str]) {
+    out.push_str(METADATA_PATH)
+    for i in 0..keys.len() {
+        if i > 0 { out.push_byte(44) }
+        out.push_str(keys[i])
+    }
+}
+
+fn playlist_uri(machine: str, keys: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("server://")
+    out.push_str(machine)
+    out.push_str("/com.plexapp.plugins.library")
+    append_metadata_path(mut out, keys.view_of())
+    out.into_str_lossy()
+}
+
+fn playlist_path(machine: str, title: str, keys: Vec<str>) -> str {
+    let uri = playlist_uri(machine, keys)
+    let out = std.bytes.Bytes.new()
+    out.push_str("/playlists?type=audio&smart=0&title=")
+    append_encoded(mut out, title)
+    out.push_str("&uri=")
+    append_encoded(mut out, uri)
+    out.into_str_lossy()
+}
+
+fn classify_status(status: i64) -> u8 {
+    if status >= 200 && status < 300 { return STATUS_OK }
+    if status == 401 || status == 403 { return STATUS_DENIED }
+    if status >= 400 && status < 500 && status != 408 { return STATUS_REJECTED }
+    STATUS_UNCERTAIN
+}
+
+fn false_flag(v: std.json.Value) -> bool {
+    match v {
+        .Bool { value } => !value,
+        .Number { value } => value.text == "0",
+        .Str { value } => value == "0" || value == "false" || value == "False",
+        _ => false,
+    }
+}
+
+fn exact_string(v: std.json.Value, expected: str) -> bool {
+    match v {
+        .Str { value } => value == expected,
+        _ => false,
+    }
+}
+
+fn key_text(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        _ => "",
+    }
+}
+
+fn verify_tracks(body: [u8], keys: [str], section: str) -> bool {
+    let page = try { std.json.decode_bytes<PlaylistTrackResponse>(body)?.MediaContainer } catch {
+        std.json.Bad { .. } => return false,
+    }
+    if page.Metadata.len() != keys.len() { return false }
+    let remaining = Set.new<str>()
+    for key in keys { let _ = remaining.insert(key.clone()) }
+    let in_section = key_text(page.librarySectionID) == section
+    for row in page.Metadata {
+        if !exact_string(row.type, "track") { return false }
+        if row.librarySectionID is .Null {
+            if !in_section { return false }
+        } else if key_text(row.librarySectionID) != section { return false }
+        if !remaining.remove(key_text(row.ratingKey)) { return false }
+    }
+    remaining.is_empty()
+}
+
+fn verify_created(body: [u8], title: str, count: u64) -> Verification {
+    let response = try { std.json.decode_bytes<CreatedPlaylistResponse>(body)? } catch {
+        std.json.Bad { .. } => return .Malformed,
+    }
+    if response.MediaContainer.Metadata.len() != 1 { return .Malformed }
+    let item = response.MediaContainer.Metadata[0]
+    if !exact_string(item.type, "playlist") { return .Malformed }
+    if !exact_string(item.playlistType, "audio") { return .Malformed }
+    if !exact_string(item.title, title) { return .Malformed }
+    if !digits(key_text(item.ratingKey)) { return .Malformed }
+    if !false_flag(item.smart) { return .Malformed }
+    let actual = decimal(numeric_text(item.leafCount), MAX_ROWS) ?? return .Malformed
+    if actual != count { return .DifferentCount { actual } }
+    .Ok
+}
+
+fn reject(message: str, status: i64) -> i32 needs { PlexPlaylist } {
+    PlexPlaylist.fail(message, status)
+    0
+}
+
+fn reject_ids(e: IdsError) -> i32 needs { PlexPlaylist } {
+    match e {
+        .TooLarge => reject("Playlist request is too large.", -1),
+        .Malformed => reject("Invalid playlist track list.", -1),
+        .Empty => reject("Playlist must contain at least one song.", -1),
+        .TooMany => reject("Playlist has too many songs.", -1),
+        .BadId => reject("Invalid track identifier.", -1),
+    }
+}
+
+fn preflight(keys: Vec<str>, section: str) -> bool needs { PlexPlaylist, Plex } {
+    let seen = Set.new<str>()
+    let unique = Vec.new<str>()
+    for key in keys {
+        if seen.insert(key.clone()) { unique.push(key.clone()) }
+    }
+    let start = 0u64
+    while start < unique.len() {
+        let end = std.num.min(start + PREFLIGHT_BATCH, unique.len())
+        let batch = unique.view_of()[start..end]
+        let path = std.bytes.Bytes.new()
+        append_metadata_path(mut path, batch)
+        let status = PlexPlaylist.request(path.into_str_lossy(), false)
+        if classify_status(status) == STATUS_DENIED {
+            let _ = reject("Access denied (HTTP $status). Check profile permissions, PIN or login. The playlist was not created.", status)
+            return false
+        }
+        if status != 200 {
+            let _ = reject("Could not verify all songs in the selected Plex library. The playlist was not created.", status)
+            return false
+        }
+        let n = PlexPlaylist.response()
+        if n == 0 || !verify_tracks(receive(n), batch, section) {
+            let _ = reject("Some songs could not be verified in the selected Plex library. The playlist was not created.", status)
+            return false
+        }
+        start = end
+    }
+    true
+}
+
+fn create(req: PlaylistCreate) -> i32 needs { PlexPlaylist, Plex } {
+    if !valid_machine(req.machine) {
+        return reject("Invalid Plex server for playlist creation.", -1)
+    }
+    if !digits(req.section) {
+        return reject("Invalid Plex library for playlist creation.", -1)
+    }
+    match title_error(req.title) {
+        TITLE_REQUIRED => return reject("Playlist title is required.", -1),
+        TITLE_TOO_LONG => return reject("Playlist title is too long.", -1),
+        TITLE_CONTROL => return reject("Playlist title contains unsupported characters.", -1),
+        _ => {},
+    }
+    let ids = try { parse_ids(req.ids)? } catch { e => return reject_ids(e) }
+    let keys = Vec.new<str>()
+    for id in ids {
+        let n = PlexPlaylist.track(id)
+        if n == 0 { return reject("Invalid track identifier.", -1) }
+        let key = receive(n).into_str_lossy()
+        if !digits(key) || key.len() > 64 {
+            return reject("Invalid track identifier.", -1)
+        }
+        keys.push(move key)
+    }
+    let path = playlist_path(req.machine, req.title, keys)
+    if path.len() > MAX_REQUEST_PATH_BYTES {
+        return reject("Playlist request is too large.", -1)
+    }
+    if !preflight(keys, req.section) { return 0 }
+    let status = PlexPlaylist.request(path, true)
+    if classify_status(status) == STATUS_OK {
+        let n = PlexPlaylist.response()
+        if n == 0 {
+            return reject("Plex returned an invalid playlist response; the outcome is uncertain. The playlist may have been created. Check Plex before trying again.", status)
+        }
+        match verify_created(receive(n), req.title, ids.len()) {
+            .Ok => {
+                Plex.output(std.json.encode(PlaylistCreated { created: true }))
+                return 1
+            }
+            .DifferentCount { actual } => {
+                return reject("Plex created the playlist with a different track count ($actual instead of ${ids.len()}). Check Plex before trying again.", status)
+            }
+            .Malformed => {
+                return reject("Plex returned an invalid playlist response; the outcome is uncertain. The playlist may have been created. Check Plex before trying again.", status)
+            }
+        }
+    }
+    match classify_status(status) {
+        STATUS_DENIED => reject("Access denied (HTTP $status). Check profile permissions, PIN or login.", status),
+        STATUS_REJECTED => reject("Plex rejected the playlist request (HTTP $status). The playlist was not created.", status),
+        _ => {
+            if status == 0 {
+                reject("Plex playlist request outcome is uncertain: the server did not respond. The playlist may have been created. Check Plex before trying again.", 0)
+            } else if status >= 300 && status < 400 {
+                reject("Plex redirected the playlist request (HTTP $status). The outcome is uncertain. The playlist may have been created. Check Plex before trying again.", status)
+            } else {
+                reject("Plex playlist request outcome is uncertain (HTTP $status). The playlist may have been created. Check Plex before trying again.", status)
+            }
+        },
+    }
+}
+
+@export("plex_create_playlist")
+pub fn create_playlist(input: [u8]) -> i32 {
+    provide { PlexPlaylist, Plex } {
+        let req = try { std.json.decode_bytes<PlaylistCreate>(input)? } catch {
+            std.json.Bad { .. } => return reject("Invalid playlist request.", -1),
+        }
+        create(req)
+    }
+}

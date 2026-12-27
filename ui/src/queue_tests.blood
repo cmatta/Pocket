@@ -47,6 +47,7 @@ test "local playlists snapshot the remaining queue without selecting tracks for 
         d.core.position = 1
         desktop_action(mut d,"queue","")
         desktop_action(mut d,"queueNew","")
+        desktop_action(mut d,"queueDestination","local")
         desktop_action(mut d,"queueName","  Favourites  ")
         d.core.position = 2
         desktop_action(mut d,"queueSave","")
@@ -62,6 +63,7 @@ test "local playlists snapshot the remaining queue without selecting tracks for 
         assert d.core.queue == [0,1,0] && !d.drawer.lists
         desktop_action(mut d,"queueRemove","2")
         desktop_action(mut d,"queueNew","")
+        desktop_action(mut d,"queueDestination","local")
         desktop_action(mut d,"queueName","Favourites")
         desktop_action(mut d,"queueSave","")
         assert d.core.local_lists[0].ids.len() == 3
@@ -128,8 +130,13 @@ test "drawer drag, save and reopen use the presented rows" {
     desktop_action(mut d,"queueName","Road Trip")
     w.invalidate()
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-    w.input_with(mut d,.Down { x:1065.0,y:147.0 },desktop_draw,route_desktop)
-    w.input_with(mut d,.Up { x:1065.0,y:147.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Down { x:1026.0,y:100.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1026.0,y:100.0 },desktop_draw,route_desktop)
+    assert !d.drawer.to_plex
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1064.0,y:258.0 },desktop_draw,route_desktop)
     assert d.drawer.lists && d.core.local_lists[0].title == "Road Trip"
     desktop_action(mut d,"queueClear","")
     w.invalidate()
@@ -137,6 +144,69 @@ test "drawer drag, save and reopen use the presented rows" {
     w.input_with(mut d,.Down { x:897.0,y:84.0 },desktop_draw,route_desktop)
     w.input_with(mut d,.Up { x:897.0,y:84.0 },desktop_draw,route_desktop)
     assert d.core.queue == [0,2,3,1,4] && !d.drawer.lists
+}
+
+test "sidebar plus, name entry and Plex save use the presented controls" {
+    let d = preview_state()
+    d.session.live = true
+    d.core.queue = [0,1]
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:175.0,y:107.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:175.0,y:107.0 },desktop_draw,route_desktop)
+    assert d.drawer.open && d.drawer.naming && d.drawer.to_plex
+    d.drawer.slide = 1.0
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+    assert d.session.pending.is_empty()
+    w.input_with(mut d,.Down { x:852.0,y:172.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:852.0,y:172.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Commit { text:"Sunday Morning" },desktop_draw,route_desktop)
+    assert d.drawer.name == "Sunday Morning"
+    for _ in 0..2 {
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        w.input_with(mut d,.Down { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+    }
+    assert d.drawer.saving != 0 && d.session.pending.len() == 1
+}
+
+test "drawer copy to Plex prepares a draft until Save is clicked" {
+    let d = preview_state()
+    d.session.live = true
+    d.session.scope = "music"
+    d.core.queue = [0,1]
+    d.core.position = 0
+    desktop_action(mut d,"queue","")
+    desktop_action(mut d,"queueNew","")
+    desktop_action(mut d,"queueDestination","local")
+    desktop_action(mut d,"queueName","Favourites")
+    desktop_action(mut d,"queueSave","")
+    assert d.drawer.lists && d.core.local_lists.len() == 1 && d.session.pending.is_empty()
+    let saved = d.core.local_lists[0].ids.clone()
+    d.drawer.slide = 1.0
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1057.0,y:85.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1057.0,y:85.0 },desktop_draw,route_desktop)
+    assert d.drawer.naming && d.drawer.to_plex && d.drawer.name == "Favourites"
+    assert d.drawer.draft == saved && d.drawer.saving == 0 && d.session.pending.is_empty()
+    assert d.core.local_lists.len() == 1 && d.core.local_lists[0].ids == saved
+    // Clicking Save starts one Plex request; copying did not submit one.
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1064.0,y:258.0 },desktop_draw,route_desktop)
+    assert d.drawer.saving != 0 && d.session.pending.len() == 1
+    let .Send(_,.CreatePlaylist { title,ids }) = d.session.pending[0] else { assert false; return }
+    assert title == "Favourites" && ids == saved
+    assert d.core.local_lists.len() == 1
 }
 
 test "upward insertion line follows the scrolled queue and cancellation never commits" {

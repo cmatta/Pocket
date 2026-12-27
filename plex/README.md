@@ -138,8 +138,9 @@ Failures are remembered for the worker lifetime to avoid repeated prompts.
 
 Send one UTF-8 JSON object per line to stdin. Use a unique nonnegative integer
 `id` per outstanding request. `args` contains the CLI command followed by its
-arguments, all strings. Supported read commands are `scope`, `browse`,
-`members`, `thumbnail`, `cover`, `stream`, `listen` and `audio`.
+arguments, all strings. Supported commands are `scope`, `browse`,
+`members`, `thumbnail`, `cover`, `stream`, `listen` and `audio`, plus the
+worker-only write command `createPlaylist` described below.
 Use a separate destination for each concurrent file transfer.
 
 Failed network requests include a numeric `requestStatus` alongside `error`.
@@ -173,6 +174,43 @@ job ID, `play` (0 or 1) and `seek` (0 to leave position alone, otherwise
 milliseconds plus one). `ended` advances the queue. `fallback` requests a
 temporary original through `listen` for local playback. The separate `audio`
 command retains the stricter Part.size check for transfers.
+
+`["createPlaylist", TITLE, IDS_JSON]` creates one Plex audio playlist in the
+selected profile, server and library. `IDS_JSON` is a JSON string containing
+an array of opaque scoped track IDs. Before any write, the worker validates a
+nonempty, non-whitespace title of at most 255 characters without control
+characters, and a nonempty JSON array of at most 10,000 nonempty scoped IDs
+(at most 2,048 bytes each, 4 MiB total JSON) with the selected scope and numeric
+Plex rating keys. It verifies each distinct key with authenticated
+`GET /library/metadata/<comma-separated keys>` requests on the selected
+origin. The reads use batches of up to 50 keys and share a 15-second budget.
+Every key must be returned as a track in the selected section, using
+`librarySectionID` on the track or falling back to the container when the
+track omits it. Any read failure or unverified track stops creation before
+the POST. The playlist preserves the original order and duplicates. The POST
+path is limited to 65,536 bytes.
+
+One POST is sent only to the already selected server origin:
+`/playlists?type=audio&smart=0&title=…&uri=…`, with `title` and the
+`server://<machineIdentifier>/com.plexapp.plugins.library/library/metadata/<comma-separated rating keys>`
+URI percent-encoded. Playlist writes never race, retry, fall back to another
+endpoint, replay or follow redirects. Success is reported as
+`{"created":true}` only after a 2xx response confirms
+`MediaContainer.Metadata[0]` has the requested title as a string, `type`
+`playlist`, `playlistType` `audio`, a false `smart` flag, a `ratingKey`
+expressed as a number or decimal string, and a `leafCount` equal to the
+requested track count. A different count is an error
+saying Plex created the playlist with a different track count and to check
+Plex before trying again.
+
+Local validation errors omit `requestStatus`. Verification errors report the
+read status and that no playlist was created. POST failures include the status: 401/403
+report access denied, other 4xx responses report that the playlist was not
+created, and 0, 408, redirects, 5xx responses and invalid 2xx responses report
+an uncertain outcome that may have created the playlist, so check Plex rather
+than retrying blindly. `createPlaylist` is rejected outside a worker. If the
+session changes or a launched write is cancelled after the request may have
+been sent, the reply also preserves that the playlist may have been created.
 
 Cancellation is best effort. It can race a completed request or file write.
 It produces no separate acknowledgement; unknown IDs are ignored. Requests

@@ -319,7 +319,16 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         assert d.deck.playing && !d.deck.looping
         desktop_action(mut d,"repeat","")
         desktop_action(mut d,"pause","")
+    } else if stage == 7 {
+        assert !d.deck.playing && d.deck.elapsed > 0
+        desktop_action(mut d,"playlistShortcut","")
+        assert d.drawer.naming && d.drawer.to_plex && d.drawer.draft.len() == 1
+        desktop_action(mut d,"queueName","Morning & Evening")
+        desktop_action(mut d,"queueSave","")
+        assert d.drawer.saving != 0
     } else {
+        if d.drawer.saving != 0 { return false }
+        assert d.drawer.error.is_empty() && !d.drawer.naming && d.core.local_lists.is_empty()
         assert !d.deck.playing && d.deck.elapsed > 0
         assert d.core.chosen.len() == 1 && !d.session.dirty
         return true

@@ -1,0 +1,265 @@
+namespace pocket
+
+fn playlist_shortcut_detail(kind:str, id:str, title:str) -> Desktop {
+    let d = remote_fixture()
+    d.session.live = true
+    let section = if kind == "playlist" { "Playlists" } else { "Albums" }
+    remote_action(mut d,"section",section)
+    remote_answer(mut d,1,[Node { kind:kind.clone(),id:id.clone(),title:title.clone() }],[])
+    remote_action(mut d,"open","0")
+    let tracks = sample().tracks
+    remote_answer(mut d,3,[],[tracks[0].clone(),tracks[1].clone(),tracks[0].clone()])
+    assert d.model.detail && !d.model.grid
+    move d
+}
+
+fn playlist_shortcut_playlist() -> Desktop {
+    playlist_shortcut_detail("playlist","playlist-7","Road Trip")
+}
+
+test "sidebar playlist shortcut snapshots the remaining queue and never replaces a draft" {
+    let d = preview_state()
+    d.session.live = true
+    assert !playlist_shortcut_offered(d)
+    desktop_action(mut d,"playlistShortcut","")
+    assert d.drawer.open && !d.drawer.naming && d.drawer.draft.is_empty()
+    assert d.status == "Play a song or album to start a queue."
+    d.core.queue = [0,1,2,1]
+    d.core.position = 1
+    assert playlist_shortcut_offered(d)
+    desktop_action(mut d,"playlistShortcut","")
+    let tracks = d.core.lib.tracks
+    assert d.drawer.open && d.drawer.naming && d.drawer.name.is_empty()
+    assert d.drawer.draft == [tracks[1].id.clone(),tracks[2].id.clone(),tracks[1].id.clone()]
+    assert d.drawer.to_plex && d.drawer.error.is_empty()
+    desktop_action(mut d,"queueName","Kept")
+    desktop_action(mut d,"playlistShortcut","")
+    assert d.drawer.name == "Kept" && d.drawer.draft.len() == 3
+    assert d.status.contains("existing") || d.status.contains("current playlist")
+    d.pod.active = true
+    assert !playlist_shortcut_offered(d)
+    d.pod.active = false
+    d.drawer.saving = 9
+    assert !playlist_shortcut_offered(d)
+    d.drawer.saving = 0
+    d.session.live = false
+    assert !playlist_shortcut_offered(d)
+}
+
+test "sidebar playlist shortcut ignores invalid or ineligible states" {
+    let d = preview_state()
+    d.session.live = true
+    d.core.queue = [0,1]
+    d.core.position = 3
+    assert !playlist_shortcut_offered(d)
+    desktop_action(mut d,"playlistShortcut","")
+    assert d.drawer.open && !d.drawer.naming && d.status == "Play a song or album to start a queue."
+    desktop_action(mut d,"queueBack","")
+    desktop_action(mut d,"login","")
+    assert d.signin.active && d.signin.stage is .Confirm
+    d.core.position = 0
+    assert !playlist_shortcut_offered(d)
+    desktop_action(mut d,"playlistShortcut","")
+    assert !d.drawer.open
+}
+
+test "Duplicate on My Mac requests members asynchronously and pre-fills a local draft" {
+    let d = playlist_shortcut_playlist()
+    assert playlist_duplicate_offered(d)
+    let queue = d.core.queue.clone()
+    let position = d.core.position
+    let title = d.model.header.title.clone()
+    let pending = d.session.pending.len()
+    desktop_action(mut d,"playlistDuplicate","")
+    assert d.playlist_job != 0 && d.playlist_title == title
+    assert d.session.pending.len() == pending+1
+    assert d.session.pending[pending] is .Send(_,.Members { .. })
+    assert d.core.queue == queue && d.core.position == position
+    assert d.status == "Loading playlist…"
+    assert !playlist_shortcut_offered(d) && !playlist_duplicate_offered(d)
+    let job = d.playlist_job
+    let tracks = sample().tracks.clone()
+    let line = std.json.encode(RemoteMembersReply { ok:true,
+        data:[tracks[2].clone(),tracks[0].clone(),tracks[2].clone()] })
+    assert playlist_shortcut_reply(mut d,job,line)
+    assert d.playlist_job == 0 && d.playlist_title.is_empty()
+    assert d.drawer.open && d.drawer.naming && d.drawer.name == title
+    assert !d.drawer.lists && !d.drawer.to_plex && d.drawer.error.is_empty()
+    assert d.drawer.saving == 0 && d.core.local_lists.is_empty() && !d.session.dirty
+    assert d.drawer.draft == [tracks[2].id.clone(),tracks[0].id.clone(),tracks[2].id.clone()]
+    assert d.core.queue == queue && d.core.position == position
+    // A replay of the completed job must not replace the user's edits.
+    desktop_action(mut d,"queueName","Renamed")
+    assert !playlist_shortcut_reply(mut d,job,line)
+    assert d.drawer.name == "Renamed" && d.drawer.draft.len() == 3
+    // Saving remains an explicit click and writes the local copy.
+    desktop_action(mut d,"queueSave","")
+    assert d.core.local_lists.len() == 1 && d.core.local_lists[0].title == "Renamed"
+    assert d.core.local_lists[0].ids == [tracks[2].id.clone(),tracks[0].id.clone(),tracks[2].id.clone()]
+    assert d.drawer.lists && !d.drawer.naming
+}
+
+test "duplicate replies reject stale failures and preserve an existing draft" {
+    let d = playlist_shortcut_playlist()
+    desktop_action(mut d,"playlistDuplicate","")
+    let first = d.playlist_job
+    let line = "{\"ok\":false,\"error\":\"Offline\"}"
+    assert !playlist_shortcut_reply(mut d,first-1,line)
+    assert d.playlist_job == first && d.status == "Loading playlist…"
+    assert playlist_shortcut_reply(mut d,first,line)
+    assert d.playlist_job == 0 && d.status == "Offline" && !d.drawer.naming
+    desktop_action(mut d,"playlistDuplicate","")
+    let second = d.playlist_job
+    assert second != 0 && second != first
+    assert !playlist_shortcut_reply(mut d,first,line)
+    assert d.playlist_job == second
+    d.drawer = QueueDrawer { open:true,naming:true,name:"Existing",draft:["song:keep"],error:"Old" }
+    let tracks = sample().tracks.clone()
+    let loaded = std.json.encode(RemoteMembersReply { ok:true,data:[tracks[0].clone()] })
+    assert playlist_shortcut_reply(mut d,second,loaded)
+    assert d.playlist_job == 0 && d.drawer.name == "Existing"
+    assert d.drawer.draft == ["song:keep"] && d.drawer.error == "Old"
+    assert d.status.contains("current playlist")
+}
+
+test "duplicate is offered only on live Plex playlist details" {
+    let d = playlist_shortcut_playlist()
+    assert playlist_duplicate_offered(d)
+    d.model.grid = true
+    assert !playlist_duplicate_offered(d)
+    d.model.grid = false
+    d.core.remote = .None
+    assert !playlist_duplicate_offered(d)
+    let album = playlist_shortcut_detail("album","album-1","Record")
+    assert !playlist_duplicate_offered(album)
+    let hidden = playlist_shortcut_playlist()
+    hidden.pod.active = true
+    assert !playlist_duplicate_offered(hidden)
+    hidden.pod.active = false
+    hidden.drawer.saving = 3
+    assert !playlist_duplicate_offered(hidden)
+    hidden.drawer.saving = 0
+    desktop_action(mut hidden,"logout","")
+    assert hidden.signin.active && hidden.signin.stage is .ConfirmLogout
+    assert !playlist_duplicate_offered(hidden)
+    let off = preview_state()
+    assert !playlist_duplicate_offered(off)
+}
+
+test "pending playlist jobs allow browsing but guard session and device transitions" {
+    let d = playlist_shortcut_playlist()
+    desktop_action(mut d,"playlistDuplicate","")
+    let job = d.playlist_job
+    assert job != 0
+    remote_action(mut d,"section","Albums")
+    remote_answer(mut d,0,[],[])
+    assert d.place.section == "Albums"
+    desktop_action(mut d,"section","Artists")
+    remote_answer(mut d,0,[],[])
+    assert d.place.section == "Artists"
+    desktop_action(mut d,"search","blue")
+    assert !d.session.query.is_none()
+    desktop_action(mut d,"refresh","")
+    assert d.place.section == "Artists"
+    d.status = ""
+    desktop_action(mut d,"podOpen","")
+    assert !d.pod.enter && d.status == "Wait for Plex to finish loading the playlist."
+    desktop_action(mut d,"demo","")
+    assert !d.session.connect && d.status == "Wait for Plex to finish loading the playlist."
+    desktop_action(mut d,"login","")
+    assert !d.signin.active && d.status == "Wait for Plex to finish loading the playlist."
+    desktop_action(mut d,"logout","")
+    assert !d.signin.active && d.status == "Wait for Plex to finish loading the playlist."
+    desktop_action(mut d,"playlistDuplicate","")
+    assert d.playlist_job == job
+}
+
+test "pending Plex saves block logout and device entry while preserving parked state" {
+    let d = playlist_shortcut_playlist()
+    d.drawer.saving = 77
+    d.pod.enter = true
+    desktop_action(mut d,"section","Albums")
+    remote_answer(mut d,0,[],[])
+    assert d.place.section == "Albums"
+    desktop_action(mut d,"search","other")
+    assert !d.session.query.is_none()
+    desktop_action(mut d,"podOpen","")
+    assert d.pod.enter && d.status == "Wait for Plex to finish saving the playlist."
+    desktop_action(mut d,"logout","")
+    assert !d.signin.active && !account_open(d)
+    assert d.status == "Wait for Plex to finish saving the playlist."
+    desktop_action(mut d,"demo","")
+    assert !d.session.disconnect && d.pod.enter
+    desktop_action(mut d,"connect","")
+    assert !d.session.connect && d.pod.enter
+    desktop_action(mut d,"playlistDuplicate","")
+    assert d.playlist_job == 0 && d.status == "Wait for Plex to finish saving the playlist."
+}
+
+test "pending Plex saves block confirmation but allow dismissal of the sign-out modal" {
+    let d = playlist_shortcut_playlist()
+    desktop_action(mut d,"logout","")
+    assert d.signin.active && d.signin.stage is .ConfirmLogout
+    d.drawer.saving = 77
+    desktop_action(mut d,"logoutConfirm","")
+    assert d.signin.active && d.signin.stage is .ConfirmLogout && !d.session.disconnect
+    assert d.status == "Wait for Plex to finish saving the playlist."
+    desktop_action(mut d,"signinCancel","")
+    assert !d.signin.active && !account_open(d) && d.drawer.saving == 77
+}
+
+fn playlist_create_on_root() -> Desktop {
+    let d = remote_fixture()
+    d.session.live = true
+    desktop_action(mut d,"section","Playlists")
+    remote_answer(mut d,1,[Node { kind:"playlist",id:"old",title:"Old Mix" }],[])
+    let tracks = sample().tracks
+    let queue = remember(mut d.core,[tracks[0].clone()])
+    d.core.queue = move queue
+    desktop_action(mut d,"playlistShortcut","")
+    desktop_action(mut d,"queueName","New Mix")
+    desktop_action(mut d,"queueSave","")
+    assert d.drawer.saving != 0
+    move d
+}
+
+test "successful Plex creation refreshes the active Playlists root" {
+    provide { std.sys.MemFs } {
+        let d = playlist_create_on_root()
+        let id = d.drawer.saving
+        let pending = d.session.pending.len()
+        assert d.place.section == "Playlists" && d.model.grid && !d.model.detail
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"created\":true}}","/home")
+        assert d.drawer.saving == 0 && d.remote.loading != 0
+        assert d.session.pending.len() == pending+1
+        let .Send(refresh,.Browse { kind,parent,offset,.. }) = d.session.pending[pending] else {
+            assert false
+            return
+        }
+        assert refresh == d.remote.loading && kind == "playlists" && parent.is_empty() && offset == 0
+        remote_answer(mut d,2,[Node { kind:"playlist",id:"old",title:"Old Mix" },
+            Node { kind:"playlist",id:"new",title:"New Mix" }],[])
+        assert d.place.section == "Playlists" && !d.model.detail
+        assert d.model.total == 2 && d.model.rows[1].title == "New Mix"
+    }
+}
+
+test "successful Plex creation preserves navigation away from the Playlists root" {
+    provide { std.sys.MemFs } {
+        let d = playlist_create_on_root()
+        let id = d.drawer.saving
+        desktop_action(mut d,"section","Artists")
+        let navigation = d.remote.loading
+        let pending = d.session.pending.len()
+        assert navigation != 0 && d.place.section == "Playlists"
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"created\":true}}","/home")
+        assert d.drawer.saving == 0 && d.remote.loading == navigation
+        assert d.session.pending.len() == pending
+        remote_answer(mut d,1,[Node { kind:"artist",id:"artist",title:"Artist" }],[])
+        assert d.place.section == "Artists" && d.model.rows[0].title == "Artist"
+        desktop_action(mut d,"section","Playlists")
+        assert d.remote.loading != 0
+        remote_answer(mut d,1,[Node { kind:"playlist",id:"new",title:"New Mix" }],[])
+        assert d.place.section == "Playlists" && d.model.rows[0].title == "New Mix"
+    }
+}

@@ -1,0 +1,66 @@
+namespace pocket
+
+@derive(std.Json, Copy)
+struct PlaylistCreated { created:bool = false }
+
+@derive(std.Json)
+struct PlaylistSaveReply {
+    id:u64 = 0, ok:bool = false, error:str = "", needsApproval:bool = false,
+    requestStatus:i64 = -999, data:Option<PlaylistCreated> = .None
+}
+
+fn playlist_submit(mut d:Desktop, move title:str) {
+    if !d.session.live || d.pod.active || d.drawer.saving != 0 { return }
+    if d.session.next == 0 {
+        d.drawer.error = "Could not create the playlist on Plex. Try again."
+        return
+    }
+    let ids = d.drawer.draft.clone()
+    d.drawer.error = ""
+    d.drawer.saving = request(mut d,.CreatePlaylist { title:move title, ids:move ids })
+}
+
+fn playlist_save_failure(reply:PlaylistSaveReply) -> str {
+    if !reply.error.is_empty() { return reply.error.clone() }
+    if reply.needsApproval || (reply.requestStatus >= 400 && reply.requestStatus < 500) {
+        return "Plex denied creating the playlist."
+    }
+    if reply.requestStatus == -3 { return "Could not save the playlist on Plex." }
+    "Plex could not create the playlist."
+}
+
+fn playlist_save_done(mut d:Desktop) {
+    d.drawer.error = ""
+    d.drawer.naming = false
+    d.drawer.name = ""
+    d.drawer.draft.clear()
+    d.drawer.remove = .None
+    d.drawer.drag = .None
+    d.drawer.y = 0.0
+    d.core.save_to_plex = true
+    collection_changed(mut d)
+    d.status = "Playlist saved to Plex."
+    remote_playlists_created(mut d)
+}
+
+fn playlist_save_reply(mut d:Desktop,id:u64,line:str) -> bool {
+    if id == 0 || d.drawer.saving == 0 || id != d.drawer.saving { return false }
+    d.drawer.saving = 0
+    if !d.drawer.open { d.status = "Check the playlist in Queue." }
+    let reply = try { std.json.decode<PlaylistSaveReply>(line)? } catch {
+        std.json.Bad { .. } => {
+            d.drawer.error = "Plex returned an unreadable response. Check Plex before trying again."
+            return true
+        }
+    }
+    if !reply.ok {
+        d.drawer.error = playlist_save_failure(reply)
+        return true
+    }
+    if reply.data is .Some(created) && created.created {
+        playlist_save_done(mut d)
+    } else {
+        d.drawer.error = "Plex may not have created the playlist. Check Plex before trying again."
+    }
+    true
+}

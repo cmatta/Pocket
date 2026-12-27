@@ -1,0 +1,237 @@
+namespace pocket
+
+test "a hidden playlist draft survives a failed write and can be saved locally" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.live = true
+        d.core.queue = [0,1,0]
+        desktop_action(mut d,"playlistShortcut","")
+        desktop_action(mut d,"queueName","Trip")
+        desktop_action(mut d,"queueSave","")
+        let id = d.drawer.saving
+        desktop_action(mut d,"queue","")
+        assert !d.drawer.open && id != 0
+        receive_line(mut d,"{\"id\":$id,\"ok\":false,\"error\":\"Denied\"}","/home")
+        desktop_action(mut d,"queue","")
+        assert d.drawer.open && d.drawer.naming && d.drawer.name == "Trip" && d.drawer.error == "Denied"
+        desktop_action(mut d,"queueDestination","local")
+        assert d.drawer.error.is_empty()
+        desktop_action(mut d,"queueSave","")
+        assert d.core.local_lists[0].ids.len() == 3 && d.session.pending.len() == 1
+        assert d.core.queue == [0,1,0] && d.core.chosen.is_empty()
+    }
+}
+
+test "disconnect during a playlist write warns about possible creation" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.live = true
+        d.drawer.saving = 3
+        receive_line(mut d,"","/home")
+        assert d.session.disconnect && d.session.message.contains("Check Plex")
+        assert d.session.pending.is_empty()
+    }
+}
+
+test "playlist save defaults to Plex and persists local destination" {
+    provide { std.sys.MemFs } {
+        let base = initial()
+        assert base.save_to_plex
+        let drawer = QueueDrawer {}
+        assert drawer.saving == 0 && drawer.error.is_empty()
+        let d = preview_state()
+        assert d.core.save_to_plex
+        d.session.live = true
+        d.session.scope = "music"
+        d.core.queue = [0,1]
+        desktop_action(mut d,"queue","")
+        desktop_action(mut d,"queueNew","")
+        assert d.drawer.naming && d.drawer.to_plex && d.drawer.draft.len() == 2
+        desktop_action(mut d,"queueDestination","local")
+        assert !d.drawer.to_plex
+        desktop_action(mut d,"queueName","  Local Mix  ")
+        desktop_action(mut d,"queueSave","")
+        assert d.core.local_lists.len() == 1 && d.core.local_lists[0].title == "Local Mix"
+        assert !d.core.save_to_plex && d.session.dirty
+        assert d.drawer.saving == 0 && d.session.pending.is_empty()
+        save_pending(mut d,"/home")
+        let restored = initial()
+        restore_collection(mut restored,"/home","music")?
+        assert !restored.save_to_plex && restored.local_lists.len() == 1
+        // Collections written before the destination preference default to Plex.
+        std.sys.write_text(collection_path("/home","legacy"),"{\"ids\":[],\"tracks\":[]}")?
+        let legacy = initial()
+        restore_collection(mut legacy,"/home","legacy")?
+        assert legacy.save_to_plex
+    }
+}
+
+test "create playlist worker request serializes title and ordered scoped ids" {
+    let args = worker_args(.CreatePlaylist {
+        title:"Road & Trip + é 🎷",
+        ids:["scope-a","scope-a","scope-b"]
+    },"/scratch")
+    assert args.len() == 3 && args[0] == "createPlaylist"
+    assert args[1] == "Road & Trip + é 🎷"
+    let ids = std.json.decode<Vec<str>>(args[2])?
+    assert ids == ["scope-a","scope-a","scope-b"]
+}
+
+test "Plex save snapshots the remaining queue and blocks duplicate submits" {
+    let d = preview_state()
+    d.session.live = true
+    d.session.scope = "music"
+    d.core.queue = [0,1,2,1,3]
+    d.core.position = 1
+    let t1 = d.core.lib.tracks[1].id.clone()
+    let t2 = d.core.lib.tracks[2].id.clone()
+    let t3 = d.core.lib.tracks[3].id.clone()
+    desktop_action(mut d,"queue","")
+    desktop_action(mut d,"queueNew","")
+    assert d.drawer.naming && d.drawer.to_plex && d.drawer.saving == 0 && d.drawer.error.is_empty()
+    assert d.drawer.draft == [t1.clone(),t2.clone(),t1.clone(),t3.clone()]
+    desktop_action(mut d,"queueDestination","local")
+    assert !d.drawer.to_plex
+    desktop_action(mut d,"queueDestination","plex")
+    assert d.drawer.to_plex
+    desktop_action(mut d,"queueName","  Road & Trip + é 🎷  ")
+    desktop_action(mut d,"queueSave","")
+    assert d.drawer.saving != 0 && d.session.pending.len() == 1
+    let id = d.drawer.saving
+    assert d.core.local_lists.is_empty() && !d.session.dirty
+    let .Send(sent_id,.CreatePlaylist { title,ids }) = d.session.pending[0] else { assert false; return }
+    assert sent_id == id && title == "Road & Trip + é 🎷"
+    assert ids == [t1.clone(),t2.clone(),t1.clone(),t3.clone()]
+    // A second submit, destination change, rename, new draft or Back cannot
+    // disturb the one non-idempotent write already in flight.
+    desktop_action(mut d,"queueSave","")
+    desktop_action(mut d,"queueDestination","local")
+    desktop_action(mut d,"queueName","Changed")
+    desktop_action(mut d,"queueNew","")
+    desktop_action(mut d,"queueBack","")
+    assert d.drawer.saving == id && d.drawer.to_plex && d.drawer.naming
+    assert d.drawer.name == "  Road & Trip + é 🎷  "
+    assert d.session.pending.len() == 1 && d.session.live
+}
+
+test "Plex save failures keep the draft and ignore stale replies" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.live = true
+        d.session.scope = "music"
+        d.core.queue = [0,1,2]
+        d.core.position = 0
+        d.core.save_to_plex = false
+        desktop_action(mut d,"queue","")
+        desktop_action(mut d,"queueNew","")
+        assert !d.drawer.to_plex
+        desktop_action(mut d,"queueDestination","plex")
+        desktop_action(mut d,"queueName","Mix")
+        desktop_action(mut d,"queueSave","")
+        let first = d.drawer.saving
+        assert first != 0 && d.session.pending.len() == 1
+        receive_line(mut d,
+            "{\"id\":$first,\"ok\":false,\"error\":\"Access denied (HTTP 403). Check profile permissions, PIN or login.\",\"requestStatus\":403}",
+            "/home")
+        assert d.drawer.saving == 0 && d.drawer.naming && d.drawer.name == "Mix"
+        assert d.drawer.draft.len() == 3 && !d.session.dirty && d.core.local_lists.is_empty()
+        assert d.drawer.error == "Access denied (HTTP 403). Check profile permissions, PIN or login."
+        assert !d.core.save_to_plex
+        desktop_action(mut d,"queueSave","")
+        let second = d.drawer.saving
+        assert second != 0 && second != first && d.drawer.error.is_empty()
+        assert d.session.pending.len() == 2
+        // A late success for the failed request must not clear the retry.
+        receive_line(mut d,"{\"id\":$first,\"ok\":true,\"data\":{\"created\":true}}","/home")
+        receive_line(mut d,"{\"id\":$first,\"ok\":false,\"error\":\"Old error.\"}","/home")
+        assert d.drawer.saving == second && d.drawer.naming && d.drawer.draft.len() == 3
+        assert d.drawer.error.is_empty() && !d.session.dirty && !d.core.save_to_plex
+        // An ambiguous worker result is not treated as complete success.
+        receive_line(mut d,"{\"id\":$second,\"ok\":true,\"data\":{\"created\":false}}","/home")
+        assert d.drawer.saving == 0 && d.drawer.naming && d.drawer.draft.len() == 3
+        assert d.drawer.error == "Plex may not have created the playlist. Check Plex before trying again."
+        assert !d.session.dirty && !d.core.save_to_plex
+        desktop_action(mut d,"queueSave","")
+        let third = d.drawer.saving
+        receive_line(mut d,"{\"id\":$third,\"ok\":true,\"data\":\"bad\"}","/home")
+        assert d.drawer.saving == 0 && d.drawer.naming && d.drawer.draft.len() == 3
+        assert d.drawer.error == "Plex returned an unreadable response. Check Plex before trying again."
+        desktop_action(mut d,"queueSave","")
+        let fourth = d.drawer.saving
+        receive_line(mut d,"{\"id\":$fourth,\"ok\":false,\"needsApproval\":true}","/home")
+        assert d.drawer.saving == 0 && d.drawer.naming && d.drawer.draft.len() == 3
+        assert d.drawer.error == "Plex denied creating the playlist."
+        desktop_action(mut d,"queueSave","")
+        let fifth = d.drawer.saving
+        receive_line(mut d,"{\"id\":$fifth,\"ok\":true,\"data\":{\"created\":true}}","/home")
+        assert d.drawer.saving == 0 && d.drawer.error.is_empty()
+        assert !d.drawer.naming && d.drawer.name.is_empty() && d.drawer.draft.is_empty()
+        assert d.session.dirty && d.core.save_to_plex
+        // A reply arriving after completion must not reopen or dirty the drawer.
+        receive_line(mut d,"{\"id\":$fourth,\"ok\":false,\"error\":\"Late.\"}","/home")
+        assert d.drawer.error.is_empty() && !d.drawer.naming && d.session.dirty
+    }
+}
+
+test "successful Plex save clears the draft and persists Plex as destination" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.live = true
+        d.session.scope = "music"
+        d.core.queue = [0,1,2]
+        d.core.position = 0
+        d.core.save_to_plex = false
+        desktop_action(mut d,"queue","")
+        desktop_action(mut d,"queueNew","")
+        assert !d.drawer.to_plex
+        desktop_action(mut d,"queueDestination","plex")
+        desktop_action(mut d,"queueName","Plex Mix")
+        desktop_action(mut d,"queueSave","")
+        let id = d.drawer.saving
+        assert id != 0 && d.drawer.to_plex
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"created\":true}}","/home")
+        assert d.drawer.saving == 0 && d.drawer.error.is_empty()
+        assert !d.drawer.naming && d.drawer.name.is_empty() && d.drawer.draft.is_empty()
+        assert d.drawer.to_plex && d.core.save_to_plex && d.session.dirty
+        assert d.core.local_lists.is_empty() && d.session.pending.len() == 1
+        save_pending(mut d,"/home")
+        let restored = initial()
+        restore_collection(mut restored,"/home","music")?
+        assert restored.save_to_plex && restored.local_lists.is_empty()
+    }
+}
+
+test "local playlist index prepares a Plex draft and defaults new saves to local" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.live = true
+        d.session.scope = "music"
+        d.core.queue = [0,1,2,1]
+        d.core.position = 0
+        desktop_action(mut d,"queue","")
+        desktop_action(mut d,"queueNew","")
+        desktop_action(mut d,"queueDestination","local")
+        desktop_action(mut d,"queueName","Favourites")
+        desktop_action(mut d,"queueSave","")
+        assert d.core.local_lists.len() == 1 && d.core.local_lists[0].ids.len() == 4
+        let expected = d.core.local_lists[0].ids.clone()
+        desktop_action(mut d,"queueNew","")
+        assert d.drawer.naming && !d.drawer.to_plex
+        desktop_action(mut d,"queueBack","")
+        desktop_action(mut d,"queueCopyPlex","0")
+        assert d.drawer.naming && d.drawer.to_plex && d.drawer.name == "Favourites"
+        assert d.drawer.draft == expected && d.drawer.error.is_empty()
+        assert d.core.local_lists.len() == 1 && !d.core.save_to_plex
+        desktop_action(mut d,"queueCopyPlex","1")
+        assert d.drawer.name == "Favourites" && d.drawer.draft == expected
+        desktop_action(mut d,"queueSave","")
+        assert d.drawer.saving != 0 && d.core.local_lists.len() == 1 && !d.core.save_to_plex
+        let id = d.drawer.saving
+        let .Send(_,.CreatePlaylist { title,ids }) = d.session.pending[d.session.pending.len()-1] else { assert false; return }
+        assert title == "Favourites" && ids == expected
+        desktop_action(mut d,"queueCopyPlex","0")
+        receive_line(mut d,"{\"id\":$id,\"ok\":true,\"data\":{\"created\":true}}","/home")
+        assert d.drawer.saving == 0 && !d.drawer.naming && d.drawer.error.is_empty()
+        assert d.core.save_to_plex && d.core.local_lists.len() == 1
+    }
+}

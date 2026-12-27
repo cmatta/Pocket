@@ -15,12 +15,12 @@ VERSION = "0.0.22"
 BOUNDARIES = {
     ".": ("pocket", "toggle screen accept_page grid_target advance save preview handle"),
     "ui": ("pocket", "desktop_draw desktop_action search_action search_tick search_reply remote_action remote_viewport request "
-           "worker_args send_pending connect_worker signin_step save_collection restore_collection close_ready "
+           "worker_args playlist_submit playlist_save_reply send_pending connect_worker signin_step save_collection restore_collection close_ready "
            "pixel_average read_pixels cover_step playback_tick playback_step start_decoder decoder_step device_notice watch_devices "
            "pod_install pod_review pod_action pod_start pod_step preload_step prepare_additions stage_batch stage_step stage_drained "
            "copy_step background_step checkpoint_copy "
            "pause_copy restore_copy prepare_desktop run_desktop"),
-    "plex": ("plexcatalog", "open_account switch_profile page_request image_url fetch_page"),
+    "plex": ("plexcatalog", "open_account switch_profile page_request image_url fetch_page create"),
     "audio": ("trackaudio", "audio_digest cached cover run convert"),
     "device": ("ipodsync", "validate database_hash identity video_model stage_file stage_audio stage_batch receive discard_stream recover publish sync"),
 }
@@ -97,6 +97,8 @@ def inspect(directory, namespace, names):
                            "service_wiring", "DeckAudio")
             expect_cap_refusal(folder)
         if directory == "plex":
+            expect_refusal(folder, namespace, "fn denied(req:PlaylistCreate) needs { Plex } "
+                           '{ let _ = create(req) }', "service_wiring", "PlexPlaylist")
             expect_refusal(folder, namespace, "fn denied() fails { std.json.Bad } "
                            '{ let _ = fetch_page("/test",0,1,false)? }', "service_wiring", "Plex")
         if directory == "device":
@@ -116,10 +118,11 @@ def main():
     report = f"""# Pocket effect boundaries · Blood {VERSION}
 
 Run `python3 tests/effects.py` to check the five packages and compare these
-signatures with `blood show --sig`. Seven deliberately invalid callers must be
+signatures with `blood show --sig`. Eight deliberately invalid callers must be
 rejected: collection and device writes without filesystem authority, an
 undeclared save error, worker startup without process authority, and calls
-without the required playback or Plex services. The seventh probe adds
+without the required playback or Plex services. One probe checks that the
+Plex catalog service alone cannot create a playlist. Another adds
 standard error output to the UI entry point. Even though it provides
 `std.sys.Host`, its package ceiling excludes `.Stdio`. These checks only compile
 the callers. After an intentional change, regenerate with

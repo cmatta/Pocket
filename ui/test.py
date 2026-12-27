@@ -36,6 +36,8 @@ def routes(sample="silence.flac"):
     part = fixtures["part"].replace(".flac", Path(sample).suffix)
     row = dict(fixtures["track"], Media=[dict(Part=[dict(key=part)])])
     table[f"GET {server}/library/metadata/12 access"] = dict(MediaContainer=dict(Metadata=[row]))
+    title = "Morning & Evening"
+    table.update(fixtures["playlist_routes"](title, ["12"], fixtures["playlist_metadata"](title, 1)))
     table[f"GET {server}{part} access"] = media(sample)
     table[f"GET {server}{part}?stripTags=0 access"] = table[f"GET {server}{part} access"]
     table[f"GET {server}{fixtures['art']} access"] = media("art.jpg")
@@ -316,4 +318,4 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
         output.truncate(64 * 1024 * 1024 + 1)
     subprocess.run([binary], env=denied, check=True, timeout=30)
     assert collection.stat().st_size == 64 * 1024 * 1024 + 1
-    print("Blood window passed: Plex, artwork, silent playback, collection, approval, cancellation and unsafe files.")
+    print("Blood window passed: Plex, playlist creation, artwork, silent playback, collection, approval, cancellation and unsafe files.")

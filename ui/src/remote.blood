@@ -22,7 +22,8 @@ struct Remote {
     offsets:Vec<u64> = [0], failed:Vec<u64> = [],
     loading:u64 = 0, destination:Option<Destination> = .None,
     offset:u64 = 0, visible:u64 = 0,
-    members:u64 = 0, group:str = "", play_job:u64 = 0, play_group:str = "", shuffle:bool = false
+    members:u64 = 0, group:str = "", play_job:u64 = 0, play_group:str = "", shuffle:bool = false,
+    playlists_stale:bool = false
 }
 
 fn remote_render(mut d:Desktop) {
@@ -53,6 +54,10 @@ fn remote_stop_page(mut d:Desktop) {
 
 fn remote_save(mut d:Desktop, push:bool) {
     if d.core.remote.take() is .Some(p) {
+        // A stale Playlists root is never reusable as a cached section.
+        if !push && d.core.section == "Playlists" && d.remote.playlists_stale && p.header.id.is_empty() {
+            return
+        }
         let view = RemoteView { page:move p, indices:std.mem.take(mut d.core.results),
             offsets:std.mem.take(mut d.remote.offsets), y:d.place.y }
         if push { d.remote.history.push(move view) }
@@ -64,6 +69,12 @@ fn remote_save(mut d:Desktop, push:bool) {
 }
 
 fn remote_restore(mut d:Desktop, move snapshot:RemoteView) {
+    if d.remote.playlists_stale && snapshot.page.section == "Playlists" && snapshot.page.header.id.is_empty() {
+        let query = snapshot.page.query.clone()
+        let depth = d.remote.history.len()
+        remote_load(mut d,Destination { section:"Playlists",query:move query,depth:depth })
+        return
+    }
     remote_stop_page(mut d)
     d.remote.offsets = move snapshot.offsets
     d.remote.failed = []
@@ -91,6 +102,7 @@ fn remote_args(section:str, query:str, header:Node, page:u64, sparse:u64) -> Wor
 }
 
 fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) {
+    let fresh_playlists = dest.section == "Playlists" && dest.header.id.is_empty()
     if dest.section != d.core.section { remote_save(mut d,false) }
     if dest.depth == 0 { d.remote.history = [] }
     else if dest.depth > d.remote.history.len() { remote_save(mut d,true) }
@@ -101,6 +113,7 @@ fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) 
     let back = if dest.depth > 1 { "Albums" } else { dest.section.clone() }
     accept_page(mut d.core,Browse { section:move dest.section, query:move dest.query, header:move dest.header,
         page:dest.page, grid:cards, total:chunk.total, rows:move chunk.rows, tracks:move chunk.tracks, back:move back })
+    if fresh_playlists { d.remote.playlists_stale = false }
     d.selected = ""
     d.status = ""
     remote_render(mut d)
@@ -301,6 +314,27 @@ fn remote_error(line:str) -> str {
         std.json.Bad { .. } => return "Plex returned an unreadable response."
     }
     move failure.error
+}
+
+// A new Plex playlist invalidates cached Playlists views. Reload only when the
+// user is still on that root list so a late reply never steals navigation.
+fn remote_playlists_created(mut d:Desktop) {
+    d.remote.playlists_stale = true
+    let _ = d.remote.saved.remove("Playlists")
+    if !d.session.live || d.pod.active || d.signin.active || d.session.disconnect ||
+       !d.find.query.is_empty() || showing_results(d.find) || d.session.query is .Some(_) { return }
+    if d.remote.destination is .Some(dest) {
+        if dest.section != "Playlists" || dest.depth != 0 || !dest.header.id.is_empty() || dest.page != 0 { return }
+        let query = dest.query.clone()
+        remote_load(mut d,Destination { section:"Playlists",query:move query })
+        return
+    }
+    if d.place.section != "Playlists" || d.core.section != "Playlists" || !d.remote.history.is_empty() { return }
+    if d.core.remote is .Some(page) {
+        if !page.grid || !page.header.id.is_empty() || page.page != 0 { return }
+        let query = page.query.clone()
+        remote_load(mut d,Destination { section:"Playlists",query:move query })
+    }
 }
 
 fn remote_reply(mut d:Desktop,id:u64,line:str) {

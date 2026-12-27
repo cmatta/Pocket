@@ -1,3 +1,5 @@
+#include <poll.h>
+
 // The CLI's Blood callbacks, media slots and fatal error paths are process
 // scoped. Keep them in short-lived children; only this broker opens Keychain.
 static int child(void) {
@@ -8,9 +10,10 @@ static int child(void) {
     check(line && length && line[length - 1] == '\n', @"Missing worker request.");
     NSDictionary *packet = decode([NSData dataWithBytes:line length:length]);
     NSArray *args = packet[@"args"];
-    check(readCommand(args), @"Invalid worker command.");
+    BOOL write = writeCommand(args);
+    check(write || readCommand(args), @"Invalid worker command.");
     // The broker keeps stdin open as a lifeline. Never outlive a killed app's
-    // broker while waiting for an artwork slot or downloading audio.
+    // broker while waiting for a slot, transferring media or holding the write lock.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         if ([args[0] isEqual:@"stream"]) {
             char command[128];
@@ -27,11 +30,18 @@ static int child(void) {
     if (thumbnailCommand || [args[0] isEqual:@"cover"]) acquireCoverSlot(thumbnailCommand);
     sessionFD = openLock(@"lock");
     uint64_t current = readGeneration(LOCK_SH);
-    flock(sessionFD, LOCK_UN);
+    if (!write) flock(sessionFD, LOCK_UN);
     check(current == [packet[@"generation"] unsignedLongLongValue], @"Session changed. Restart the worker.");
     state = [packet[@"session"] mutableCopy];
     NSArray *urls = endpoints(state[@"server"]);
+    if (write) {
+        // The broker may have exited while this child was acquiring the lock.
+        struct pollfd lifeline = {.fd = STDIN_FILENO, .events = POLLIN};
+        if (poll(&lifeline, 1, 0) != 0) _exit(1);
+    }
+    // Keep selection stable through the write; other readers can share the lock.
     runRead([@[@"plex"] arrayByAddingObjectsFromArray:args]);
+    if (write) flock(sessionFD, LOCK_UN);
     output(@{@"data":childData ?: NSNull.null, @"endpoint":@([urls indexOfObject:state[@"server"][@"url"]])});
     return 0;
 }
@@ -39,6 +49,8 @@ static int child(void) {
 @interface WorkerJob : NSObject
 @property NSTask *task;
 @property BOOL cancelled;
+@property BOOL started;
+@property BOOL write;
 @property (weak) NSOperation *operation;
 @property NSNumber *key;
 @property NSNumber *requestStatus;
@@ -115,6 +127,7 @@ static id runJob(WorkerJob *job, NSArray *args) {
             check(!job.cancelled, @"Cancelled.");
             check([task launchAndReturnError:nil], @"Cannot launch helper.");
             job.task = task;
+            job.started = YES;
         }
         static NSData *identity;
         static dispatch_once_t once;
@@ -148,9 +161,15 @@ static id runJob(WorkerJob *job, NSArray *args) {
         check(task.terminationStatus == 0 && response[@"data"], response[@"error"] ?: @"Helper request failed.");
         NSArray *urls = endpoints(session[@"server"]);
         NSUInteger index = [response[@"endpoint"] unsignedIntegerValue];
-        @synchronized (WorkerJob.class) {
-            workerSession(); // reject a result that raced logout or another selection
-            if (index && index < urls.count) prefer(state[@"server"], urls[index]);
+        @try {
+            @synchronized (WorkerJob.class) {
+                workerSession(); // reject a result that raced logout or another selection
+                if (index && index < urls.count) prefer(state[@"server"], urls[index]);
+            }
+        } @catch (NSException *exception) {
+            if (job.write && [exception.name isEqual:@"PlexWorkerError"])
+                check(NO, @"Plex created the playlist, but the session changed. Check Plex before trying again.");
+            @throw;
         }
         return response[@"data"];
     } @finally {
@@ -216,6 +235,9 @@ static int worker(void) {
                 WorkerJob *job = jobs[key];
                 if (!job) continue;
                 @synchronized (job) {
+                    // A launched write may already have a result en route even
+                    // after runJob clears the child task. Let it publish that result.
+                    if (job.write && job.started && !job.task.running) continue;
                     job.cancelled = YES;
                     if (!job.task) {
                         queued = YES;
@@ -230,7 +252,7 @@ static int worker(void) {
         NSNumber *key = validID(msg[@"id"]) ? msg[@"id"] : nil;
         NSArray *args = msg[@"args"];
         BOOL allowed = awaitingApproval ? [args isEqual:@[@"authorize"]] :
-            ([args isEqual:@[@"scope"]] || readCommand(args));
+            ([args isEqual:@[@"scope"]] || readCommand(args) || writeCommand(args));
         if (!key || !allowed) {
             sendReply(key, nil, @"Invalid worker request.");
             continue;
@@ -239,6 +261,7 @@ static int worker(void) {
         WorkerJob *job = [WorkerJob new];
         job.key = key;
         job.streaming = [args.firstObject isEqual:@"stream"];
+        job.write = writeCommand(args);
         @synchronized (jobs) {
             if (jobs[key] || jobs.count >= 256) {
                 sendReply(key, nil, @"Duplicate request or worker queue full.");
@@ -262,7 +285,14 @@ static int worker(void) {
                     [jobs removeObjectForKey:key];
                 }
                 @synchronized (job) {
-                    if (job.cancelled) { error = @"Cancelled."; job.requestStatus = nil; }
+                    // A verified write result is final; otherwise cancellation
+                    // after launch leaves a non-idempotent write uncertain.
+                    if (job.cancelled && !(job.write && data != nil)) {
+                        error = job.write && job.started
+                            ? @"Cancelled. The playlist request outcome is uncertain and the playlist may have been created. Check Plex before trying again."
+                            : @"Cancelled.";
+                        job.requestStatus = nil;
+                    }
                 }
                 sendResult(key, data, error, job.requestStatus);
             }

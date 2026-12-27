@@ -1,0 +1,134 @@
+namespace pocket
+
+// Playlist shortcuts live beside the desktop's existing queue machinery.
+// The Plex playlist duplicate is a separate read job; the pending Plex save
+// stays owned by the queue drawer (`drawer.saving`).
+
+fn playlist_draft_active(d: Desktop) -> bool {
+    d.drawer.naming || !d.drawer.draft.is_empty()
+}
+
+fn playlist_operation_pending(d: Desktop) -> bool {
+    d.drawer.saving != 0 || d.playlist_job != 0
+}
+
+fn playlist_shortcut_offered(d: Desktop) -> bool {
+    d.session.live && !d.pod.active && !d.signin.active && !account_open(d) &&
+        d.drawer.saving == 0 && d.playlist_job == 0 && !d.core.queue.is_empty() &&
+        d.core.position < d.core.queue.len()
+}
+
+fn playlist_duplicate_offered(d: Desktop) -> bool {
+    if !d.session.live || d.pod.active || d.signin.active || account_open(d) ||
+       d.drawer.saving != 0 || d.playlist_job != 0 { return false }
+    let .Some(p) = d.core.remote else { return false }
+    d.model.detail && !d.model.grid && p.header.kind == "playlist" && !p.header.id.is_empty()
+}
+
+fn playlist_busy_status(d: Desktop) -> str {
+    if d.drawer.saving != 0 { "Wait for Plex to finish saving the playlist." }
+    else { "Wait for Plex to finish loading the playlist." }
+}
+
+fn playlist_shortcut_blocked(d: Desktop, action: str) -> bool {
+    if !playlist_operation_pending(d) { return false }
+    action == "podOpen" || action == "logout" || action == "logoutConfirm" ||
+        action == "login" || action == "connect" || action == "demo"
+}
+
+fn playlist_shortcut_action(mut d: Desktop, action: str, arg: str) -> bool {
+    if action == "playlistShortcut" {
+        if !d.session.live || d.pod.active || d.signin.active || account_open(d) { return true }
+        if d.drawer.saving != 0 || d.playlist_job != 0 {
+            d.status = playlist_busy_status(d)
+            return true
+        }
+        if playlist_draft_active(d) {
+            d.status = "Finish saving or cancel the current playlist first."
+            return true
+        }
+        desktop_action(mut d,"queueShow","")
+        if !playlist_shortcut_offered(d) {
+            d.status = "Play a song or album to start a queue."
+            return true
+        }
+        desktop_action(mut d,"queueNew","")
+        return true
+    }
+    if action == "playlistDuplicate" {
+        if !d.session.live || d.pod.active || d.signin.active || account_open(d) { return true }
+        if d.drawer.saving != 0 || d.playlist_job != 0 {
+            d.status = playlist_busy_status(d)
+            return true
+        }
+        if playlist_draft_active(d) {
+            d.status = "Finish saving or cancel the current playlist first."
+            return true
+        }
+        let .Some(p) = d.core.remote else { return true }
+        if !d.model.detail || d.model.grid || p.header.kind != "playlist" || p.header.id.is_empty() {
+            return true
+        }
+        let parent = p.header.id.clone()
+        let captured = p.header.title.clone()
+        let id = request(mut d,.Members { kind:"playlist", parent:move parent })
+        if id == 0 {
+            d.status = "Playlist worker unavailable."
+            return true
+        }
+        d.playlist_job = id
+        d.playlist_title = if captured.trim().is_empty() { "Playlist" } else { captured }
+        d.status = "Loading playlist…"
+        return true
+    }
+    false
+}
+
+// Returns true only for the outstanding duplicate job. Replies for an old or
+// reset job fall through so the normal receiver can discard them.
+fn playlist_shortcut_reply(mut d: Desktop, id: u64, line: str) -> bool {
+    if id == 0 || id != d.playlist_job { return false }
+    d.playlist_job = 0
+    let title = std.mem.take(mut d.playlist_title)
+    let reply = try { std.json.decode<RemoteMembersReply>(line)? } catch {
+        std.json.Bad { .. } => {
+            d.status = remote_error(line)
+            return true
+        }
+    }
+    if !reply.ok {
+        d.status = remote_error(line)
+        return true
+    }
+    if playlist_draft_active(d) || d.drawer.saving != 0 {
+        d.status = "Finish saving or cancel the current playlist first."
+        return true
+    }
+    let indices = remember(mut d.core,move reply.data)
+    if indices.is_empty() {
+        d.status = "No songs available in this playlist."
+        return true
+    }
+    let draft:Vec<str> = []
+    for index in indices {
+        if index < d.core.lib.tracks.len() {
+            draft.push(d.core.lib.tracks[index].id.clone())
+        }
+    }
+    if draft.is_empty() {
+        d.status = "No songs available in this playlist."
+        return true
+    }
+    d.drawer.open = true
+    d.drawer.naming = true
+    d.drawer.name = move title
+    d.drawer.draft = move draft
+    d.drawer.lists = false
+    d.drawer.to_plex = false
+    d.drawer.drag = .None
+    d.drawer.remove = .None
+    d.drawer.y = 0.0
+    d.drawer.error = ""
+    d.status = ""
+    true
+}

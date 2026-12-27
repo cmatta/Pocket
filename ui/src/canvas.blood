@@ -58,7 +58,8 @@ priv fn canvas_button(mut v: ui.View<UiMsg>, key:str, label:str, move msg:UiMsg,
         pressed_opacity:.Some(0.7),opacity:if enabled { 1.0 } else { 0.38 } })
     let icon = match key {
         "prev" => "chevron.left", "next" => "chevron.right",
-        "shuffle" => "shuffle", "play" => "play.fill", _ => "chevron.left",
+        "shuffle" => "shuffle", "play" => "play.fill", "duplicate" => "plus",
+        _ => "chevron.left",
     }
     let ink = canvas_rgb(if primary { 0xffffff } else { 0xd62246 })
     v.stack(key,ui.Box { w:.Fixed(w),h:.Fixed(h),style }) { mut v =>
@@ -134,7 +135,7 @@ fn canvas_page(mut v: ui.View<UiMsg>, s:Screen, ink:u32 = 0x68686f) {
 
 fn detail_side(width:f32) -> f32 { if width < 580.0 { 100.0 } else { 174.0 } }
 
-fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers) {
+fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers, duplicate:bool = false) {
     let row = s.header
     let album = album_detail(s)
     let ink = if album { album_ink(album_background(s,covers)) } else { 0x1d1d20u32 }
@@ -157,6 +158,11 @@ fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers) {
                 let bw = if compact { 52.0f32 } else { 94.0f32 }
                 canvas_button(mut v,"play","Play",.PlayGroup,bw,34.0,true,s.total > 0)
                 canvas_button(mut v,"shuffle","Shuffle",.ShuffleGroup,bw+8.0,34.0,false,s.total > 0)
+                if duplicate {
+                    let dup_w = if area < 420.0 { 52.0f32 } else { 174.0f32 }
+                    canvas_button(mut v,"duplicate","Duplicate on My Mac",
+                        .Action("playlistDuplicate",""),dup_w,34.0)
+                }
                 if s.grid { canvas_check(mut v,row,"artist") }
                 if s.grid && !compact && !row.read_only {
                     canvas_label(mut v,"sync",if row.device { "Select all" } else { "Sync all" },65.0,24.0,14.0,ui.FACE_MEDIUM,ink)
@@ -167,9 +173,9 @@ fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers) {
     }
 }
 
-fn canvas_header(mut v: ui.View<UiMsg>, s:Screen, g:LibraryGeometry, covers:Covers) {
+fn canvas_header(mut v: ui.View<UiMsg>, s:Screen, g:LibraryGeometry, covers:Covers, duplicate:bool = false) {
     v.col("header",ui.Box { h:ui.Sizing.fixed(g.top),pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
-        if s.detail { canvas_detail(mut v,s,g.width,covers) }
+        if s.detail { canvas_detail(mut v,s,g.width,covers,duplicate) }
         else if g.width < 430.0 {
             canvas_label(mut v,"title",s.section,g.width-56.0,66.0,26.0,ui.FACE_BOLD,0x1d1d20)
             if !s.continuous && s.pages > 1 {
@@ -293,7 +299,7 @@ priv fn draw_library(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, w
     draw_with_covers(s,mut v,offset,selected,width,height,Covers {})
 }
 
-fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline) {
+fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false) {
     if width <= 0.0 || height <= 0.0 { return }
     let g = library_geometry(s,width)
     let limit = library_scroll_limit(s,width,height,notes)
@@ -324,7 +330,7 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
     let ink = album_ink(bg)
     let style = v.style(ui.Style { bg:.Some(bg),clip_children:true })
     v.list("library",ui.Box { w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height),style },at) { mut v =>
-        if head { canvas_header(mut v,s,g,covers) }
+        if head { canvas_header(mut v,s,g,covers,duplicate) }
         if empty {
             let hint = if s.restore_all { "Check the box above to restore the cleared songs." }
             else if s.section == "Collection" && s.query.is_empty() {

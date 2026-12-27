@@ -1,11 +1,38 @@
 namespace pocket
 
-priv fn queue_button(mut v:ui.View<UiMsg>,key:str,title:str,arg:str,w:f32,primary:bool = false) {
+priv fn queue_button(mut v:ui.View<UiMsg>,key:str,title:str,arg:str,w:f32,primary:bool = false,enabled:bool = true) {
+    let ink = if primary { 0xffffff } else { 0xd62246 }
     let style = v.style(ui.Style { radius:7.0,font:ui.Font.aligned(13.0,ui.FACE_SEMIBOLD,.Center),
-        color:.Some(canvas_rgb(if primary { 0xffffff } else { 0xd62246 })),
+        color:.Some(canvas_rgb(ink)),
         bg:.Some(canvas_rgb(if primary { 0xe92449 } else { 0xf2f2f5 })),
-        hover_bg:.Some(canvas_rgb(if primary { 0xda193d } else { 0xe8e8ed })) })
-    v.button_box(key,title,.Fixed(w),.Fixed(32.0),style,.Action(key.clone(),arg.clone()))
+        hover_bg:.Some(canvas_rgb(if primary { 0xda193d } else { 0xe8e8ed })),
+        pressed_opacity:.Some(0.7),opacity:if enabled { 1.0 } else { 0.42 } })
+    if enabled {
+        v.button_box(key,title,.Fixed(w),.Fixed(32.0),style,.Action(key.clone(),arg.clone()))
+    } else {
+        v.row(key,ui.Box { w:.Fixed(w),h:.Fixed(32.0),align:.Center,style }) { mut v =>
+            canvas_label(mut v,"label",title,w,18.0,13.0,ui.FACE_SEMIBOLD,ink,.Center)
+        }
+    }
+}
+
+priv fn queue_destination(mut v:ui.View<UiMsg>,key:str,label:str,arg:str,selected:bool,enabled:bool) {
+    let style = v.style(ui.Style { radius:6.0,opacity:if enabled { 1.0 } else { 0.55 },
+        font:ui.Font.aligned(14.0,ui.FACE_MEDIUM,.Center),
+        color:.Some(canvas_rgb(if selected { 0x202024 } else { 0x55555c })),
+        bg:.Some(if selected { canvas_rgb(0xffffff) } else { ui.Color.clear() }),
+        hover_bg:.Some(if selected { canvas_rgb(0xffffff) } else { ui.Color.from_rgb(0x24242b,0.04) }),
+        pressed_opacity:.Some(0.7),
+        border_w:if selected { 1.0 } else { 0.0 },border:.Some(canvas_rgb(0xd9d9e0)),
+        shadow_alpha:if selected { 0.16 } else { 0.0 },shadow_dy:if selected { 1.0 } else { 0.0 },
+        shadow_blur:if selected { 3.0 } else { 0.0 } })
+    if enabled {
+        v.button_box(key,label,.Fixed(153.0),.Fixed(32.0),style,.Action("queueDestination",arg.clone()))
+    } else {
+        v.row(key,ui.Box { w:.Fixed(153.0),h:.Fixed(32.0),align:.Center,style }) { mut v =>
+            canvas_label(mut v,"label",label,153.0,18.0,14.0,ui.FACE_MEDIUM,0x202024,.Center)
+        }
+    }
 }
 
 priv fn queue_hit(mut v:ui.View<UiMsg>,title:str,action:str,i:u64) {
@@ -85,16 +112,20 @@ priv fn queue_playlist(d:Desktop,mut v:ui.View<UiMsg>,i:u64) {
             queue_button(mut v,"queueBack","Cancel","",76.0)
             queue_button(mut v,"queueConfirm","Delete","$i",76.0,true)
         } else {
-            v.stack("play",ui.Box { w:.Fixed(278.0),h:.Fixed(52.0) }) { mut v =>
+            v.stack("play",ui.Box { w:.Fixed(244.0),h:.Fixed(52.0) }) { mut v =>
                 v.row("label",ui.Box { h:.Fill,align:.Center,gap:10.0 }) { mut v =>
                     v.system_symbol("icon","music.note.list",32.0,19.0,1u8,.Color { color:canvas_rgb(0xdf2146) })
-                    v.col("info",ui.Box { w:.Fixed(230.0) }) { mut v =>
-                        canvas_label(mut v,"title",list.title,230.0,20.0,14.0,ui.FACE_SEMIBOLD,0x202024)
+                    v.col("info",ui.Box { w:.Fixed(196.0) }) { mut v =>
+                        canvas_label(mut v,"title",list.title,196.0,20.0,14.0,ui.FACE_SEMIBOLD,0x202024)
                         canvas_label(mut v,"count",if list.ids.len() == 1 { "1 song" } else { "${list.ids.len()} songs" },
-                            230.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
+                            196.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
                     }
                 }
                 queue_hit(mut v,"Play ${list.title}","queuePlayList",i)
+            }
+            v.stack("copy",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0) }) { mut v =>
+                v.system_symbol("icon","square.and.arrow.up",26.0,14.0,0u8,.Color { color:canvas_rgb(0x74747c) })
+                queue_hit(mut v,"Copy ${list.title} to Plex","queueCopyPlex",i)
             }
             v.stack("delete",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0) }) { mut v =>
                 v.system_symbol("icon","trash",26.0,14.0,0u8,.Color { color:canvas_rgb(0x74747c) })
@@ -142,20 +173,80 @@ priv fn queue_body(d:Desktop,mut v:ui.View<UiMsg>,h:f32) {
     let title = if naming { "Save as Playlist" } else if saved { "On My Mac" } else { "Queue" }
     v.row("heading",ui.Box { h:.Fixed(56.0),align:.Center }) { mut v =>
         canvas_label(mut v,"title",title,272.0,32.0,21.0,ui.FACE_BOLD,0x202024)
-        deck_button(mut v,"queueBack","Close","xmark",14.0)
+        if d.drawer.saving == 0 { deck_button(mut v,"queueBack","Close","xmark",14.0) }
     }
     if naming {
-        let field = v.style(ui.Style { bg:.Some(canvas_rgb(0xf2f2f5)),radius:8.0,pad:ui.Insets.xy(10.0,6.0),
-            font:ui.Font.sized(14.0,ui.FACE_MEDIUM) })
-        v.field("playlistName","Playlist name",d.drawer.name,ui.FieldSpec { h:.Fixed(36.0),style:field },
-            |move name| .Action("queueName",move name))
-        let replace = playlist_match(d).is_some()
-        let hint = if replace { "A playlist with this name already exists." } else { "Saved on this Mac for this Plex library." }
-        canvas_label(mut v,"hint",hint,312.0,42.0,13.0,ui.FACE_REGULAR,0x68686f)
-        v.row("actions",ui.Box { h:.Fixed(44.0),justify:.End,gap:8.0 }) { mut v =>
-            queue_button(mut v,"queueBack","Cancel","",80.0)
-            if replace { queue_button(mut v,"queueReplace","Replace","",88.0,true) }
-            else if !d.drawer.name.trim().is_empty() { queue_button(mut v,"queueSave","Save","",80.0,true) }
+        let to_plex = d.drawer.to_plex
+        let saving = d.drawer.saving != 0
+        // Plex playlists are checked by the server, not against local playlists.
+        let replace = if to_plex { false } else { playlist_match(d).is_some() }
+        let hint = if to_plex { "Creates a new playlist on Plex." }
+            else if replace { "A playlist with this name already exists." }
+            else { "Keeps this playlist on this Mac." }
+        let can_submit = !d.drawer.name.trim().is_empty() && !saving
+        v.spacer("formTop",.Fixed(1.0),.Fixed(4.0))
+        v.row("destinationLabel",ui.Box { h:.Fixed(18.0) }) { mut v =>
+            let count = d.drawer.draft.len()
+            canvas_label(mut v,"title","Save to",156.0,18.0,13.0,ui.FACE_MEDIUM,0x606068)
+            canvas_label(mut v,"count",if count == 1 { "1 song" } else { "$count songs" },
+                156.0,18.0,13.0,ui.FACE_REGULAR,0x68686f,.Right)
+        }
+        v.spacer("destGap",.Fixed(1.0),.Fixed(4.0))
+        let track = v.style(ui.Style { bg:.Some(canvas_rgb(0xe9e9ee)),radius:9.0,
+            pad:ui.Insets.xy(2.0,2.0),border_w:1.0,border:.Some(canvas_rgb(0xdedee4)) })
+        v.row("destination",ui.Box { w:.Fixed(312.0),h:.Fixed(36.0),style:track,gap:2.0 }) { mut v =>
+            queue_destination(mut v,"destPlex","Plex","plex",to_plex,!saving)
+            queue_destination(mut v,"destLocal","On My Mac","local",!to_plex,!saving)
+        }
+        v.spacer("destAfter",.Fixed(1.0),.Fixed(14.0))
+        canvas_label(mut v,"nameLabel","Playlist name",312.0,18.0,13.0,ui.FACE_MEDIUM,0x606068)
+        v.spacer("nameGap",.Fixed(1.0),.Fixed(4.0))
+        let field = v.style(ui.Style { radius:8.0,bg:.Some(canvas_rgb(0xf2f2f5)),
+            border_w:1.0,border:.Some(canvas_rgb(0xe1e1e7)) })
+        let input = v.style(ui.Style { font:ui.Font.sized(14.0,ui.FACE_MEDIUM),
+            color:.Some(canvas_rgb(0x202024)),bg:.Some(ui.Color.clear()) })
+        v.row("nameField",ui.Box { h:.Fixed(36.0),align:.Center,style:field }.with_pad_xy(11.0,0.0)) { mut v =>
+            if saving {
+                canvas_label(mut v,"value",d.drawer.name,290.0,22.0,14.0,ui.FACE_MEDIUM,0x68686f)
+            } else {
+                v.field("playlistName","Playlist name",d.drawer.name,ui.FieldSpec { style:input },
+                    |move name| .Action("queueName",move name))
+            }
+        }
+        v.spacer("hintGap",.Fixed(1.0),.Fixed(8.0))
+        canvas_label(mut v,"hint",hint,312.0,24.0,13.0,ui.FACE_REGULAR,0x68686f)
+        if !d.drawer.error.is_empty() {
+            v.spacer("errorGap",.Fixed(1.0),.Fixed(6.0))
+            v.row("error",ui.Box { w:.Fixed(312.0),h:.Fixed(84.0),gap:6.0 }) { mut v =>
+                v.system_symbol("icon","exclamationmark.circle.fill",16.0,13.0,0u8,
+                    .Color { color:canvas_rgb(0xd62246) })
+                v.col("message",ui.Box { w:.Fixed(290.0) }) { mut v =>
+                    let line = ""
+                    let n = 0u64
+                    for word in d.drawer.error.split(" ") {
+                        if !line.is_empty() && line.len()+word.len() > 39 {
+                            canvas_label(mut v,"line-$n",line,290.0,16.0,13.0,ui.FACE_MEDIUM,0xc51e3e)
+                            n = n+1
+                            line.clear()
+                        }
+                        if !line.is_empty() { line = "$line " }
+                        line = "$line$word"
+                    }
+                    canvas_label(mut v,"line-$n",line,290.0,16.0,13.0,ui.FACE_MEDIUM,0xc51e3e)
+                }
+            }
+            v.spacer("actionsGapError",.Fixed(1.0),.Fixed(12.0))
+        } else {
+            v.spacer("actionsGap",.Fixed(1.0),.Fixed(14.0))
+        }
+        v.row("actions",ui.Box { h:.Fixed(44.0),align:.Center,justify:.End,gap:8.0 }) { mut v =>
+            if saving {
+                canvas_label(mut v,"saving","Saving to Plex…",312.0,22.0,14.0,ui.FACE_MEDIUM,0x55555c,.Right)
+            } else {
+                queue_button(mut v,"queueBack","Cancel","",80.0)
+                if replace { queue_button(mut v,"queueReplace","Replace","",88.0,true,can_submit) }
+                else { queue_button(mut v,"queueSave","Save","",80.0,true,can_submit) }
+            }
         }
         return
     }

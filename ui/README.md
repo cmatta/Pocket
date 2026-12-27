@@ -132,10 +132,20 @@ line marks where the lifted song will land. Press Escape to cancel the drag. **C
 Queue** stops playback. Escape closes the panel.
 
 **Save as Playlist…** captures the current song and upcoming songs in order.
-Find these playlists under **On My Mac** in the sidebar for this Plex library.
-Click a name to play it. To update a playlist, edit the queue and save under
-the same name, then choose **Replace**. These playlists stay on this Mac and
-do not add songs to the iPod Collection or change any playlists on Plex.
+You can also click **+** beside **Playlists** while you have a queue.
+Choose **Plex** to create an audio playlist for your signed-in profile, or
+**On My Mac** to keep it local to this Mac and Plex library. Pocket initially
+selects Plex and remembers the last successful destination for each library.
+Neither choice adds songs to your iPod Collection.
+
+- **Playlists** lists playlists on Plex. Saving to Plex creates a new playlist;
+  it never replaces a server playlist. If a request times out, check Plex
+  before submitting again. Pocket doesn't automatically repeat the write.
+  Open a playlist and choose **Duplicate on My Mac** to review a local copy
+  of its available songs without changing playback.
+- **On My Mac** lists local playlists. Click a name to play it. To update one,
+  edit the queue and save locally under the same name, then choose **Replace**.
+  **Copy to Plex** opens a draft for review and leaves the local copy intact.
 
 The album Shuffle button starts shuffled playback. The bottom Shuffle button
 shuffles upcoming songs without restarting the current track. Repeat cycles

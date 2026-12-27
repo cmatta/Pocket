@@ -1,0 +1,122 @@
+namespace plexcatalog
+
+test "playlist query components use RFC 3986 percent encoding" {
+    assert encode_component("Az_09.-~") == "Az_09.-~"
+    assert encode_component("A b&c=d/é") == "A%20b%26c%3Dd%2F%C3%A9"
+    assert encode_component("100% + #?") == "100%25%20%2B%20%23%3F"
+}
+
+test "playlist URI preserves duplicate rating keys and their order" {
+    let uri = playlist_uri("machine", ["15", "12", "15"])
+    assert uri == "server://machine/com.plexapp.plugins.library/library/metadata/15,12,15"
+    let path = playlist_path("machine", "Mix & Match", ["15", "12", "15"])
+    assert path == "/playlists?type=audio&smart=0&title=Mix%20%26%20Match&uri=server%3A%2F%2Fmachine%2Fcom.plexapp.plugins.library%2Flibrary%2Fmetadata%2F15%2C12%2C15"
+}
+
+test "playlist title and machine validation reject unsafe values" {
+    assert title_error("") == TITLE_REQUIRED
+    assert title_error("   ") == TITLE_REQUIRED
+    assert title_error("Tabs\there") == TITLE_CONTROL
+    assert title_error("Line\nBreak") == TITLE_CONTROL
+    assert title_error("ok") == TITLE_OK
+    let edge = std.bytes.Bytes.new()
+    for _ in 0..MAX_TITLE_CHARS { edge.push_byte(120) }
+    assert title_error(edge.into_str_lossy()) == TITLE_OK
+    let over = std.bytes.Bytes.new()
+    for _ in 0..MAX_TITLE_CHARS + 1 { over.push_byte(120) }
+    assert title_error(over.into_str_lossy()) == TITLE_TOO_LONG
+    assert valid_machine("machine-01")
+    assert !valid_machine("")
+    assert !valid_machine("bad/machine")
+    assert !valid_machine("bad machine")
+}
+
+fn rejects_ids(raw: str, want: u8) -> bool {
+    try { parse_ids(raw)?; false } catch {
+        IdsError.TooLarge => want == 1,
+        IdsError.Malformed => want == 2,
+        IdsError.Empty => want == 3,
+        IdsError.TooMany => want == 4,
+        IdsError.BadId => want == 5,
+    }
+}
+
+test "playlist track list is a bounded nonempty string array" {
+    let ids = parse_ids("[\"a\",\"a\",\"b\"]")?
+    assert ids == ["a", "a", "b"]
+    assert rejects_ids("[]", 3)
+    assert rejects_ids("[\"a\"] trailing", 2)
+    assert rejects_ids("[1]", 2)
+    assert rejects_ids("[\"\"]", 5)
+    let huge = std.bytes.Bytes.new()
+    for _ in 0..MAX_IDS_JSON_BYTES + 1 { huge.push_byte(32) }
+    assert rejects_ids(huge.into_str_lossy(), 1)
+}
+
+test "playlist status classification separates denial, rejection and uncertainty" {
+    for status in [200i64, 201i64, 204i64] { assert classify_status(status) == STATUS_OK }
+    for status in [401i64, 403i64] { assert classify_status(status) == STATUS_DENIED }
+    for status in [400i64, 404i64, 405i64, 429i64] { assert classify_status(status) == STATUS_REJECTED }
+    for status in [0i64, 302i64, 408i64, 500i64, 503i64] {
+        assert classify_status(status) == STATUS_UNCERTAIN
+    }
+}
+
+test "playlist preflight requires one selected-section track per key" {
+    let rows = r#"{"MediaContainer":{"librarySectionID":"7","Metadata":[{"ratingKey":2,"type":"track"},{"ratingKey":"1","type":"track","librarySectionID":7}]}}"#
+    assert verify_tracks(rows, ["1", "2"], "7")
+    assert !verify_tracks(rows, ["1", "2"], "8")
+    assert !verify_tracks(rows, ["1", "3"], "7")
+    let foreign = r#"{"MediaContainer":{"librarySectionID":"7","Metadata":[{"ratingKey":1,"type":"track","librarySectionID":8}]}}"#
+    assert !verify_tracks(foreign, ["1"], "7")
+    let boolean = r#"{"MediaContainer":{"librarySectionID":"7","Metadata":[{"ratingKey":true,"type":"track"}]}}"#
+    assert !verify_tracks(boolean, ["1"], "7")
+}
+
+test "created playlist response must confirm type, title, smart flag and count" {
+    let body = "{\"MediaContainer\":{\"size\":1,\"Metadata\":[{\"ratingKey\":\"99\",\"type\":\"playlist\",\"title\":\"Mix\",\"playlistType\":\"audio\",\"smart\":false,\"leafCount\":3}]}}"
+    assert verify_created(body, "Mix", 3) is .Ok
+    let numeric = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":99,\"type\":\"playlist\",\"title\":\"Mix\",\"playlistType\":\"audio\",\"smart\":0,\"leafCount\":\"3\"}]}}"
+    assert verify_created(numeric, "Mix", 3) is .Ok
+    assert verify_created(body, "Mix", 2) is .DifferentCount { actual: 3 }
+    assert verify_created(body, "Other", 3) is .Malformed
+    assert verify_created("{}", "Mix", 3) is .Malformed
+    assert verify_created("not json", "Mix", 3) is .Malformed
+    let video = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"99\",\"type\":\"playlist\",\"title\":\"Mix\",\"playlistType\":\"video\",\"smart\":false,\"leafCount\":3}]}}"
+    assert verify_created(video, "Mix", 3) is .Malformed
+    let smart = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"99\",\"type\":\"playlist\",\"title\":\"Mix\",\"playlistType\":\"audio\",\"smart\":true,\"leafCount\":3}]}}"
+    assert verify_created(smart, "Mix", 3) is .Malformed
+}
+
+test "created playlist response does not coerce boolean keys or non-string titles" {
+    for title in ["true", "1", "false", "0"] {
+        for rating in ["true", "false"] {
+            let body = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":$rating,\"type\":\"playlist\",\"title\":\"$title\",\"playlistType\":\"audio\",\"smart\":false,\"leafCount\":3}]}}"
+            assert verify_created(body, title, 3) is .Malformed
+        }
+    }
+    for raw in ["true", "1", "false", "0"] {
+        let body = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":99,\"type\":\"playlist\",\"title\":$raw,\"playlistType\":\"audio\",\"smart\":false,\"leafCount\":3}]}}"
+        let title = if raw == "true" { "1" } else if raw == "false" { "0" } else { raw }
+        assert verify_created(body, title, 3) is .Malformed
+    }
+}
+
+test "playlist request bounds reject too many tracks and oversized paths" {
+    let many = std.bytes.Bytes.new()
+    many.push_byte(91)
+    for i in 0..MAX_TRACKS + 1 {
+        if i > 0 { many.push_byte(44) }
+        many.push_byte(34)
+        many.push_byte(97)
+        many.push_byte(34)
+    }
+    many.push_byte(93)
+    assert rejects_ids(many.into_str_lossy(), 4)
+    let digit = std.bytes.Bytes.new()
+    for _ in 0..1000 { digit.push_byte(57) }
+    let key = digit.into_str_lossy()
+    let keys = Vec.new<str>()
+    for _ in 0..70 { keys.push(key.clone()) }
+    assert playlist_path("machine", "Mix", keys).len() > MAX_REQUEST_PATH_BYTES
+}

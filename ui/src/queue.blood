@@ -3,7 +3,8 @@ namespace pocket
 struct QueueDrawer {
     open:bool = false, slide:f32 = 0.0, last:u64 = 0, y:f32 = 0.0,
     lists:bool = false, naming:bool = false, name:str = "", remove:Option<u64> = .None,
-    draft:Vec<str> = [], drag:Option<u64> = .None, drag_y:f32 = 0.0, target:u64 = 0
+    draft:Vec<str> = [], drag:Option<u64> = .None, drag_y:f32 = 0.0, target:u64 = 0,
+    to_plex:bool = true, saving:u64 = 0, error:str = ""
 }
 
 const QUEUE_ROW:f32 = 56.0
@@ -52,13 +53,15 @@ fn queue_slide(mut q:QueueDrawer,now:u64) -> bool {
 priv fn queue_panel(mut q:QueueDrawer,open:bool,lists:bool) {
     q.open = open
     q.drag = .None
-    if open {
-        q.lists = lists
-        q.y = 0.0
-        q.naming = false
-        q.remove = .None
-        q.draft.clear()
-    }
+    if !open { return }
+    // Keep an in-flight write and any failed draft across drawer toggles.
+    if q.saving != 0 || (q.naming && !q.error.is_empty()) { return }
+    q.lists = lists
+    q.y = 0.0
+    q.naming = false
+    q.remove = .None
+    q.draft.clear()
+    q.error = ""
 }
 
 fn queue_remove(mut d:Desktop,i:u64) {
@@ -98,25 +101,60 @@ fn playlist_match(d:Desktop) -> Option<u64> {
 
 fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
     if !d.session.live || d.pod.active { return }
-    if action == "queueName" { d.drawer.name = arg.clone(); return }
+    if action == "queueName" {
+        if d.drawer.saving != 0 { return }
+        d.drawer.name = arg.clone()
+        return
+    }
     if action == "queueNew" {
+        if d.drawer.saving != 0 { return }
         d.drawer.draft.clear()
         for pos in d.core.position..d.core.queue.len() {
             d.drawer.draft.push(d.core.lib.tracks[d.core.queue[pos]].id.clone())
         }
-        if !d.drawer.draft.is_empty() { d.drawer.naming = true; d.drawer.name = "" }
+        d.drawer.to_plex = d.core.save_to_plex
+        d.drawer.error = ""
+        d.drawer.name = ""
+        d.drawer.naming = !d.drawer.draft.is_empty()
+        return
+    }
+    if action == "queueDestination" {
+        if d.drawer.saving != 0 { return }
+        if arg == "plex" { d.drawer.to_plex = true }
+        else if arg == "local" {
+            d.drawer.to_plex = false
+            d.drawer.error = ""
+        }
         return
     }
     if action == "queueSave" || action == "queueReplace" {
+        if d.drawer.saving != 0 { return }
         let name = d.drawer.name.trim().clone()
         if !d.drawer.naming || name.is_empty() || d.drawer.draft.is_empty() { return }
+        if d.drawer.to_plex {
+            if action == "queueSave" { playlist_submit(mut d,move name) }
+            return
+        }
         let found = playlist_match(d)
         if (action == "queueReplace") != found.is_some() { return }
         let list = Playlist { title:move name,art:"",ids:std.mem.take(mut d.drawer.draft) }
         if found is .Some(at) { d.core.local_lists[at] = move list }
         else { d.core.local_lists.push(move list) }
+        d.drawer.error = ""
+        d.core.save_to_plex = false
         collection_changed(mut d)
         queue_panel(mut d.drawer,true,true)
+        return
+    }
+    if action == "queueCopyPlex" {
+        if d.drawer.saving != 0 || i >= d.core.local_lists.len() { return }
+        if d.core.local_lists[i].ids.is_empty() { return }
+        d.drawer.draft = d.core.local_lists[i].ids.clone()
+        d.drawer.name = d.core.local_lists[i].title.clone()
+        d.drawer.to_plex = true
+        d.drawer.naming = true
+        d.drawer.error = ""
+        d.drawer.remove = .None
         return
     }
     if (!d.drawer.lists && action != "queueSidebar") || i >= d.core.local_lists.len() { return }
@@ -151,7 +189,13 @@ fn queue_action(mut d:Desktop,action:str,arg:str) {
     let i = try { number(arg)? } catch { std.json.Bad { .. } => std.u64.MAX }
     if action == "queueBack" {
         if d.drawer.drag.is_some() { d.drawer.drag = .None }
-        else if d.drawer.naming { d.drawer.naming = false; d.drawer.draft.clear() }
+        else if d.drawer.saving != 0 { d.drawer.open = false }
+        else if d.drawer.naming {
+            d.drawer.naming = false
+            d.drawer.name = ""
+            d.drawer.draft.clear()
+            d.drawer.error = ""
+        }
         else if d.drawer.remove.is_some() { d.drawer.remove = .None }
         else { d.drawer.open = false }
     } else if action == "queueScroll" && d.drawer.drag.is_none() { d.drawer.y = i.to_f32()/64.0 }
