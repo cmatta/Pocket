@@ -122,7 +122,7 @@ before parsing stdout. Pass opaque IDs as individual string arguments.
 6. `plex/plex logout` deletes the local Keychain item. This does not revoke
    browser sessions or authorizations at Plex.
 
-## Persistent read worker
+## Persistent worker
 
 After selecting a library, launch **one** `plex/plex worker` per app session.
 It starts silently and runs up to ten requests concurrently. Each worker
@@ -140,7 +140,7 @@ Send one UTF-8 JSON object per line to stdin. Use a unique nonnegative integer
 `id` per outstanding request. `args` contains the CLI command followed by its
 arguments, all strings. Supported commands are `scope`, `browse`,
 `members`, `thumbnail`, `cover`, `stream`, `listen` and `audio`, plus the
-worker-only write command `createPlaylist` described below.
+worker-only commands `playlistTargets`, `createPlaylist` and `appendPlaylist`.
 Use a separate destination for each concurrent file transfer.
 
 Failed network requests include a numeric `requestStatus` alongside `error`.
@@ -175,6 +175,14 @@ milliseconds plus one). `ended` advances the queue. `fallback` requests a
 temporary original through `listen` for local playback. The separate `audio`
 command retains the stricter Part.size check for transfers.
 
+`["playlistTargets"]` reads the selected profile's paginated Plex audio playlist
+directory. `data` is an array of `{"id":"…","title":"…","addedAt":1700000000}`
+objects for static audio playlists, in Plex order. IDs use the same scope and
+codec as playlist browse rows. Empty playlists and playlists with songs from
+other libraries on the selected server can appear. `addedAt` is a recency
+timestamp: the later of Plex's `updatedAt` and `addedAt`, in epoch seconds,
+or zero when both are missing or invalid.
+
 `["createPlaylist", TITLE, IDS_JSON]` creates one Plex audio playlist in the
 selected profile, server and library. `IDS_JSON` is a JSON string containing
 an array of opaque scoped track IDs. Before any write, the worker validates a
@@ -195,22 +203,37 @@ One POST is sent only to the already selected server origin:
 `server://<machineIdentifier>/com.plexapp.plugins.library/library/metadata/<comma-separated rating keys>`
 URI percent-encoded. Playlist writes never race, retry, fall back to another
 endpoint, replay or follow redirects. Success is reported as
-`{"created":true}` only after a 2xx response confirms
+`{"created":true,"id":"…"}` only after a 2xx response confirms
 `MediaContainer.Metadata[0]` has the requested title as a string, `type`
 `playlist`, `playlistType` `audio`, a false `smart` flag, a `ratingKey`
 expressed as a number or decimal string, and a `leafCount` equal to the
 requested track count. A different count is an error
 saying Plex created the playlist with a different track count and to check
-Plex before trying again.
+Plex before trying again. The ID is scoped the same way as in `playlistTargets`.
 
 Local validation errors omit `requestStatus`. Verification errors report the
 read status and that no playlist was created. POST failures include the status: 401/403
 report access denied, other 4xx responses report that the playlist was not
 created, and 0, 408, redirects, 5xx responses and invalid 2xx responses report
 an uncertain outcome that may have created the playlist, so check Plex rather
-than retrying blindly. `createPlaylist` is rejected outside a worker. If the
-session changes or a launched write is cancelled after the request may have
-been sent, the reply also preserves that the playlist may have been created.
+than retrying blindly.
+
+`["appendPlaylist", PLAYLIST, SONG]` appends one scoped song to one scoped
+playlist in the selected profile. On the selected HTTPS origin, the worker
+verifies the target with `GET /playlists/<key>` (matching static audio playlist
+with a valid numeric `leafCount`)
+and verifies the song's library membership with `GET /library/metadata/<key>`.
+The preflight reads share a 15-second budget. It then sends one
+`PUT /playlists/<key>/items?uri=…` with a percent-encoded URI in the same format
+as creation, containing just that song's key. `data` is `{"added":true}` after
+a 2xx reply confirms the same static audio playlist and reports a `leafCount`
+exactly one higher than the preflight count. Plex can skip inaccessible items
+while returning a 2xx reply. The preflight checks
+membership in the selected library; it permits adding a song already present
+in the target playlist. There are no automatic write retries or alternate
+origins. If a playlist write may have been sent and the response cannot confirm
+it, including after cancellation or a session change, check Plex before trying
+again.
 
 Cancellation is best effort. It can race a completed request or file write.
 It produces no separate acknowledgement; unknown IDs are ignored. Requests
@@ -357,8 +380,10 @@ consistent with local cancellation; it doesn't identify what delayed the request
 ## Concurrent commands
 
 Session locks in `~/Library/Application Support/PlexIPodSync/` protect short
-Keychain operations. No session lock is held during browser authorization,
-PIN input, network requests or image conversion. Covers and thumbnails share
+Keychain operations. Playlist writes hold a shared lock during preflight and
+the write to keep the selected session stable. Other network requests, browser
+authorization, PIN input and image conversion run without a session lock.
+Covers and thumbnails share
 four slots across processes. Queued artwork waits before reading credentials. Audio,
 catalog and account commands use no cover slots. Use separate destination
 files for simultaneous transfers.

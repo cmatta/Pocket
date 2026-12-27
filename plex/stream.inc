@@ -36,7 +36,7 @@
     a.width = width;
     a.range = [NSString stringWithFormat:@"bytes=%llu-%llu", start, start+width-1];
     a.validator = _validator;
-    NSURLSessionTask *task = startTransfer(_url, state[@"server"][@"token"], NO, NO, 8, a,
+    NSURLSessionTask *task = startTransfer(_url, state[@"server"][@"token"], @"GET", NO, 8, a,
         ^(NSData *bytes, NSInteger status) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.tasks removeObjectForKey:request];

@@ -167,8 +167,11 @@ static id runJob(WorkerJob *job, NSArray *args) {
                 if (index && index < urls.count) prefer(state[@"server"], urls[index]);
             }
         } @catch (NSException *exception) {
-            if (job.write && [exception.name isEqual:@"PlexWorkerError"])
-                check(NO, @"Plex created the playlist, but the session changed. Check Plex before trying again.");
+            if (job.write && [exception.name isEqual:@"PlexWorkerError"]) {
+                check(NO, [args.firstObject isEqual:@"appendPlaylist"]
+                    ? @"Plex added the song, but the session changed. Check Plex before trying again."
+                    : @"Plex created the playlist, but the session changed. Check Plex before trying again.");
+            }
             @throw;
         }
         return response[@"data"];
@@ -288,9 +291,12 @@ static int worker(void) {
                     // A verified write result is final; otherwise cancellation
                     // after launch leaves a non-idempotent write uncertain.
                     if (job.cancelled && !(job.write && data != nil)) {
-                        error = job.write && job.started
-                            ? @"Cancelled. The playlist request outcome is uncertain and the playlist may have been created. Check Plex before trying again."
-                            : @"Cancelled.";
+                        error = @"Cancelled.";
+                        if (job.write && job.started) {
+                            error = [args.firstObject isEqual:@"appendPlaylist"]
+                                ? @"Cancelled. The song may have been added. Check Plex before trying again."
+                                : @"Cancelled. The playlist request outcome is uncertain and the playlist may have been created. Check Plex before trying again.";
+                        }
                         job.requestStatus = nil;
                     }
                 }

@@ -696,7 +696,7 @@ def worker_test(first, album):
 
 def playlist_worker_test():
     saved = (root / "state").read_bytes()
-    posts = root / "playlist.posts"
+    posts = root / "playlist.writes"
     title = "Road & Trip + é 🎷 / 100%"
     ordered = [scoped_id(15), scoped_id(12), scoped_id(15)]
     fifteen = dict(type="track", ratingKey="15")
@@ -724,14 +724,14 @@ def playlist_worker_test():
             # Read each distinct key in a batch. The reply can use a different
             # order; duplicates retain submission order in the playlist URI.
             send(1, ["createPlaylist", title, json.dumps(ordered)])
-            assert receive(1) == {"created": True}
+            assert receive(1) == {"created": True, "id": scoped_id("playlist:66")}
             assert posts.read_bytes() == b"."
 
             # Query-encoded titles and punctuation round-trip through the worker.
             special = "Déjà Vu_1.0 (Live) ~ A&B + C?"
             fixtures(playlist_routes(special, ["12"], playlist_metadata(special, 1)))
             send(2, ["createPlaylist", special, json.dumps([scoped_id(12)])])
-            assert receive(2) == {"created": True}
+            assert receive(2) == {"created": True, "id": scoped_id("playlist:66")}
 
             # A shorter server playlist is an uncertain outcome, never success.
             partial = "Partial Mix"
@@ -838,8 +838,97 @@ def playlist_worker_test():
             assert posts.read_bytes() == sent
             fixtures({**write, **first, **last})
             send(36, args)
-            assert receive(36) == {"created": True}
+            assert receive(36) == {"created": True, "id": scoped_id("playlist:66")}
             assert posts.read_bytes() == sent + b"."
+
+            # Source offsets count all rows, even when a page consists of
+            # ineligible targets. Section membership applies to the song.
+            second_page = playlist_route.replace("Start=0", "Start=2")
+            third_page = playlist_route.replace("Start=0", "Start=4")
+            good = playlist_metadata("Empty Mix", 0, "6")
+            row = good["MediaContainer"]["Metadata"][0]
+            fixtures({
+                playlist_route: dict(MediaContainer=dict(offset=0, totalSize=5, Metadata=[
+                    dict(row, ratingKey=101, smart=True), dict(row, ratingKey=102, playlistType="video")])),
+                second_page: dict(MediaContainer=dict(offset=2, totalSize=5, Metadata=[
+                    dict(row, ratingKey=6, addedAt=1700000000, updatedAt="1700000001"),
+                    dict(row, ratingKey=7, title="Older", addedAt=1600000000, updatedAt=1500000000,
+                         librarySectionID="8")])),
+                third_page: dict(MediaContainer=dict(offset=4, totalSize=5, Metadata=[
+                    dict(row, ratingKey="9", title="Unknown", addedAt=-1, updatedAt=True)])),
+            })
+            send(40, ["playlistTargets"])
+            assert receive(40) == [
+                dict(id=scoped_id("playlist:6"), title="Empty Mix", addedAt=1700000001),
+                dict(id=scoped_id("playlist:7"), title="Older", addedAt=1600000000),
+                dict(id=scoped_id("playlist:9"), title="Unknown", addedAt=0),
+            ]
+            fixtures({playlist_route: dict(httpStatus=403)})
+            send(41, ["playlistTargets"])
+            assert "Access denied" in receive(41, False, status=403)
+
+            put_uri = "server://machine/com.plexapp.plugins.library/library/metadata/12"
+            put = f"PUT {server}/playlists/6/items?uri={urllib.parse.quote(put_uri, safe='')} access"
+            target = f"GET {server}/playlists/6 access"
+            existing = playlist_metadata("Empty Mix", "8", "6")
+            valid = playlist_metadata("Empty Mix", 9, "6")
+            append = ["appendPlaylist", scoped_id("playlist:6"), scoped_id(12)]
+            sent = posts.read_bytes()
+            fixtures({target: existing, put: valid})
+            send(42, append)
+            assert receive(42) == {"added": True}
+            assert posts.read_bytes() == sent + b"."
+            sent += b"."
+            for i, playlist_id, song, expected in [
+                (43, scoped_id("playlist:6", ("1", "machine", "7")), scoped_id(12), "another library"),
+                (44, scoped_id("playlist:6"), scoped_id(12, ("42", "machine", "8")), "another library"),
+                (45, scoped_id("album:6"), scoped_id(12), "Invalid playlist identifier"),
+                (46, scoped_id(6), scoped_id(12), "Invalid playlist identifier"),
+                (47, scoped_id("playlist:6"), scoped_id("playlist:12"), "Invalid track identifier"),
+            ]:
+                send(i, ["appendPlaylist", playlist_id, song])
+                assert expected in receive(i, False)
+                assert posts.read_bytes() == sent
+            for i, invalid_row in enumerate([
+                dict(row, smart=True), dict(row, smart=None), dict(row, playlistType="video"),
+                dict(row, ratingKey=7), dict(row, leafCount=None),
+                dict(row, leafCount="18446744073709551615"),
+            ], 60):
+                fixtures({target: dict(MediaContainer=dict(Metadata=[invalid_row])), put: valid})
+                send(i, append)
+                assert "not added" in receive(i, False, status=200)
+                assert posts.read_bytes() == sent
+            fixtures({target: good, put: valid, **playlist_lookup(
+                ["12"], [dict(track, librarySectionID=8)])})
+            send(54, append)
+            assert "not added" in receive(54, False, status=200)
+            assert posts.read_bytes() == sent
+            alternate = put.replace(server, "https://offline")
+            for i, status, response, expected in [
+                (55, 302, dict(httpStatus=302), "may have been added"),
+                (56, 500, dict(httpStatus=500), "may have been added"),
+                (57, 200, playlist_metadata("Another Mix", 1, "7"), "may have been added"),
+                (58, 403, dict(httpStatus=403), "Access denied"),
+                (59, 0, dict(httpStatus=0), "may have been added"),
+            ]:
+                fixtures({target: existing, put: response, alternate: valid})
+                send(i, append)
+                assert expected in receive(i, False, status=status)
+                sent += b"."
+                assert posts.read_bytes() == sent
+
+            # Plex can return 200 while silently skipping an inaccessible song.
+            for i, count, expected in [
+                (66, 8, "8 instead of 9"), (67, 10, "10 instead of 9"),
+                (68, None, "invalid playlist response"), (69, True, "invalid playlist response"),
+            ]:
+                fixtures({target: existing, put: playlist_metadata("Empty Mix", count, "6"),
+                          alternate: valid})
+                send(i, append)
+                error = receive(i, False, status=200)
+                assert expected in error and "Check Plex before trying again" in error
+                sent += b"."
+                assert posts.read_bytes() == sent
 
             assert p.communicate(timeout=5) == (b"", b"") and p.returncode == 0
         finally:

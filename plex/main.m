@@ -322,10 +322,10 @@ static NSInteger audioStatus(AudioAttempt *a, NSInteger status, NSError *error,
     return a.width ? 206 : 200;
 }
 #ifdef MOCK
-static id fixtureReply(NSString *url, NSString *token, BOOL post, AudioAttempt *a) {
+static id fixtureReply(NSString *url, NSString *token, NSString *method, AudioAttempt *a) {
     NSDictionary *routes = decode([NSData dataWithContentsOfFile:
         [NSProcessInfo.processInfo.environment[@"MOCK_DIR"] stringByAppendingPathComponent:@"routes"]]);
-    id result = routes[[NSString stringWithFormat:@"%@ %@ %@", post ? @"POST" : @"GET", url, token ?: @"-"]];
+    id result = routes[[NSString stringWithFormat:@"%@ %@ %@", method, url, token ?: @"-"]];
     if (a.repeated && [result isKindOfClass:NSDictionary.class] && result[@"retryReply"])
         return result[@"retryReply"];
     if (a.range && [result isKindOfClass:NSDictionary.class]) {
@@ -336,14 +336,14 @@ static id fixtureReply(NSString *url, NSString *token, BOOL post, AudioAttempt *
     }
     return result;
 }
-static NSData *fixture(NSString *url, NSString *token, BOOL post,
+static NSData *fixture(NSString *url, NSString *token, NSString *method,
                        NSTimeInterval timeout, AudioAttempt *a, NSInteger *status) {
     if ([NSProcessInfo.processInfo.environment[@"MOCK_HOLD"] isEqual:url]) {
         fprintf(stderr, "paused\n");
         fflush(stderr);
         check(getchar() != EOF, @"Test interrupted.");
     }
-    id result = fixtureReply(url, token, post, a);
+    id result = fixtureReply(url, token, method, a);
     if ([result isKindOfClass:NSDictionary.class] && result[@"firstStatus"]) {
         static BOOL injected[2];
         @synchronized (Transport.class) {
@@ -409,9 +409,15 @@ typedef void (^Completion)(NSData *, NSInteger);
 #define HTTPS_OBJECT(object) ((__bridge const void *)(object))
 #ifdef MOCK
 // Exercise Blood's real request builder without starting a network task.
-@interface MockDownloadSession : NSObject
+@interface MockRequestSession : NSObject
+@property NSURLRequest *request;
 @end
-@implementation MockDownloadSession
+@implementation MockRequestSession
+- (id)dataTaskWithRequest:(NSURLRequest *)request completionHandler:(id)callback {
+    (void)callback;
+    self.request = request;
+    return self;
+}
 - (id)downloadTaskWithRequest:(NSURLRequest *)request completionHandler:(id)callback {
     (void)callback;
     NSString *client = [request valueForHTTPHeaderField:@"X-Plex-Client-Identifier"];
@@ -446,24 +452,31 @@ typedef void (^Completion)(NSData *, NSInteger);
 }
 @end
 #endif
-static NSURLSessionTask *startTransfer(NSString *url, NSString *token, BOOL post, BOOL xml,
+static NSURLSessionTask *startTransfer(NSString *url, NSString *token, NSString *method, BOOL xml,
                                       NSTimeInterval timeout, AudioAttempt *a, Completion complete) {
     NSURL *u = [NSURL URLWithString:url];
     const plexcatalog_HttpOptions options = {
-        .post = post, .xml = xml, .download = a != nil, .thumbnail = thumbnailCommand
+        .xml = xml, .download = a != nil, .thumbnail = thumbnailCommand
     };
 #ifdef MOCK
     check(plex_https_valid(HTTPS_OBJECT(u)), @"Invalid HTTPS URL.");
-    if (a) {
-        MockDownloadSession *mock = [MockDownloadSession new];
+    if (a || ![method isEqual:@"GET"]) {
+        MockRequestSession *mock = [MockRequestSession new];
         check(plex_https_start(HTTPS_OBJECT(mock), HTTPS_OBJECT(u), HTTPS_OBJECT(state[@"client"]),
-            HTTPS_OBJECT(token), &options, timeout, HTTPS_OBJECT(a.range), HTTPS_OBJECT(a.validator),
-            HTTPS_OBJECT(a.playbackID), HTTPS_OBJECT(complete)) != NULL, @"Invalid mock download.");
+            HTTPS_OBJECT(token), HTTPS_OBJECT(method), &options, timeout, HTTPS_OBJECT(a.range),
+            HTTPS_OBJECT(a.validator), HTTPS_OBJECT(a.playbackID), HTTPS_OBJECT(complete)) != NULL,
+            @"Invalid mock request.");
+        if (!a) {
+            check(mock.request != nil, @"Missing mock request.");
+            method = mock.request.HTTPMethod;
+            url = mock.request.URL.absoluteString;
+            token = [mock.request valueForHTTPHeaderField:@"X-Plex-Token"];
+        }
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             NSInteger status;
-            NSData *data = fixture(url, token, post, timeout, a, &status);
+            NSData *data = fixture(url, token, method, timeout, a, &status);
             if (thumbnailCommand && data.length > thumbnailByteLimit) complete(nil, -1);
             else complete(data, status);
         }
@@ -513,19 +526,19 @@ static NSURLSessionTask *startTransfer(NSString *url, NSString *token, BOOL post
     }
     NSURLSessionTask *task = (__bridge NSURLSessionTask *)plex_https_start(
         HTTPS_OBJECT(session), HTTPS_OBJECT(u), HTTPS_OBJECT(state[@"client"]), HTTPS_OBJECT(token),
-        &options, timeout, HTTPS_OBJECT(a.range), HTTPS_OBJECT(a.validator), HTTPS_OBJECT(a.playbackID),
-        HTTPS_OBJECT(callback));
+        HTTPS_OBJECT(method), &options, timeout, HTTPS_OBJECT(a.range), HTTPS_OBJECT(a.validator),
+        HTTPS_OBJECT(a.playbackID), HTTPS_OBJECT(callback));
     check(task != nil, @"Invalid HTTPS URL.");
     return task;
 #endif
 }
-static NSData *transfer(NSString *url, NSString *token, BOOL post, BOOL xml,
+static NSData *transfer(NSString *url, NSString *token, NSString *method, BOOL xml,
                         NSTimeInterval timeout, NSInteger *status) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSData *data;
     __block NSInteger code;
     dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
-    NSURLSessionTask *task = startTransfer(url, token, post, xml, timeout, nil, ^(NSData *body, NSInteger http) {
+    NSURLSessionTask *task = startTransfer(url, token, method, xml, timeout, nil, ^(NSData *body, NSInteger http) {
         data = body;
         code = http;
         dispatch_semaphore_signal(done);
@@ -556,7 +569,7 @@ uint64_t plex_cloud(const uint8_t *bytes, size_t len, const uint8_t *token, size
         NSString *path = accountText(bytes, len);
         check([path hasPrefix:@"/api/"], @"Invalid Plex account request.");
         NSData *data = transfer([cloud stringByAppendingString:path],
-            tokenLen ? accountText(token, tokenLen) : nil, post, xml, 15, &cloudStatus);
+            tokenLen ? accountText(token, tokenLen) : nil, post ? @"POST" : @"GET", xml, 15, &cloudStatus);
         if (!data) return 0;
         if (home && ![NSJSONSerialization JSONObjectWithData:data options:0 error:nil]) {
             NSXMLParser *parser = [[NSXMLParser alloc] initWithData:data];
@@ -659,7 +672,7 @@ void plex_route_start(uint64_t handle, uint64_t index, double timeout) {
     dispatch_semaphore_t ready = io->ready;
     NSString *origin = io->urls[index];
     NSURLSessionTask *task = startTransfer([origin stringByAppendingString:io->path], io->token,
-        NO, NO, timeout, nil, ^(NSData *body, NSInteger status) {
+         @"GET", NO, timeout, nil, ^(NSData *body, NSInteger status) {
             @synchronized (replies) {
                 [replies addObject:^(RouteIO *out) {
                     out->origin = origin;
@@ -696,7 +709,7 @@ void plex_route_send(uint64_t handle, uint64_t index, double timeout, bool resiz
     io->origin = io->urls[index];
     NSString *url = [io->origin stringByAppendingString:resize ? io->resize : io->path];
     if (!io->dest) {
-        io->body = transfer(url, io->token, NO, NO, timeout, &io->status);
+        io->body = transfer(url, io->token, @"GET", NO, timeout, &io->status);
         if (io->audioStart && io->status >= 500)
             os_log_error(OS_LOG_DEFAULT, "Pocket Plex track lookup HTTP %ld", (long)io->status);
         return;
@@ -723,20 +736,20 @@ void plex_route_send(uint64_t handle, uint64_t index, double timeout, bool resiz
 #ifdef MOCK
     attempt.repeated = !range && [io->lastDownload isEqual:url];
     io->lastDownload = url;
-    id result = fixtureReply(url, io->token, NO, attempt);
+    id result = fixtureReply(url, io->token, @"GET", attempt);
     io->samples = [result isKindOfClass:NSDictionary.class] ? result[@"mockBytes"] : nil;
     if (io->samples) {
         io->ticks = 0;
         NSString *token = io->token;
         io->deliver = ^{
             NSInteger status;
-            NSData *body = fixture(url, token, NO, timeout, attempt, &status);
+            NSData *body = fixture(url, token, @"GET", timeout, attempt, &status);
             complete(body, status);
         };
         return;
     }
 #endif
-    io->download = startTransfer(url, io->token, NO, NO, timeout, attempt, complete);
+    io->download = startTransfer(url, io->token, @"GET", NO, timeout, attempt, complete);
 }
 double plex_audio_elapsed(uint64_t handle) {
     RouteIO *io = (RouteIO *)handle;
@@ -968,7 +981,7 @@ uint64_t plex_probe_fetch(uint64_t handle, uint64_t index, const uint8_t *path, 
     io->origin = io->urls[index];
     NSInteger status;
     io->body = transfer([io->origin stringByAppendingString:accountText(path, len)],
-                        io->access, NO, NO, timeout, &status);
+                        io->access, @"GET", NO, timeout, &status);
     return io->body.length;
 }
 void plex_probe_copy(uint64_t handle, uint8_t *bytes, size_t len) {
@@ -1172,38 +1185,44 @@ void plex_output(const uint8_t *bytes, size_t len) {
         stagedProfiles = [decode([NSData dataWithBytes:bytes length:len]) valueForKey:@"id"];
     check(fwrite(bytes, 1, len, stdout) == len && puts("") >= 0 && fflush(stdout) == 0, @"Cannot write Plex response.");
 }
-// Playlist preflight and creation stay on the selected origin. Blood
+// Playlist preflight and writes stay on the selected origin. Blood
 // validates the request and constructs the paths.
 static NSTimeInterval playlistPreflightDeadline;
-uint64_t plex_playlist_track(const uint8_t *bytes, size_t len) {
+uint64_t plex_playlist_local(const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         NSString *opaque = accountText(bytes, len);
-        check(opaque != nil, @"Invalid track identifier.");
-        NSString *key = local(opaque);
-        if (!digits(key)) return 0;
-        reply = [key dataUsingEncoding:NSUTF8StringEncoding];
+        if (!opaque) return 0;
+        reply = [local(opaque) dataUsingEncoding:NSUTF8StringEncoding];
         return reply.length;
     }
 }
-int64_t plex_playlist_request(const uint8_t *bytes, size_t len, bool post) {
+int64_t plex_playlist_request(const uint8_t *verb, size_t verbLen, const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         check(workerChild, @"Playlist changes require the Plex worker.");
+        NSString *method = accountText(verb, verbLen);
         NSString *path = accountText(bytes, len);
-        NSString *prefix = post ? @"/playlists?type=audio&smart=0&title=" : @"/library/metadata/";
-        check(path != nil && len <= 65536 && [path hasPrefix:prefix], @"Invalid playlist request.");
+        check(path != nil && len <= 65536, @"Invalid playlist request.");
+        BOOL get = [method isEqual:@"GET"];
+        BOOL post = [method isEqual:@"POST"];
+        BOOL put = [method isEqual:@"PUT"];
+        check((get && matches(path, @"\\A/(library/metadata/[0-9]+(,[0-9]+)*|playlists/[0-9]+)\\z")) ||
+              (post && [path hasPrefix:@"/playlists?type=audio&smart=0&title="]) ||
+              (put && matches(path, @"\\A/playlists/[0-9]+/items\\?uri=[a-zA-Z0-9.%_-]+\\z")),
+              @"Invalid playlist request.");
         NSDictionary *server = state[@"server"];
         NSString *origin = server[@"url"];
         NSString *token = server[@"token"];
         NSURL *url = origin ? [NSURL URLWithString:[origin stringByAppendingString:path]] : nil;
         check(token.length && url != nil && [url.scheme isEqual:@"https"] && url.host.length &&
-              [url.path isEqual:(post ? @"/playlists" : path)] && !url.user && !url.password && !url.fragment,
-              @"Invalid Plex server.");
+              [url.path isEqual:[path componentsSeparatedByString:@"?"].firstObject] &&
+              !url.user && !url.password && !url.fragment,
+               @"Invalid Plex server.");
         reply = nil;
-        NSTimeInterval timeout = post ? 15.0 : playlistPreflightDeadline - NSProcessInfo.processInfo.systemUptime;
+        NSTimeInterval timeout = get ? playlistPreflightDeadline - NSProcessInfo.processInfo.systemUptime : 15.0;
         if (timeout <= 0) return 0;
 #ifdef MOCK
-        if (post && getenv("MOCK_TRACE_PLAYLIST")) {
-            NSString *log = [sessionDirectory() stringByAppendingPathComponent:@"playlist.posts"];
+        if (!get && getenv("MOCK_TRACE_PLAYLIST")) {
+            NSString *log = [sessionDirectory() stringByAppendingPathComponent:@"playlist.writes"];
             int fd = open(log.fileSystemRepresentation, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW, 0600);
             check(fd >= 0 && write(fd, ".", 1) == 1, @"Cannot count mock playlist writes.");
             close(fd);
@@ -1211,7 +1230,7 @@ int64_t plex_playlist_request(const uint8_t *bytes, size_t len, bool post) {
 #endif
         // Use the selected HTTPS origin directly. The transport rejects redirects.
         NSInteger status = 0;
-        reply = transfer([origin stringByAppendingString:path], token, post, NO, timeout, &status);
+        reply = transfer(url.absoluteString, token, method, NO, timeout, &status);
         return status;
     }
 }
@@ -1224,13 +1243,18 @@ void plex_playlist_fail(const uint8_t *bytes, size_t len, int64_t status) {
         check(NO, accountText(bytes, len));
     }
 }
-static void createPlaylist(NSArray<NSString *> *args) {
+static void changePlaylist(NSArray<NSString *> *args) {
     check(workerChild, @"Playlist changes require the Plex worker.");
     NSArray *scope = state[@"scope"];
     check([scope isKindOfClass:NSArray.class] && scope.count == 3, @"Choose a library first.");
-    NSData *request = encode(@{@"machine":scope[1], @"section":scope[2], @"title":args[2], @"ids":args[3]});
+    BOOL append = [args[1] isEqual:@"appendPlaylist"];
+    NSData *request = encode(append
+        ? @{@"machine":scope[1], @"section":scope[2], @"playlist":args[2], @"song":args[3]}
+        : @{@"machine":scope[1], @"section":scope[2], @"title":args[2], @"ids":args[3]});
     playlistPreflightDeadline = NSProcessInfo.processInfo.systemUptime + 15.0;
-    check(plex_create_playlist(request.bytes, request.length) == 1, @"Invalid playlist request.");
+    int result = append ? plex_append_playlist(request.bytes, request.length) :
+        plex_create_playlist(request.bytes, request.length);
+    check(result == 1, @"Invalid playlist request.");
 }
 static void browse(NSArray<NSString *> *args, BOOL members) {
     browsing = YES;
@@ -1329,6 +1353,7 @@ static BOOL readCommand(NSArray *args) {
     if (![args isKindOfClass:NSArray.class] || !args.count) return NO;
     for (id arg in args) if (![arg isKindOfClass:NSString.class]) return NO;
     if ([args[0] isEqual:@"browse"]) return args.count == 6;
+    if ([args[0] isEqual:@"playlistTargets"]) return args.count == 1;
     if ([args[0] isEqual:@"stream"]) return args.count == 2;
     if ([args[0] isEqual:@"listen"]) return args.count == 3;
     return args.count == 3 && [@[@"members", @"audio", @"thumbnail", @"cover"] containsObject:args[0]];
@@ -1336,12 +1361,17 @@ static BOOL readCommand(NSArray *args) {
 static BOOL writeCommand(NSArray *args) {
     if (![args isKindOfClass:NSArray.class] || args.count != 3) return NO;
     for (id arg in args) if (![arg isKindOfClass:NSString.class]) return NO;
-    return [args[0] isEqual:@"createPlaylist"];
+    return [args[0] isEqual:@"createPlaylist"] || [args[0] isEqual:@"appendPlaylist"];
 }
 static void runRead(NSArray *args) {
     NSString *cmd = args[1];
     check(state[@"scope"] != nil, @"Choose a library first.");
-    if ([cmd isEqual:@"createPlaylist"]) createPlaylist(args);
+    if ([cmd isEqual:@"createPlaylist"] || [cmd isEqual:@"appendPlaylist"]) changePlaylist(args);
+    else if ([cmd isEqual:@"playlistTargets"]) {
+        check(workerChild, @"Playlist targets require the Plex worker.");
+        browsing = YES;
+        check(plex_playlist_targets() == 1, @"Invalid or incomplete playlist response.");
+    }
     else if ([cmd isEqual:@"browse"]) browse(args, NO);
     else if ([cmd isEqual:@"members"]) browse(args, YES);
     else if ([cmd isEqual:@"stream"]) {

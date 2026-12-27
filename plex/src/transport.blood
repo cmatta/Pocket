@@ -75,21 +75,21 @@ fn image_url(url: std.ffi.Ptr<()>) -> bool needs { URLSession } {
 }
 
 @derive(Copy) @repr(C)
-pub struct HttpOptions { post: bool, xml: bool, download: bool, thumbnail: bool }
+pub struct HttpOptions { xml: bool, download: bool, thumbnail: bool }
 
 // The callback is a task delegate for bounded thumbnails, otherwise a
 // Foundation completion block. NSURLSession takes ownership before resume.
 @export("plex_https_start")
 pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, client: std.ffi.Ptr<()>,
-                   token: Option<std.ffi.Ptr<()>>, options: HttpOptions, timeout: f64,
+                   token: Option<std.ffi.Ptr<()>>, method: std.ffi.Ptr<()>, options: HttpOptions, timeout: f64,
                    range: Option<std.ffi.Ptr<()>>, validator: Option<std.ffi.Ptr<()>>,
                    playback: Option<std.ffi.Ptr<()>>, callback: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> {
-    let HttpOptions { post, xml, download, thumbnail } = options
+    let HttpOptions { xml, download, thumbnail } = options
     if !https_valid(value) { return .None }
     let .Some(url) = value else { return .None }
     provide { URLSession } {
         let req = URLSession.request(URLSession.requests(), url)
-        URLSession.method(req, if post { ns(c"POST") } else { ns(c"GET") })
+        URLSession.method(req, method)
         URLSession.timeout(req, timeout)
         URLSession.header(req, client, ns(c"X-Plex-Client-Identifier"))
         URLSession.header(req, ns(c"Plex iPod Sync"), ns(c"X-Plex-Product"))
