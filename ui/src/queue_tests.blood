@@ -21,8 +21,8 @@ test "queue actions preserve playback and shuffled duplicate identities" {
     let d = preview_state()
     desktop_action(mut d,"queue","")
     play_album_from(mut d,[0,1,2,3,4,5],2)
-    desktop_action(mut d,"queueDrag","3")
-    desktop_action(mut d,"queueDrop","1")
+    queue_drag(mut d,3,.Start,0.0)
+    queue_drag(mut d,3,.End,-112.0)
     assert d.core.queue == [2,5,3,4]
     desktop_action(mut d,"queueRemove","2")
     desktop_action(mut d,"queueJump","1")
@@ -110,9 +110,17 @@ test "drawer drag, save and reopen use the presented rows" {
     w.prefer(.Instant)
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     w.input_with(mut d,.Down { x:1091.0,y:205.0 },desktop_draw,route_desktop)
+    assert d.drawer.drag == .Some(1) && d.drawer.drag_y == 0.0
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Move { x:1091.0,y:220.0 },desktop_draw,route_desktop)
+    assert d.drawer.drag_y == 15.0 && d.drawer.target == 1
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     w.input_with(mut d,.Move { x:1091.0,y:317.0 },desktop_draw,route_desktop)
+    assert d.drawer.target == 3 && d.core.queue == [0,1,2,3,4]
+    assert queue_drop_y(1,d.drawer.target,1,0.0) == 168.0
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     w.input_with(mut d,.Up { x:1091.0,y:317.0 },desktop_draw,route_desktop)
-    assert d.core.queue == [0,2,3,1,4]
+    assert d.drawer.drag.is_none() && d.core.queue == [0,2,3,1,4]
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     w.input_with(mut d,.Down { x:868.0,y:635.0 },desktop_draw,route_desktop)
     w.input_with(mut d,.Up { x:868.0,y:635.0 },desktop_draw,route_desktop)
@@ -129,4 +137,22 @@ test "drawer drag, save and reopen use the presented rows" {
     w.input_with(mut d,.Down { x:897.0,y:84.0 },desktop_draw,route_desktop)
     w.input_with(mut d,.Up { x:897.0,y:84.0 },desktop_draw,route_desktop)
     assert d.core.queue == [0,2,3,1,4] && !d.drawer.lists
+}
+
+test "upward insertion line follows the scrolled queue and cancellation never commits" {
+    let d = preview_state()
+    d.core.queue = [0,1,2,3,4,5,6]
+    d.core.position = 1
+    d.drawer = QueueDrawer { open:true,slide:1.0,y:18.5 }
+    queue_drag(mut d,5,.Start,0.0)
+    queue_drag(mut d,5,.Move,-115.0)
+    assert d.drawer.target == 3 && queue_drop_y(5,3,2,d.drawer.y) == 37.5
+    assert queue_card_top(5,3,149.5,-115.0,37.5,425.0) >= 41.5
+    assert queue_card_top(1,3,0.0,135.0,168.0,425.0)+52.0 <= 164.0
+    queue_drag(mut d,5,.Cancel,0.0)
+    queue_drag(mut d,5,.End,-115.0)
+    assert d.drawer.drag.is_none() && d.core.queue == [0,1,2,3,4,5,6]
+    queue_drag(mut d,5,.Start,0.0)
+    desktop_action(mut d,"queueBack","")
+    assert d.drawer.open && d.drawer.drag.is_none()
 }

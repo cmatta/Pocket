@@ -1,7 +1,7 @@
 namespace pocket
 
 // Scroll carries an absolute, clamped offset in content points.
-pub enum UiMsg { Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64) }
+pub enum UiMsg { Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64), QueueDrag(u64,ui.DragKind,f32) }
 
 struct ButtonAction { name:str, arg:str = "" }
 

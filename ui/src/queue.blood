@@ -3,7 +3,41 @@ namespace pocket
 struct QueueDrawer {
     open:bool = false, slide:f32 = 0.0, last:u64 = 0, y:f32 = 0.0,
     lists:bool = false, naming:bool = false, name:str = "", remove:Option<u64> = .None,
-    draft:Vec<str> = [], drag:Option<u64> = .None, target:u64 = 0
+    draft:Vec<str> = [], drag:Option<u64> = .None, drag_y:f32 = 0.0, target:u64 = 0
+}
+
+const QUEUE_ROW:f32 = 56.0
+
+// Keep the source mounted for pointer capture. Only commit the previewed
+// destination on release, while the same queue occurrence is still active.
+fn queue_drag(mut d:Desktop,i:u64,kind:ui.DragKind,dy:f32) {
+    if kind is .Cancel { d.drawer.drag = .None; return }
+    if !d.drawer.open || d.drawer.lists || d.drawer.naming ||
+        i <= d.core.position || i >= d.core.queue.len() { return }
+    if kind is .Start { d.drawer.drag = .Some(i) }
+    if d.drawer.drag != .Some(i) { return }
+    d.drawer.drag_y = dy
+    let pos = (i.to_f32()+0.5+dy/QUEUE_ROW).max((d.core.position+1).to_f32())
+    let target = std.num.min(pos.to_u64(),d.core.queue.len()-1)
+    d.drawer.target = target
+    if kind is .End {
+        d.drawer.drag = .None
+        queue_move(mut d,i,target)
+        d.session.viewport_dirty = true
+    }
+}
+
+fn queue_drop_y(from:u64,target:u64,start:u64,y:f32) -> f32 {
+    // Moving down removes a slot before the destination, so mark its lower edge.
+    let gap = if target > from { target+1 } else { target }
+    (gap-start).to_f32()*QUEUE_ROW-y
+}
+
+fn queue_card_top(from:u64,target:u64,origin:f32,dy:f32,gap:f32,height:f32) -> f32 {
+    // Hold the card just clear of the marked edge until the next slot wins.
+    let pointer = origin+dy+2.0
+    let top = if target > from { pointer.min(gap-56.0) } else { pointer.max(gap+4.0) }
+    top.max(0.0).min(height-52.0)
 }
 
 fn queue_slide(mut q:QueueDrawer,now:u64) -> bool {
@@ -116,17 +150,13 @@ fn queue_action(mut d:Desktop,action:str,arg:str) {
     if !d.drawer.open && action != "queueSidebar" { return }
     let i = try { number(arg)? } catch { std.json.Bad { .. } => std.u64.MAX }
     if action == "queueBack" {
-        if d.drawer.naming { d.drawer.naming = false; d.drawer.draft.clear() }
+        if d.drawer.drag.is_some() { d.drawer.drag = .None }
+        else if d.drawer.naming { d.drawer.naming = false; d.drawer.draft.clear() }
         else if d.drawer.remove.is_some() { d.drawer.remove = .None }
         else { d.drawer.open = false }
-    } else if action == "queueScroll" { d.drawer.y = i.to_f32()/64.0 }
+    } else if action == "queueScroll" && d.drawer.drag.is_none() { d.drawer.y = i.to_f32()/64.0 }
     else if action == "queueJump" && i > d.core.position { playback_action(mut d,"jump",arg) }
     else if action == "queueRemove" { queue_remove(mut d,i) }
     else if action == "queueClear" { playback_action(mut d,"stop",""); d.drawer.y = 0.0; d.status = "Queue cleared." }
-    else if action == "queueDrag" { d.drawer.drag = .Some(i); d.drawer.target = i }
-    else if action == "queueOver" { d.drawer.target = i }
-    else if action == "queueDrop" {
-        if d.drawer.drag is .Some(from) { queue_move(mut d,from,i) }
-        d.drawer.drag = .None
-    } else { local_playlist_action(mut d,action,arg,i) }
+    else { local_playlist_action(mut d,action,arg,i) }
 }

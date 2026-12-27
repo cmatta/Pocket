@@ -14,23 +14,28 @@ priv fn queue_hit(mut v:ui.View<UiMsg>,title:str,action:str,i:u64) {
     v.button_box("hit",title,.Fill,.Fill,style,.Action(action.clone(),"$i"))
 }
 
-priv fn queue_song(d:Desktop,mut v:ui.View<UiMsg>,i:u64,current:bool) {
+priv fn queue_metadata(d:Desktop,mut v:ui.View<UiMsg>,i:u64,width:f32,current:bool) {
     let t = d.core.lib.tracks[d.core.queue[i]]
-    let tint = d.drawer.drag.is_some() && d.drawer.target == i
-    let style = v.style(ui.Style { bg:.Some(canvas_rgb(if tint { 0xfce1e8 } else { 0xffffff })),radius:7.0 })
-    v.row("song-$i",ui.Box { h:.Fixed(56.0),align:.Center,style }) { mut v =>
+    v.row("info",ui.Box { w:.Fixed(width),h:.Fill,align:.Center,gap:8.0 }) { mut v =>
+        draw_sleeve(mut v,Row { title:t.title.clone(),subtitle:t.artist.clone(),art:t.art.clone(),
+            time:"",index:i,mark:0 },40.0,false,d.covers)
+        let text = width-100.0
+        v.col("labels",ui.Box { w:.Fixed(text) }) { mut v =>
+            canvas_label(mut v,"title",t.title,text,19.0,13.0,ui.FACE_SEMIBOLD,if current { 0xd62246 } else { 0x202024 })
+            canvas_label(mut v,"artist",t.artist,text,17.0,12.0,ui.FACE_REGULAR,0x696970)
+        }
+        canvas_label(mut v,"time",duration(t.duration),44.0,20.0,11.0,ui.FACE_TABULAR_MONO,0x707078,.Right)
+    }
+}
+
+priv fn queue_song(d:Desktop,mut v:ui.View<UiMsg>,i:u64,current:bool,top:f32 = 0.0,height:f32 = 0.0) {
+    let t = d.core.lib.tracks[d.core.queue[i]]
+    let lifted = d.drawer.drag == .Some(i)
+    let style = v.style(ui.Style { opacity:if lifted { 0.18 } else { 1.0 } })
+    v.row("song-$i",ui.Box { h:.Fixed(QUEUE_ROW),align:.Center,style }) { mut v =>
         let width = if current { 312.0f32 } else { 260.0f32 }
         v.stack("song",ui.Box { w:.Fixed(width),h:.Fixed(52.0) }) { mut v =>
-            v.row("info",ui.Box { h:.Fill,align:.Center,gap:8.0 }) { mut v =>
-                draw_sleeve(mut v,Row { title:t.title.clone(),subtitle:t.artist.clone(),art:t.art.clone(),
-                    time:"",index:i,mark:0 },40.0,false,d.covers)
-                let text = width-100.0
-                v.col("labels",ui.Box { w:.Fixed(text) }) { mut v =>
-                    canvas_label(mut v,"title",t.title,text,19.0,13.0,ui.FACE_SEMIBOLD,if current { 0xd62246 } else { 0x202024 })
-                    canvas_label(mut v,"artist",t.artist,text,17.0,12.0,ui.FACE_REGULAR,0x696970)
-                }
-                canvas_label(mut v,"time",duration(t.duration),44.0,20.0,11.0,ui.FACE_TABULAR_MONO,0x707078,.Right)
-            }
+            queue_metadata(d,mut v,i,width,current)
             if !current { queue_hit(mut v,"Play ${t.title}","queueJump",i) }
         }
         if !current {
@@ -41,13 +46,32 @@ priv fn queue_song(d:Desktop,mut v:ui.View<UiMsg>,i:u64,current:bool) {
             v.stack("grip",ui.Box { w:.Fixed(26.0),h:.Fixed(32.0),align:.Center,justify:.Center }) { mut v =>
                 v.system_symbol("drag","line.3.horizontal",26.0,14.0,1u8,.Color { color:canvas_rgb(0x94949b) })
             }
-            let low = d.core.position+1
-            let high = d.core.queue.len()-1
+            let remaining = (d.core.queue.len()-i-1).to_f32()*QUEUE_ROW
             v.on_drag() { ev =>
-                if ev.kind is .Start { return .Some(.Action("queueDrag","$i")) }
-                let pos = (i.to_f32()+0.5+(ev.y-ev.start_y)/56.0).max(low.to_f32()).min(high.to_f32()).to_u64()
-                if ev.kind is .Cancel { return .Some(.Action("queueDrop","$i")) }
-                .Some(.Action(if ev.kind is .End { "queueDrop" } else { "queueOver" },"$pos"))
+                let dy = (ev.y-ev.start_y).max((-top).min(0.0)).min((height-top-QUEUE_ROW).max(0.0)).min(remaining)
+                .Some(.QueueDrag(i,ev.kind,dy))
+            }
+        }
+    }
+}
+
+priv fn queue_lift(d:Desktop,mut v:ui.View<UiMsg>,start:u64,y:f32,height:f32) {
+    let .Some(i) = d.drawer.drag else { return }
+    if i < start || i >= d.core.queue.len() || d.drawer.target < start { return }
+    let gap = queue_drop_y(i,d.drawer.target,start,y).max(3.0).min(height-3.0)
+    let top = queue_card_top(i,d.drawer.target,(i-start).to_f32()*QUEUE_ROW-y,d.drawer.drag_y,gap,height)
+    let ink = canvas_rgb(0x27272d)
+    let card = v.style(ui.Style { bg:.Some(canvas_rgb(0xffffff)),radius:10.0,
+        border_w:1.0,border:.Some(canvas_rgb(0xd1d1d7)),shadow_alpha:0.24,shadow_dy:4.0,shadow_blur:10.0 })
+    v.stack("dragFeedback",ui.Box { w:.Fixed(312.0),h:.Fixed(height) }) { mut v =>
+        sleeve_shape(mut v,1.0,3.0,gap-1.5,306.0,3.0,1.5,ink)
+        sleeve_disc(mut v,1.0,3.5,gap,3.5,ink)
+        sleeve_disc(mut v,1.0,308.5,gap,3.5,ink)
+        v.col("lift",ui.Box { h:.Fill,pad:ui.Insets { top,left:9.0 } }) { mut v =>
+            v.row("card",ui.Box { w:.Fixed(294.0),h:.Fixed(52.0),align:.Center,
+                pad:ui.Insets.xy(8.0,0.0),gap:6.0,style:card }) { mut v =>
+                queue_metadata(d,mut v,i,246.0,false)
+                v.system_symbol("handle","line.3.horizontal",26.0,15.0,1u8,.Color { color:ink })
             }
         }
     }
@@ -90,16 +114,16 @@ priv fn queue_rows(d:Desktop,mut v:ui.View<UiMsg>,height:f32) {
         canvas_label(mut v,"empty",hint,312.0,48.0,13.0,ui.FACE_REGULAR,0x68686f,.Center)
         return
     }
-    let limit = (count.to_f32()*56.0-height).max(0.0)
+    let limit = (count.to_f32()*QUEUE_ROW-height).max(0.0)
     let y = d.drawer.y.min(limit)
-    let first = (y/56.0).to_u64()
-    let end = std.num.min(count,first+(height/56.0).to_u64()+2)
-    let at = ui.ListAt { first,anchor:first,top:first.to_f32()*56.0-y,sticky:.None,end,count }
+    let first = (y/QUEUE_ROW).to_u64()
+    let end = std.num.min(count,first+(height/QUEUE_ROW).to_u64()+2)
+    let at = ui.ListAt { first,anchor:first,top:first.to_f32()*QUEUE_ROW-y,sticky:.None,end,count }
     let style = v.style(ui.Style { clip_children:true })
     v.list("upcoming",ui.Box { w:.Fixed(312.0),h:.Fixed(height),style },at) { mut v =>
         for n in first..end {
             if d.drawer.lists { queue_playlist(d,mut v,n) }
-            else { queue_song(d,mut v,start+n,false) }
+            else { queue_song(d,mut v,start+n,false,n.to_f32()*QUEUE_ROW-y,height) }
         }
     }
     v.on_input() { move ev =>
@@ -108,6 +132,7 @@ priv fn queue_rows(d:Desktop,mut v:ui.View<UiMsg>,height:f32) {
             _ => .Pass,
         }
     }
+    if !d.drawer.lists { queue_lift(d,mut v,start,y,height) }
 }
 
 priv fn queue_body(d:Desktop,mut v:ui.View<UiMsg>,h:f32) {

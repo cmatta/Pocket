@@ -350,6 +350,7 @@ fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
         .PlayGroup => desktop_action(mut d,"playGroup","0"),
         .ShuffleGroup => desktop_action(mut d,"shuffleGroup","0"),
         .PlayRow(i) => desktop_action(mut d,"play","$i"),
+        .QueueDrag(i,kind,dy) => queue_drag(mut d,i,kind,dy),
         .Action(action,arg) => desktop_action(mut d,action,arg),
         .Scroll(y) => {
             if account_open(d) { return }

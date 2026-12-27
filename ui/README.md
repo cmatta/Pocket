@@ -127,7 +127,8 @@ cancels pending conversion. The original on Plex stays untouched. See the
 The list button beside the timeline opens **Queue**. Play an album to queue
 the whole record, or start on any song for the rest of the album. Use **Play
 Next** or **Add to Queue** from a song’s menu. Click an upcoming song to jump
-to it, drag its handle to reorder, or click the minus to remove it. **Clear
+to it, drag its handle to reorder, or click the minus to remove it. A dark
+line marks where the lifted song will land. Press Escape to cancel the drag. **Clear
 Queue** stops playback. Escape closes the panel.
 
 **Save as Playlist…** captures the current song and upcoming songs in order.
