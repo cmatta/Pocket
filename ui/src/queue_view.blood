@@ -121,7 +121,10 @@ priv fn queue_playlist(d:Desktop,mut v:ui.View<UiMsg>,i:u64) {
                             196.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
                     }
                 }
-                queue_hit(mut v,"Open ${list.title}","localPlaylist",i)
+                if d.place.section == "On My Mac" && d.model.header.title == list.title && !showing_results(d.find) {
+                    let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()) })
+                    v.button_box("rename","Rename ${list.title}",.Fill,.Fill,hit,.Action("renameDrawer",list.title.clone()))
+                } else { queue_hit(mut v,"Open ${list.title}","localPlaylist",i) }
                 context_input(mut v)
             }
             v.stack("copy",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0) }) { mut v =>

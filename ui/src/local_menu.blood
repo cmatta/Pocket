@@ -1,10 +1,13 @@
 namespace pocket
 
 struct LocalMenu {
-    title:str = "", x:f32 = 0.0, y:f32 = 0.0, confirm:bool = false
+    title:str = "", x:f32 = 0.0, y:f32 = 0.0, confirm:bool = false, drawer:bool = false
 }
 
 fn sidebar_top(height:f32) -> f32 { if height < 620.0 { 4.0 } else { 18.0 } }
+fn sidebar_playlist_top(d:Desktop,height:f32) -> f32 {
+    14.0+sidebar_top(height)+4.0+18.0+36.0+d.links.len().to_f32()*38.0+36.0
+}
 fn sidebar_playlist_room(height:f32) -> u64 { ((height-570.0).max(0.0)/34.0).to_u64() }
 
 fn context_input(mut v:ui.View<UiMsg>) {
@@ -23,7 +26,7 @@ fn local_menu_open(mut d:Desktop,x:f32,y:f32,width:f32,height:f32) -> bool {
     let i = std.u64.MAX
     if x >= 14.0 && x < 191.0 {
         // Rail padding, spacer, heading, search field, links and On My Mac.
-        let top = 14.0+sidebar_top(height)+4.0+18.0+36.0+d.links.len().to_f32()*38.0+36.0
+        let top = sidebar_playlist_top(d,height)
         if y < top { return false }
         i = ((y-top)/34.0).to_u64()
         if i >= sidebar_playlist_room(height) || y-top-i.to_f32()*34.0 >= 30.0 { return false }
@@ -35,7 +38,7 @@ fn local_menu_open(mut d:Desktop,x:f32,y:f32,width:f32,height:f32) -> bool {
         i = ((y-57.0+d.drawer.y.min(limit))/QUEUE_ROW).to_u64()
     }
     if i >= d.core.local_lists.len() { return false }
-    d.local_menu = LocalMenu { title:d.core.local_lists[i].title.clone(),x,y }
+    d.local_menu = LocalMenu { title:d.core.local_lists[i].title.clone(),x,y,drawer:x >= 191.0 }
     d.drawer.remove = .None
     true
 }
@@ -60,6 +63,11 @@ fn delete_local_playlist(mut d:Desktop,i:u64) {
 
 fn local_menu_action(mut d:Desktop,action:str) -> bool {
     if d.local_menu.title.is_empty() { return false }
+    if action == "localRename" && !d.local_menu.confirm {
+        let menu = std.mem.replace(mut d.local_menu,LocalMenu {})
+        begin_rename(mut d,menu.title,menu.drawer)
+        return true
+    }
     if action == "localDelete" { d.local_menu.confirm = true; return true }
     if action == "localConfirm" && d.local_menu.confirm {
         let title = d.local_menu.title.clone()
@@ -99,21 +107,27 @@ fn draw_local_menu(d:Desktop,mut v:ui.View<UiMsg>) {
             local_delete_prompt(mut v,menu.title)
         } else {
             let left = menu.x.min(v.width()-192.0).max(0.0)
-            let top = menu.y.min(v.height()-44.0).max(0.0)
+            let top = menu.y.min(v.height()-76.0).max(0.0)
             let panel = v.style(ui.Style { radius:12.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d5)),
                 bg:.Some(canvas_rgb(0xfcfcfd)),shadow_alpha:0.18,shadow_dy:4.0,shadow_blur:10.0 })
             v.row("anchor",ui.Box { h:.Fill,pad:ui.Insets { left,top } }) { mut v =>
-                v.stack("menu",ui.Box { w:.Fixed(192.0),h:.Fixed(44.0),style:panel,pad:ui.Insets.xy(6.0,6.0) }) { mut v =>
-                    let label = "Delete Playlist…"
-                    v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0,pad:ui.Insets { left:8.0 } }) { mut v =>
-                        v.system_symbol("icon","trash",20.0,14.0,0u8,.Color { color:canvas_rgb(0xd62246) })
-                        canvas_label(mut v,"label",label,140.0,22.0,13.0,ui.FACE_MEDIUM,0xd62246)
-                    }
-                    let hit = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
-                        radius:6.0,hover_bg:.Some(ui.Color.from_rgb(0xd62246,0.08)) })
-                    v.button_box("delete",label,.Fill,.Fill,hit,.Action("localDelete",""))
+                v.col("menu",ui.Box { w:.Fixed(192.0),h:.Fixed(76.0),style:panel,pad:ui.Insets.xy(6.0,6.0) }) { mut v =>
+                    local_menu_item(mut v,"localRename","Rename","pencil",0x202024)
+                    local_menu_item(mut v,"localDelete","Delete Playlist…","trash",0xd62246)
                 }
             }
         }
+    }
+}
+
+priv fn local_menu_item(mut v:ui.View<UiMsg>,action:str,label:str,icon:str,color:u32) {
+    v.stack(action,ui.Box { h:.Fixed(32.0) }) { mut v =>
+        v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0,pad:ui.Insets { left:8.0 } }) { mut v =>
+            v.system_symbol("icon",icon,20.0,14.0,0u8,.Color { color:canvas_rgb(color) })
+            canvas_label(mut v,"label",label,140.0,22.0,13.0,ui.FACE_MEDIUM,color)
+        }
+        let hit = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+            radius:6.0,hover_bg:.Some(ui.Color.from_rgb(color,0.08)) })
+        v.button_box("hit",label,.Fill,.Fill,hit,.Action(action.clone(),""))
     }
 }

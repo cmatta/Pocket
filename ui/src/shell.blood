@@ -7,6 +7,7 @@ struct Location {
 
 struct Desktop {
     context:Option<ContextClick> = .None, local_menu:LocalMenu = LocalMenu {},
+    rename:LocalRename = LocalRename {},
     targets:PlaylistTargets = PlaylistTargets {}, picker:PlaylistPicker = PlaylistPicker {},
     drawer:QueueDrawer = QueueDrawer {},
     playlist_job:u64 = 0, playlist_title:str = "",
@@ -123,6 +124,7 @@ fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
                 draw_playlist_picker(d,mut v)
             }
             draw_local_menu(d,mut v)
+            draw_rename(d,mut v)
         }
     }
 }
@@ -215,7 +217,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                         }
                         let hit = v.style(ui.Style { radius:7.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
                             hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
-                        v.button_box("open","Open $name",.Fill,.Fill,hit,.Action("localPlaylist","$i"))
+                        let msg:UiMsg = if current { .Action("renameSidebar",name.clone()) } else { .Action("localPlaylist","$i") }
+                        v.button_box("open","Open $name",.Fill,.Fill,hit,move msg)
                         context_input(mut v)
                     }
                 }
@@ -317,7 +320,7 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     d.session.viewport_dirty = true
-    if local_menu_action(mut d,action) { return }
+    if rename_action(mut d,action,arg) || local_menu_action(mut d,action) { return }
     if action == "more" { d.context = .None }
     if playlist_picker_action(mut d,action,arg) { return }
     if playlist_shortcut_blocked(d,action) {
@@ -389,8 +392,15 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
     }
 }
 
-fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
+fn desktop_on(mut d: Desktop, move msg: UiMsg, mut cmds: ui.Cmds<UiMsg>) {
+    let editing = !d.rename.title.is_empty()
     match move msg {
+        .RenameEdit(change) => {
+            if editing {
+                let _ = d.rename.field.apply_change(change)
+                d.rename.error = ""
+            }
+        },
         .PlayGroup => desktop_action(mut d,"playGroup","0"),
         .ShuffleGroup => desktop_action(mut d,"shuffleGroup","0"),
         .PlayRow(i) => desktop_action(mut d,"play","$i"),
@@ -399,12 +409,16 @@ fn desktop_on(mut d: Desktop, move msg: UiMsg, mut _cmds: ui.Cmds<UiMsg>) {
         .Context(x,y,width,height) => { let _ = playlist_pointer(mut d,"context",x,y,width,height) },
         .Action(action,arg) => desktop_action(mut d,action,arg),
         .Scroll(y) => {
+            if editing { return }
             if account_open(d) || d.picker.open || d.menu.is_some() || !d.local_menu.title.is_empty() { return }
             if showing_results(d.find) { d.find.y = y.max(0.0) } else { d.place.y = y.max(0.0) }
             d.session.viewport_dirty = true
             d.menu = .None
         },
     }
+    if !d.rename.title.is_empty() && (!editing || !d.rename.error.is_empty()) {
+        cmds.focus(ui.key("desktop").child("rename").child("position").child("name"))
+    } else if editing && d.rename.title.is_empty() { cmds.focus(ui.Id.none()) }
 }
 
 fn route_desktop(mut d: Desktop, move msg: UiMsg, move cmds: ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> {

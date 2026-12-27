@@ -144,6 +144,7 @@ fn playlist_drag_tick(mut d:Desktop,width:f32,height:f32,now:u64) -> bool {
 // The macOS secondary click uses window points. Use the renderer's row
 // indices, including paged album rows and the independent search shelves.
 fn playlist_pointer(mut d:Desktop,kind:str,x:f32,y:f32,width:f32,height:f32) -> bool {
+    if !d.rename.title.is_empty() { return true }
     if kind != "context" || d.session.closing || d.signin.active || d.picker.dragging ||
         (d.pod.active && d.pod.page != "Library") { return false }
     if !d.local_menu.title.is_empty() {

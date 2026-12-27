@@ -2,6 +2,7 @@ namespace pocket
 
 // Scroll carries an absolute, clamped offset in content points.
 pub enum UiMsg {
+    RenameEdit(ui.FieldChange),
     Action(str,str), Scroll(f32), PlayGroup, ShuffleGroup, PlayRow(u64),
     QueueDrag(u64,ui.DragKind,f32), SongDrag(u64,ui.DragEvent,f32,f32), Context(f32,f32,f32,f32)
 }

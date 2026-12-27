@@ -167,6 +167,11 @@ Hold near the top or bottom to scroll, or press Escape to cancel.
   main window without changing playback or the queue. Choose **Play**, **Shuffle**,
   or double-click a song to start playback. Clear the playlist search and
   drag a song up or down to reorder it. The dark line shows where it will land.
+  To rename a playlist, click its selected name again in the sidebar or
+  right-click and choose **Rename**. Type over the highlighted name. Press
+  Return or click outside to save, or press Escape to cancel. If you’ve
+  synced it before, the next review uses the new name and leaves the old
+  iPod playlist intact.
   Right-click a local playlist name and choose **Delete Playlist…** to remove
   the saved list after confirmation. Your songs and queue stay intact.
   To replace a playlist,

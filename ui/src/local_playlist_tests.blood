@@ -23,9 +23,9 @@ priv fn local_playlist_fixture() -> Desktop {
     move d
 }
 
-priv fn assert_local_browsing(d:Desktop) {
+priv fn assert_local_browsing(d:Desktop,title:str = "Sunday") {
     assert d.model.section == "On My Mac" && d.model.detail && !d.model.grid
-    assert d.model.header.title == "Sunday" && d.model.rows.len() == 3
+    assert d.model.header.title == title && d.model.rows.len() == 3
     assert d.core.results == [2,0,2] && d.model.rows[2].index == 2
     assert !d.drawer.open && d.core.queue == [3,4,5] && d.core.position == 1
     assert d.deck.playing && d.deck.elapsed == 24000 && d.deck.total == 90000
@@ -133,6 +133,118 @@ priv fn local_click(mut w:ui.Scene<UiMsg>,mut d:Desktop,x:f32,y:f32) {
     w.input_with(mut d,.Up { x,y },desktop_draw,route_desktop)
 }
 
+test "second sidebar click selects the local playlist name and Return saves the replacement" {
+    let d = local_playlist_fixture()
+    d.core.local_lists[0].sync_ipod = true
+    d.core.playlist_activity = [PlaylistActivity { id:"local:Sunday",at:1234 }]
+    playlist_targets_rebuild(mut d)
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    local_click(mut w,mut d,90.0,370.0)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert_local_browsing(d)
+    assert d.rename.title.is_empty()
+    local_click(mut w,mut d,90.0,370.0)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.rename.title == "Sunday" && !d.rename.drawer && d.rename.field.value == "Sunday"
+    assert d.rename.field.selection.anchor == 0 && d.rename.field.selection.caret == 6
+    w.input_with(mut d,.Commit { text:"Night Drive" },desktop_draw,route_desktop)
+    assert d.rename.field.value == "Night Drive"
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.core.local_lists[0].title == "Sunday" && !d.session.dirty
+    w.input_with(mut d,.Key { key:.Enter },desktop_draw,route_desktop)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.rename.title.is_empty()
+    assert_local_browsing(d,"Night Drive")
+    assert d.session.dirty && d.core.local_lists.len() == 1
+    assert d.core.local_lists[0].title == "Night Drive"
+    assert d.core.local_lists[0].sync_ipod && d.model.sync_playlist
+    assert d.core.playlist_activity.len() == 1
+    assert d.core.playlist_activity[0].id == "local:Night Drive" && d.core.playlist_activity[0].at == 1234
+    assert d.targets.rows[1].group == "Recents" && d.targets.rows[1].id == "local:Night Drive"
+    assert d.targets.rows[1].title == "Night Drive"
+}
+
+test "Escape cancels an inline local playlist rename" {
+    let d = local_playlist_fixture()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    for _ in 0..2 {
+        local_click(mut w,mut d,90.0,370.0)
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    }
+    w.input_with(mut d,.Commit { text:"Discard this" },desktop_draw,route_desktop)
+    assert d.rename.field.value == "Discard this"
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Key { key:.Escape },desktop_draw,route_desktop)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.rename.title.is_empty()
+    assert d.core.local_lists[0].title == "Sunday" && !d.session.dirty
+    assert_local_browsing(d)
+}
+
+test "first local menu row starts Rename and clicking outside saves" {
+    let d = local_playlist_fixture()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    local_click(mut w,mut d,90.0,370.0)
+    assert playlist_pointer(mut d,"context",90.0,370.0,1120.0,740.0)
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    local_click(mut w,mut d,186.0,392.0)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.local_menu.title.is_empty() && d.rename.title == "Sunday" && !d.rename.drawer
+    w.input_with(mut d,.Commit { text:"Weekend" },desktop_draw,route_desktop)
+    assert d.rename.field.value == "Weekend"
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert !d.session.dirty && d.core.local_lists[0].title == "Sunday"
+    local_click(mut w,mut d,90.0,480.0)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert d.rename.title.is_empty()
+    assert d.session.dirty && d.core.local_lists[0].title == "Weekend"
+    assert_local_browsing(d,"Weekend")
+}
+
+test "drawer rename rejects blank and duplicate titles and persists a corrected name" {
+    provide { std.sys.MemFs } {
+        let d = local_playlist_fixture()
+        d.core.local_lists.push(Playlist { title:"Other",art:"",ids:[] })
+        d.drawer.open = true
+        d.drawer.lists = true
+        d.drawer.slide = 1.0
+        let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        assert playlist_pointer(mut d,"context",860.0,80.0,1120.0,740.0)
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        local_click(mut w,mut d,935.0,102.0)
+        assert d.rename.drawer && d.rename.title == "Sunday"
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        for invalid in ["   ","Other"] {
+            w.input_with(mut d,.Commit { text:invalid.clone() },desktop_draw,route_desktop)
+            let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+            w.input_with(mut d,.Key { key:.Enter },desktop_draw,route_desktop)
+            let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+            assert !d.rename.error.is_empty() && !d.session.dirty
+        }
+        w.input_with(mut d,.Commit { text:"  Café 🎧  " },desktop_draw,route_desktop)
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        w.input_with(mut d,.Key { key:.Enter },desktop_draw,route_desktop)
+        assert d.session.dirty && d.drawer.open && d.place.section == "Songs"
+        save_collection(d,"/home")?
+        let fresh = initial()
+        restore_collection(mut fresh,"/home","music")?
+        assert fresh.local_lists[0].title == "Café 🎧" && fresh.local_lists[1].title == "Other"
+        assert fresh.local_lists[0].ids == d.core.local_lists[0].ids
+    }
+}
+
 test "secondary click on sidebar playlist requires confirmation and preserves playback" {
     let d = local_playlist_fixture()
     desktop_action(mut d,"localPlaylist","0")
@@ -143,7 +255,7 @@ test "secondary click on sidebar playlist requires confirmation and preserves pl
     assert playlist_pointer(mut d,"context",90.0,370.0,1120.0,740.0)
     assert d.local_menu.title == "Sunday" && !d.local_menu.confirm
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-    local_click(mut w,mut d,186.0,392.0)
+    local_click(mut w,mut d,186.0,424.0)
     assert d.local_menu.confirm && !d.session.dirty
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     local_click(mut w,mut d,502.0,422.0)
@@ -151,7 +263,7 @@ test "secondary click on sidebar playlist requires confirmation and preserves pl
     assert playlist_pointer(mut d,"context",90.0,370.0,1120.0,740.0)
     w.invalidate()
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-    local_click(mut w,mut d,186.0,392.0)
+    local_click(mut w,mut d,186.0,424.0)
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     local_click(mut w,mut d,618.0,422.0)
     assert d.local_menu.title.is_empty() && d.core.local_lists.is_empty() && d.session.dirty
