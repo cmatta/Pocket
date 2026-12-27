@@ -154,6 +154,10 @@ fn search_return(mut d:Desktop) {
 }
 
 fn search_change(mut d:Desktop,query:str) {
+    if d.remote.destination is .Some(dest) && dest.jump {
+        remote_stop_page(mut d)
+        d.status = ""
+    }
     if d.batch.job != 0 { batch_stop(mut d,"") }
     search_return(mut d)
     let old = std.mem.replace(mut d.find,LibrarySearch {})

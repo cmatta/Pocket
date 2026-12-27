@@ -117,7 +117,62 @@ fn remaining_rows(r: Request, nextOffset: u64) -> u64 fails { InvalidPage } {
     r.limit - (nextOffset - r.offset)
 }
 
-fn load_page(r: Request) -> Browse needs { Plex } fails { std.json.Bad, InvalidPage } {
+@derive(Copy)
+struct MissingSongGroup {}
+
+fn song_key(row: std.json.Value, name: str) -> str {
+    let .Some(value) = row.get_view(name) else { return "" }
+    key_text(value)
+}
+
+fn song_label(row: std.json.Value, name: str) -> str {
+    let .Some(value) = row.get_view(name) else { return "" }
+    match value { .Str { value } => value.clone(), _ => "" }
+}
+
+// The single-track endpoint isn't section-scoped. Require explicit membership
+// before issuing a scoped group ID, even when the caller knows a rating key.
+fn song_group(r: Request) -> Browse needs { Plex } fails { std.json.Bad, InvalidPage, MissingSongGroup } {
+    if r.whole || r.offset != 0 || r.limit != 1 || !r.query.is_empty() ||
+       !digits(r.key) || r.key.len() > 64 { fail InvalidPage {} }
+    let n = Plex.fetch("/library/metadata/${r.key}", false)
+    if n == 0 { fail InvalidPage {} }
+    let page = std.json.decode_bytes<Response>(receive(n))?.MediaContainer
+    if page.Metadata.is_empty() { fail MissingSongGroup {} }
+    if page.Metadata.len() != 1 { fail InvalidPage {} }
+    let row = page.Metadata[0]
+    if field(row, "type") != "track" || song_key(row, "ratingKey") != r.key { fail InvalidPage {} }
+    let section = key_text(page.librarySectionID)
+    if !(page.librarySectionID is .Null) && section != r.section { fail InvalidPage {} }
+    if row.get_view("librarySectionID") is .Some(id) {
+        if key_text(id) != r.section { fail InvalidPage {} }
+    } else if section != r.section { fail InvalidPage {} }
+    if row.get_view("librarySectionKey") is .Some(link) {
+        if !exact_string(link, "/library/sections/${r.section}") { fail InvalidPage {} }
+    }
+
+    let album = r.kind == "songAlbum"
+    let kind = if album { "album" } else { "artist" }
+    let prefix = if album { "parent" } else { "grandparent" }
+    let key = song_key(row, "${prefix}RatingKey")
+    let title = song_label(row, "${prefix}Title")
+    if !digits(key) || key.len() > 64 || title.trim().is_empty() { fail MissingSongGroup {} }
+    let id = scoped("$kind:$key")
+    if id.is_empty() { fail MissingSongGroup {} }
+    let thumb = song_label(row, "${prefix}Thumb")
+    let art = if thumb.starts_with("/") { scoped(thumb) } else { "" }
+    let out = Browse { total: 1, nextOffset: 1 }
+    out.rows.push(Group {
+        id, kind, title, art, count: 0, slot: 0,
+        subtitle: if album { song_label(row, "grandparentTitle") } else { "" },
+        albumId: if album { key } else { "" },
+        year: if album { metadata(row, "parentYear") } else { 0 }
+    })
+    out
+}
+
+fn load_page(r: Request) -> Browse needs { Plex } fails { std.json.Bad, InvalidPage, MissingSongGroup } {
+    if r.kind == "songAlbum" || r.kind == "songArtist" { return song_group(r)? }
     if r.offset > MAX_ROWS || r.limit == 0 || r.limit > 1000 { fail InvalidPage {} }
     let path = endpoint(r)?
     let kind = row_kind(r)
@@ -168,6 +223,7 @@ pub fn browse(input: [u8]) -> i32 {
         let result = try { load_page(r)? } catch {
             std.json.Bad { .. } => return 0,
             InvalidPage {} => return 0,
+            MissingSongGroup {} => return 2,
         }
         if r.whole { Plex.output(std.json.encode(result.tracks)) }
         else { Plex.output(std.json.encode(result)) }

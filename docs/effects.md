@@ -57,6 +57,8 @@ fn pocket.handle(mut s: State, kind: view str, data: view str) needs { Mac } fai
 ```blood
 fn pocket.desktop_draw(d: Desktop, mut v: ui.View<UiMsg>)
 fn pocket.desktop_action(mut d:Desktop,action:str,arg:str)
+fn pocket.rename_action(mut d:Desktop,action:str,arg:str) -> bool
+fn pocket.song_navigate(mut d:Desktop,action:str,arg:str)
 fn pocket.search_action(mut d:Desktop,action:str,arg:str) -> bool
 fn pocket.search_tick(mut d:Desktop,now:u64) -> bool
 fn pocket.search_reply(mut d:Desktop,id:u64,line:str) -> bool
@@ -116,6 +118,7 @@ fn plexcatalog.switch_profile(s: Selection) -> i32 needs { Account, Plex } fails
 fn plexcatalog.page_request(handle: u64, count: u64) needs { Routes, Plex }
 fn plexcatalog.image_url(url: std.ffi.Ptr<()>) -> bool needs { URLSession }
 fn plexcatalog.fetch_page(path: str, start: u64, limit: u64, optional: bool) -> Option<Page> needs { Plex } fails { std.json.Bad }
+fn plexcatalog.song_group(r: Request) -> Browse needs { Plex } fails { std.json.Bad, InvalidPage, MissingSongGroup }
 fn plexcatalog.create(req: PlaylistCreate) -> i32 needs { PlexPlaylist, Plex }
 ```
 

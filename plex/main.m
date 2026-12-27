@@ -1265,6 +1265,9 @@ static void browse(NSArray<NSString *> *args, BOOL members) {
         check(parts.count == 2 && [parts.firstObject isEqual:kind] && digits(parts.lastObject),
               @"Invalid group identifier.");
         key = parts.lastObject;
+    } else if (!members && [@[@"songAlbum", @"songArtist"] containsObject:kind]) {
+        key = local(parent);
+        check(digits(key), @"Invalid track identifier.");
     } else {
         check(!members && !parent.length &&
               [@[@"artists", @"albums", @"playlists", @"genres", @"songs"] containsObject:kind],
@@ -1278,7 +1281,9 @@ static void browse(NSArray<NSString *> *args, BOOL members) {
     NSData *request = encode(@{@"kind":kind, @"key":key, @"section":state[@"scope"][2],
         @"offset":@(offset), @"limit":@(limit), @"query":members || genres ? @"" : escape(args[6]),
         @"genreQuery":genres ? args[6] : @"", @"whole":@(members)});
-    check(plex_browse(request.bytes, request.length) == 1, @"Invalid or incomplete browse response.");
+    int result = plex_browse(request.bytes, request.length);
+    check(result != 2, @"Song group unavailable.");
+    check(result == 1, @"Invalid or incomplete browse response.");
 }
 static NSDictionary *audioPart(NSString *key, double started) {
     check(digits(key), @"Invalid track identifier.");

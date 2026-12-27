@@ -1,5 +1,24 @@
 namespace pocket
 
+test "Go to Artist closes the song context menu and requests the Plex artist" {
+    let d = remote_fixture()
+    d.session.live = true
+    desktop_action(mut d,"section","Songs")
+    let songs = sample().tracks
+    remote_answer(mut d,2,[],[songs[0].clone(),songs[1].clone()])
+    assert playlist_pointer(mut d,"context",420.0,225.0,1120.0,740.0)
+    assert d.menu == .Some(1)
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:495.0,y:455.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:495.0,y:455.0 },desktop_draw,route_desktop)
+    assert d.menu.is_none()
+    let .Some(dest) = d.remote.destination else { assert false; return }
+    assert dest.lookup == "songArtist"
+}
+
 test "song context menu stays open across pointer moves into a right-hand playlist picker" {
     let d = preview_state()
     desktop_action(mut d,"section","Songs")
@@ -37,18 +56,18 @@ test "song context menu clamps at the bottom right and opens the playlist picker
     d.targets.loaded = true
     assert playlist_pointer(mut d,"context",1080.0,575.0,1120.0,740.0)
     let .Some(i) = d.menu else { assert false; return }
-    assert song_menu_left(d,915.0) == 669.0 && song_menu_top(d,i,915.0,610.0) == 354.0
+    assert song_menu_left(d,915.0) == 669.0 && song_menu_top(d,i,915.0,610.0) == 284.0
     assert !picker_opens_right(d,915.0)
     let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
     let sh = ui.FakeShell {}
     w.prefer(.Instant)
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-    w.input_with(mut d,.Move { x:960.0,y:568.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:960.0,y:498.0 },desktop_draw,route_desktop)
     assert d.picker.open
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-    w.input_with(mut d,.Move { x:725.0,y:606.0 },desktop_draw,route_desktop)
-    w.input_with(mut d,.Down { x:725.0,y:606.0 },desktop_draw,route_desktop)
-    w.input_with(mut d,.Up { x:725.0,y:606.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:725.0,y:536.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Down { x:725.0,y:536.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:725.0,y:536.0 },desktop_draw,route_desktop)
     assert d.drawer.naming && d.drawer.draft == [d.core.lib.tracks[d.core.results[i]].id.clone()]
     desktop_action(mut d,"queueBack","")
     desktop_action(mut d,"more","0")

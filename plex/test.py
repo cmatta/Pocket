@@ -625,6 +625,42 @@ def worker_test(first, album):
             assert receive(16) is None and (root / "worker-cover.jpg").exists()
             send(17, ["thumbnail", first["id"], small[2]])
             assert receive(17, False)
+            lookup = f"GET {server}/library/metadata/12 access"
+            song_album = ["browse", "songAlbum", first["id"], "0", "1", ""]
+            song_artist = ["browse", "songArtist", first["id"], "0", "1", ""]
+            send(100, song_album)
+            assert receive(100) == dict(total=1, nextOffset=1, tracks=[], rows=[dict(
+                id=album, kind="album", title="Record", subtitle="Band", albumId="10",
+                art=first["art"], year=2020, count=0, slot=0, release="", copyright="", duration=0)])
+            send(101, song_artist)
+            assert receive(101, False) == "Song group unavailable."
+            song = dict(track, grandparentRatingKey=123, grandparentThumb=artist_thumb)
+            del song["librarySectionID"]
+            fixtures({lookup: dict(MediaContainer=dict(librarySectionID="7", Metadata=[song]))})
+            send(102, song_artist)
+            result = receive(102)
+            thumb = result["rows"][0].pop("art")
+            assert json.loads(base64.urlsafe_b64decode(thumb)) == ["42", "machine", "7", artist_thumb]
+            assert result == dict(total=1, nextOffset=1, tracks=[], rows=[dict(
+                id=scoped_id("artist:123"), kind="artist", title="Band", subtitle="", albumId="",
+                year=0, count=0, slot=0, release="", copyright="", duration=0)])
+            for parent, offset, limit, query in [
+                    (album, "0", "1", ""), (scoped_id(12, ("42", "machine", "8")), "0", "1", ""),
+                    (first["id"], "1", "1", ""), (first["id"], "0", "2", ""), (first["id"], "0", "1", "x")]:
+                send(103, ["browse", "songAlbum", parent, offset, limit, query])
+                assert receive(103, False)
+            for rows in [[song], [track, track], [dict(track, librarySectionID=8)],
+                         [dict(track, librarySectionKey="/library/sections/8")],
+                         [dict(track, ratingKey=13)], [dict(track, type="album")]]:
+                fixtures({lookup: dict(MediaContainer=dict(Metadata=rows))})
+                send(104, song_album)
+                assert receive(104, False) == "Invalid or incomplete browse response."
+            for rows in [[], [dict(track, parentRatingKey=True)], [dict(track, parentRatingKey="../10")],
+                         [dict(track, parentTitle=" ")]]:
+                fixtures({lookup: dict(MediaContainer=dict(Metadata=rows))})
+                send(105, song_album)
+                assert receive(105, False) == "Song group unavailable."
+            fixtures(media)
             # Only random-access reads are available. The middle of the file
             # takes nine seconds, longer than the entire startup deadline.
             with wave.open(str(root / "stream.wav"), "wb") as wav:

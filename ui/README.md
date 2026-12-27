@@ -27,6 +27,10 @@ restores the original section and scroll position. The toolbar search still
 filters the current section. The Songs checkbox covers all matching songs,
 including those beyond the preview.
 
+Right-click a song or open its **…** menu and choose **Go to Artist** or
+**Go to Album**. Pocket opens the album artist’s records or the album’s
+track list. **Back** returns to the source list without changing playback.
+
 The sidebar shows a mounted FAT or HFS+ iPod's name and available space,
 including devices connected before launch. A separate read-only monitor
 checks the macOS mount table every second, independently of Plex. Pocket

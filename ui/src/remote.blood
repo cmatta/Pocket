@@ -14,6 +14,7 @@ struct RemoteFailure { error:str }
 struct RemoteView { page:Browse, indices:Vec<u64>, offsets:Vec<u64>, y:f32 }
 struct RemoteSection { current:RemoteView, history:Vec<RemoteView> }
 struct Destination {
+    lookup:str = "", jump:bool = false, fallback:str = "",
     section:str, query:str, header:Node = Node {}, page:u64 = 0, depth:u64 = 0
 }
 struct Remote {
@@ -61,7 +62,7 @@ fn remote_stop_page(mut d:Desktop) {
 
 fn remote_save(mut d:Desktop, push:bool) {
     if d.core.remote.take() is .Some(p) {
-        if p.header.kind == "local" { return }
+        if p.header.kind == "local" && !push { return }
         // A stale Playlists root is never reusable as a cached section.
         if !push && d.core.section == "Playlists" && d.remote.playlists_stale && p.header.id.is_empty() {
             return
@@ -77,6 +78,14 @@ fn remote_save(mut d:Desktop, push:bool) {
 }
 
 fn remote_restore(mut d:Desktop, move snapshot:RemoteView) {
+    if snapshot.page.header.kind == "local" {
+        let name = snapshot.page.header.title.clone()
+        let found = d.core.local_lists.find_index { list => list.title == name }
+        if found.is_none() {
+            remote_action(mut d,"section",snapshot.page.back)
+            return
+        }
+    }
     if d.remote.playlists_stale && snapshot.page.section == "Playlists" && snapshot.page.header.id.is_empty() {
         let query = snapshot.page.query.clone()
         let depth = d.remote.history.len()
@@ -111,14 +120,22 @@ fn remote_args(section:str, query:str, header:Node, page:u64, sparse:u64) -> Wor
 
 fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) {
     let fresh_playlists = dest.section == "Playlists" && dest.header.id.is_empty()
-    if dest.section != d.core.section { remote_save(mut d,false) }
+    if dest.jump && showing_results(d.find) {
+        search_open(mut d,"Songs",.None)
+        d.find.direct = true
+        dest.depth = 1
+    }
+    if !dest.jump && dest.section != d.core.section { remote_save(mut d,false) }
     if dest.depth == 0 { d.remote.history = [] }
     else if dest.depth > d.remote.history.len() { remote_save(mut d,true) }
     d.remote.offsets = [0]
     d.remote.failed = []
     d.place = Location { section:dest.section.clone(), query:dest.query.clone() }
     let cards = browse_request(remote_kind(dest.section,dest.header),dest.page).grid != 0
-    let back = if dest.depth > 1 { "Albums" } else { dest.section.clone() }
+    let back = if !d.remote.history.is_empty() {
+        let source = d.remote.history[d.remote.history.len()-1].page
+        if source.header.kind == "artist" { "Albums" } else { source.section.clone() }
+    } else { dest.section.clone() }
     accept_page(mut d.core,Browse { section:move dest.section, query:move dest.query, header:move dest.header,
         page:dest.page, grid:cards, total:chunk.total, rows:move chunk.rows, tracks:move chunk.tracks, back:move back })
     if fresh_playlists { d.remote.playlists_stale = false }
@@ -382,9 +399,20 @@ fn remote_reply(mut d:Desktop,id:u64,line:str) {
     let target = std.mem.take(mut d.remote.destination)
     let response:Option<RemotePageReply> = try { .Some(std.json.decode<RemotePageReply>(line)?) } catch { std.json.Bad { .. } => .None }
     let sparse = target.is_none()
+    if target is .Some(dest) && !dest.lookup.is_empty() && !dest.fallback.trim().is_empty() &&
+       response.is_none() && remote_error(line) == "Song group unavailable." {
+        let query = dest.fallback.clone()
+        search_change(mut d,query)
+        d.status = "Plex has no direct link. Showing library matches."
+        return
+    }
     if move response is .Some(reply) {
         if reply.ok {
-            if move target is .Some(dest) { remote_install(mut d,move dest,move reply.data); return }
+            if move target is .Some(dest) {
+                if !dest.lookup.is_empty() { song_destination(mut d,move dest,move reply.data); return }
+                remote_install(mut d,move dest,move reply.data)
+                return
+            }
             if reply.data.nextOffset > d.remote.offset { remote_append(mut d,move reply.data); return }
         }
     }

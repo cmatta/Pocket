@@ -87,6 +87,7 @@ fn pod_install(mut d:Desktop,line:str,chosen:Chosen) -> bool {
         lists.push(Playlist { title:list.title.clone(),art:"",ids:list.ids.clone() })
     }
     d.core = initial()
+    d.song_origins.clear()
     d.core.lib = organize(Catalog { tracks:move tracks,playlists:move lists })
     for i in 0..d.core.lib.lists.len() {
         for j in d.core.lib.lists[i].tracks {

@@ -14,13 +14,13 @@ VERSION = "0.0.22"
 # Keep the paths to device writes, credentials, and media visible in review.
 BOUNDARIES = {
     ".": ("pocket", "toggle screen accept_page grid_target advance save preview handle"),
-    "ui": ("pocket", "desktop_draw desktop_action search_action search_tick search_reply remote_action remote_viewport request "
+    "ui": ("pocket", "desktop_draw desktop_action rename_action song_navigate search_action search_tick search_reply remote_action remote_viewport request "
            "worker_args playlist_input playlist_drag playlist_target_add playlist_submit playlist_save_reply playlist_sync_toggle playlist_plan pod_collection send_pending connect_worker signin_step save_collection restore_collection close_ready "
            "pixel_average read_pixels cover_step playback_tick playback_step start_decoder decoder_step device_notice watch_devices "
            "pod_install pod_review pod_action pod_start pod_step preload_step prepare_additions stage_batch stage_step stage_drained "
            "copy_step background_step checkpoint_copy "
            "pause_copy restore_copy prepare_desktop run_desktop"),
-    "plex": ("plexcatalog", "open_account switch_profile page_request image_url fetch_page create"),
+    "plex": ("plexcatalog", "open_account switch_profile page_request image_url fetch_page song_group create"),
     "audio": ("trackaudio", "audio_digest cached cover run convert"),
     "device": ("ipodsync", "validate validate_playlists playlist_writes verify_edits database_hash identity video_model stage_file stage_audio stage_batch receive discard_stream recover publish sync"),
 }

@@ -310,7 +310,27 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         assert d.model.total == 1 && d.model.header.mark == 1
         desktop_action(mut d,"section","Albums")
         assert d.model.header.title == "Record"
+        desktop_action(mut d,"more","0")
+        desktop_action(mut d,"songArtist","0")
+        stage = 30
+        return false
+    } else if stage == 30 {
+        if d.remote.loading != 0 { return false }
+        assert d.model.grid && d.model.header.title == "Band" && d.model.rows[0].title == "Record"
+        desktop_action(mut d,"back","")
+        assert d.model.header.title == "Record"
+        desktop_action(mut d,"more","0")
+        desktop_action(mut d,"songAlbum","0")
+        stage = 31
+        return false
+    } else if stage == 31 {
+        if d.remote.loading != 0 { return false }
+        assert d.model.header.title == "Record" && d.remote.history.len() == 2
+        desktop_action(mut d,"back","")
+        assert d.model.rows[0].title == "Test" && d.core.chosen.len() == 1
         desktop_action(mut d,"play","0")
+        stage = 4
+        return false
     } else if stage == 11 {
         if d.deck.elapsed == 0 { return false }
         desktop_action(mut d,"logout","")

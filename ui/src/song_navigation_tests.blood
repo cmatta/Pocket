@@ -1,0 +1,76 @@
+namespace pocket
+
+test "a missing Plex parent opens search while a denied request stays on the source" {
+    let d = remote_fixture()
+    d.session.live = true
+    desktop_action(mut d,"section","Songs")
+    let song = sample().tracks[0].clone()
+    remote_answer(mut d,1,[],[song.clone()])
+    desktop_action(mut d,"more","0")
+    desktop_action(mut d,"songAlbum","0")
+    remote_reply(mut d,d.remote.loading,std.json.encode(RemoteFailure { error:"Access denied" }))
+    assert d.find.query.is_empty() && d.place.section == "Songs"
+    desktop_action(mut d,"more","0")
+    desktop_action(mut d,"songAlbum","0")
+    remote_reply(mut d,d.remote.loading,std.json.encode(RemoteFailure { error:"Song group unavailable." }))
+    assert d.find.waiting && d.find.query == song.album
+}
+
+test "album navigation restores a filtered local playlist with duplicates and preserves playback" {
+    let d = remote_fixture()
+    d.session.live = true
+    let song = sample().tracks[0].clone()
+    remote_answer(mut d,0,[],[])
+    let _ = remember(mut d.core,[song.clone()])
+    d.core.local_lists = [Playlist { title:"Walk",ids:[song.id.clone(),song.id.clone()],art:"" }]
+    desktop_action(mut d,"localPlaylist","0")
+    remote_action(mut d,"search",song.title)
+    d.place.y = 39.0
+    d.core.queue = [0,0]
+    d.core.position = 1
+    desktop_action(mut d,"more","1")
+    desktop_action(mut d,"songAlbum","1")
+    remote_answer(mut d,1,[Node { kind:"album",id:"scoped",title:"Record" }],[])
+    assert d.model.header.title == "Walk" && d.remote.loading != 0
+    remote_answer(mut d,1,[],[song.clone()])
+    assert d.model.header.title == "Record" && d.model.back == "On My Mac"
+    desktop_action(mut d,"back","")
+    assert d.model.header.title == "Walk" && d.place.y == 39.0 && d.place.query == song.title
+    assert d.core.results == [0,0] && d.core.queue == [0,0] && d.core.position == 1
+}
+
+test "artist navigation from a grouped song result returns to the results and ignores stale replies" {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_answer(mut d,0,[],[])
+    desktop_action(mut d,"find","Morning")
+    assert !search_tick(mut d,1) && search_tick(mut d,241)
+    let chunk = RemoteChunk { total:1,nextOffset:1,rows:[],tracks:[sample().tracks[1].clone()] }
+    remote_reply(mut d,d.find.buckets[2].job,std.json.encode(RemotePageReply { ok:true,data:move chunk }))
+    d.find.y = 51.0
+    desktop_action(mut d,"more","0")
+    desktop_action(mut d,"songArtist","0")
+    remote_answer(mut d,1,[Node { kind:"artist",id:"singer",title:"Band" }],[])
+    remote_answer(mut d,1,[Node { kind:"album",id:"one",title:"First" }],[])
+    assert search_back(d) && d.model.grid && d.model.header.title == "Band"
+    desktop_action(mut d,"back","")
+    assert showing_results(d.find) && d.find.y == 51.0
+    desktop_action(mut d,"more","0")
+    desktop_action(mut d,"songAlbum","0")
+    let old = d.remote.loading
+    desktop_action(mut d,"find","")
+    remote_reply(mut d,old,"{}")
+    assert d.remote.loading == 0 && d.model.section == "Albums" && !d.model.detail
+}
+
+test "song links use device membership without changing the removal selection" {
+    let d = test_pod(true)
+    desktop_action(mut d,"section","Songs")
+    for action in ["songArtist","songAlbum"] {
+        desktop_action(mut d,"more","0")
+        desktop_action(mut d,action,"0")
+        assert d.model.detail && d.model.grid == (action == "songArtist")
+        desktop_action(mut d,"back","")
+        assert d.place.section == "Songs" && d.core.chosen.is_empty()
+    }
+}

@@ -1,0 +1,88 @@
+namespace pocket
+
+// Resolve the clicked song by its scoped Plex identity, even for a saved
+// playlist whose cached tracks predate artist navigation.
+fn song_navigate(mut d:Desktop,action:str,arg:str) {
+    let i = number(arg) ?? std.u64.MAX
+    if d.menu != .Some(i) || d.signin.active || d.session.disconnect || d.picker.dragging { return }
+    d.menu = .None
+    d.context = .None
+    d.picker = PlaylistPicker {}
+    let .Some(index) = playlist_song(d,i) else { return }
+    if index >= d.core.lib.tracks.len() { return }
+    let artist = action == "songArtist"
+    let section = if artist { "Artists" } else { "Albums" }
+    if !d.session.live {
+        song_local_jump(mut d,index,section)
+        return
+    }
+    if d.batch.job != 0 { batch_stop(mut d,"") }
+    d.session.query = .None
+    remote_stop_page(mut d)
+    let song = d.core.lib.tracks[index]
+    let fallback = if artist { album_artist(song) } else { song.album.clone() }
+    let parent = song.id.clone()
+    let id = request(mut d,.Browse { kind:action.clone(),parent:move parent,offset:0,limit:1,query:"" })
+    if id == 0 { return }
+    d.remote.destination = .Some(Destination { section:move section,query:"",lookup:action.clone(),
+        jump:true,depth:d.remote.history.len()+1,fallback:move fallback })
+    d.remote.loading = id
+    d.status = if artist { "Finding artist…" } else { "Finding album…" }
+}
+
+fn song_destination(mut d:Desktop,move dest:Destination,move data:RemoteChunk) {
+    let kind = if dest.lookup == "songArtist" { "artist" } else { "album" }
+    if data.rows.len() != 1 || data.rows[0].kind != kind || data.rows[0].id.is_empty() {
+        d.status = "Plex couldn’t find this $kind."
+        return
+    }
+    dest.header = data.rows[0].clone()
+    dest.lookup = ""
+    remote_load(mut d,move dest)
+}
+
+// Device and sample libraries have complete, already grouped track indices.
+struct SongOrigin { place:Location, page:u64, selected:str, artist:bool }
+
+fn song_local_jump(mut d:Desktop,index:u64,section:str) {
+    let artist = section == "Artists"
+    let found = if artist {
+        d.core.lib.artists.find_index { group => group.tracks.contains(index) }
+    } else {
+        d.core.lib.albums.find_index { group => group.tracks.contains(index) }
+    }
+    let .Some(at) = found else { return }
+    if showing_results(d.find) {
+        d.find.origin = .Some(d.place.clone())
+        d.find.result_selection = d.selected.clone()
+        d.find.direct = true
+        d.find.exploring = true
+    } else {
+        d.song_origins.push(SongOrigin { place:d.place.clone(),page:d.core.page,selected:d.selected.clone(),artist })
+    }
+    d.place = Location { section:section.clone() }
+    if artist { d.place.artist = .Some(at) } else { d.place.group = .Some(at) }
+    d.core.page = 0
+    d.selected = ""
+    if d.pod.active { pod_render(mut d) }
+    else { d.model = preview_screen(mut d.core,d.place); list_header(mut d) }
+    d.model.back = if d.song_origins.is_empty() { "Results" }
+                   else { d.song_origins[d.song_origins.len()-1].place.section.clone() }
+}
+
+fn song_origin_action(mut d:Desktop,action:str) -> bool {
+    if d.song_origins.is_empty() { return false }
+    if action == "section" || action == "search" || action == "find" || action == "findBack" {
+        d.song_origins.clear()
+        return false
+    }
+    if action != "back" { return false }
+    if d.song_origins[d.song_origins.len()-1].artist && d.place.group.is_some() { return false }
+    let origin = try { d.song_origins.pop()? } catch { NotFound {} => return false }
+    d.place = move origin.place
+    d.core.page = origin.page
+    d.selected = move origin.selected
+    if d.pod.active { pod_render(mut d) }
+    else { d.model = preview_screen(mut d.core,d.place); list_header(mut d) }
+    true
+}

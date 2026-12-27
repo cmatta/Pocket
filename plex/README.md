@@ -273,6 +273,7 @@ plex/plex browse songs '' 0 50 'title fragment'
 | `artists`, `albums`, `playlists`, `genres` | empty | rows of the corresponding singular kind |
 | `artist` | artist row ID | album rows |
 | `songs` | empty | tracks |
+| `songAlbum`, `songArtist` | track ID | one album or artist row |
 | `album`, `playlist`, `genre` | matching row ID | tracks in Plex order |
 
 ```json
@@ -285,6 +286,20 @@ server and library. `albumId` is the raw Plex album key on album rows and
 Plex's `leafCount`, or zero if unknown. Track objects follow the catalog
 schema above. Metadata comes from the requested page only, so fields available
 only through a separate album lookup can be empty. No media is fetched.
+
+`["browse","songAlbum",TRACK,"0","1",""]` and the equivalent `songArtist`
+request require offset 0, limit 1 and an empty query. The helper reads
+`/library/metadata/<track key>` and verifies the track key, type and selected
+section before using `parentRatingKey` or `grandparentRatingKey`. The artist
+is Plex's album artist, even when a song has a different credited performer.
+The row uses the corresponding title and thumbnail, plus the artist subtitle
+and parent year for albums. `count` is unknown (zero), `slot` is zero, and
+`total` and `nextOffset` are both 1.
+
+An empty metadata list or a missing or invalid group key or title returns
+`Song group unavailable.` Clients can then filter Albums or Artists by title.
+Scope errors, conflicting track metadata and network failures remain separate
+errors. These lookups are unavailable through `members`.
 
 Use `nextOffset` for the next request and stop when `nextOffset >= total`.
 `total` counts Plex source items before filtering. Each group row carries its

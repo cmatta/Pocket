@@ -47,6 +47,9 @@ fn rename_action(mut d:Desktop,action:str,arg:str) -> bool {
         }
     }
     d.core.local_lists[i].title = name.clone()
+    for view in mut d.remote.history {
+        if view.page.header.kind == "local" && view.page.header.title == old { view.page.header.title = name.clone() }
+    }
     for item in mut d.core.playlist_activity {
         if item.id == "local:$old" { item.id = "local:$name" }
     }

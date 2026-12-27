@@ -30,12 +30,14 @@ def routes(sample="silence.flac"):
         ("/playlists?playlistType=audio&title=Test", 48, [dict(playlistType="audio", ratingKey=6, title="Test Mix")]),
         ("/library/sections/7/genre?type=10", 500, [dict(key=9, title="Test Genre"), dict(key=5, title="Other")]),
         ("/library/metadata/10/children", 100, [fixtures["track"]]),
+        ("/library/metadata/8/children", 48, [album]),
     ):
         sep = "&" if "?" in path else "?"
         url = f"{server}{path}{sep}X-Plex-Container-Start=0&X-Plex-Container-Size={limit}"
         table[f"GET {url} access"] = dict(MediaContainer=dict(Metadata=rows, totalSize=len(rows), offset=0))
     part = fixtures["part"].replace(".flac", Path(sample).suffix)
-    row = dict(fixtures["track"], Media=[dict(Part=[dict(key=part)])])
+    row = dict(fixtures["track"], grandparentRatingKey="8", librarySectionID="7",
+               Media=[dict(Part=[dict(key=part)])])
     table[f"GET {server}/library/metadata/12 access"] = dict(MediaContainer=dict(Metadata=[row]))
     title = "Morning & Evening"
     table.update(fixtures["playlist_routes"](title, ["12"], fixtures["playlist_metadata"](title, 1)))
