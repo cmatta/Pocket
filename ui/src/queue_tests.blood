@@ -59,8 +59,11 @@ test "local playlists snapshot the remaining queue without selecting tracks for 
         restore_collection(mut fresh,"/home","music")?
         assert fresh.chosen.is_empty() && fresh.lib.tracks.len() == 2
         d.core = move fresh
-        desktop_action(mut d,"queuePlayList","0")
-        assert d.core.queue == [0,1,0] && !d.drawer.lists
+        desktop_action(mut d,"localPlaylist","0")
+        assert !d.drawer.open && d.core.queue.is_empty() && d.core.results == [0,1,0]
+        desktop_action(mut d,"playGroup","0")
+        assert d.core.queue == [0,1,0]
+        desktop_action(mut d,"queueShow","")
         desktop_action(mut d,"queueRemove","2")
         desktop_action(mut d,"queueNew","")
         desktop_action(mut d,"queueDestination","local")
@@ -70,8 +73,8 @@ test "local playlists snapshot the remaining queue without selecting tracks for 
         desktop_action(mut d,"queueReplace","")
         assert d.core.local_lists.len() == 1 && d.core.local_lists[0].ids.len() == 2
         desktop_action(mut d,"queueBack","")
-        desktop_action(mut d,"queueSidebar","0")
-        assert d.drawer.open && d.core.queue == [0,1]
+        desktop_action(mut d,"localPlaylist","0")
+        assert !d.drawer.open && d.core.results == [0,1] && d.core.queue == [0,1]
         desktop_action(mut d,"queueLists","")
         desktop_action(mut d,"queueDelete","0")
         assert d.core.local_lists.len() == 1
@@ -143,7 +146,9 @@ test "drawer drag, save and reopen use the presented rows" {
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
     w.input_with(mut d,.Down { x:897.0,y:84.0 },desktop_draw,route_desktop)
     w.input_with(mut d,.Up { x:897.0,y:84.0 },desktop_draw,route_desktop)
-    assert d.core.queue == [0,2,3,1,4] && !d.drawer.lists
+    assert !d.drawer.open && d.core.queue.is_empty()
+    assert d.model.detail && d.model.header.title == "Road Trip"
+    assert d.core.results == [0,2,3,1,4]
 }
 
 test "sidebar plus, name entry and Plex save use the presented controls" {

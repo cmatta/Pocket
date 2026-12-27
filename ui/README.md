@@ -152,7 +152,9 @@ Hold near the top or bottom to scroll, or press Escape to cancel.
   before submitting again. Pocket doesn't automatically repeat the write.
   Open a playlist and choose **Duplicate on My Mac** to review a local copy
   of its available songs without changing playback.
-- **On My Mac** lists local playlists. Click a name to play it. To update one,
+- **On My Mac** lists local playlists. Click a name to browse its songs in the
+  main window without changing playback or the queue. Choose **Play**, **Shuffle**,
+  or double-click a song to start playback. To update a playlist,
   edit the queue and save locally under the same name, then choose **Replace**.
   **Copy to Plex** opens a draft for review and leaves the local copy intact.
 

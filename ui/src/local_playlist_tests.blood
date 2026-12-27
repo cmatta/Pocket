@@ -1,0 +1,110 @@
+namespace pocket
+
+priv fn local_playlist_fixture() -> Desktop {
+    let d = remote_fixture()
+    d.session.live = true
+    d.session.scope = "music"
+    desktop_action(mut d,"section","Songs")
+    let songs = sample().tracks
+    remote_answer(mut d,103,[],[songs[0].clone(),songs[1].clone(),songs[2].clone()])
+    desktop_action(mut d,"page","1")
+    remote_answer(mut d,103,[],[songs[3].clone(),songs[4].clone(),songs[5].clone()])
+    d.session.pending.clear()
+    d.place.y = 42.0
+    d.core.local_lists = [Playlist { title:"Sunday",art:"",
+        ids:[songs[2].id.clone(),songs[0].id.clone(),songs[2].id.clone()] }]
+    d.core.queue = [3,4,5]
+    d.core.position = 1
+    d.playback.track = .Some(songs[4].clone())
+    d.playback.media.playing = 1
+    d.deck.loading(songs[4],true)
+    d.deck.total = 90000
+    d.deck.elapsed = 24000
+    move d
+}
+
+priv fn assert_local_browsing(d:Desktop) {
+    assert d.model.section == "On My Mac" && d.model.detail && !d.model.grid
+    assert d.model.header.title == "Sunday" && d.model.rows.len() == 3
+    assert d.core.results == [2,0,2] && d.model.rows[2].index == 2
+    assert !d.drawer.open && d.core.queue == [3,4,5] && d.core.position == 1
+    assert d.deck.playing && d.deck.elapsed == 24000 && d.deck.total == 90000
+    assert d.playback.media.playing == 1 && d.playback.track.is_some()
+    assert d.core.chosen.is_empty() && d.session.pending.is_empty()
+}
+
+test "local playlist browsing preserves playback and Back restores the previous Plex page" {
+    let d = local_playlist_fixture()
+    desktop_action(mut d,"localPlaylist","0")
+    assert_local_browsing(d)
+    desktop_action(mut d,"back","")
+    assert d.model.section == "Songs" && d.model.page == 1 && !d.model.detail
+    assert d.core.results == [3,4,5] && d.place.y == 42.0
+    assert d.remote.loading == 0 && d.session.pending.is_empty()
+}
+
+test "clicking a local sidebar name browses until Play is requested" {
+    let d = local_playlist_fixture()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    // First playlist beneath the On My Mac heading.
+    w.input_with(mut d,.Down { x:90.0,y:370.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:90.0,y:370.0 },desktop_draw,route_desktop)
+    assert_local_browsing(d)
+    desktop_action(mut d,"playGroup","0")
+    assert d.core.queue == [2,0,2] && d.core.position == 0
+    assert d.remote.play_job == 0 && d.core.chosen.is_empty()
+}
+
+test "local playlist paging keeps every occurrence and selects distinct songs across pages" {
+    let d = local_playlist_fixture()
+    let ids:Vec<str> = []
+    for i in 0..100 { ids.push(d.core.lib.tracks[i%2].id.clone()) }
+    ids.push(d.core.lib.tracks[2].id.clone())
+    d.core.local_lists[0].ids = move ids
+    desktop_action(mut d,"localPlaylist","0")
+    assert d.model.page == 0 && d.model.pages == 2 && d.model.rows.len() == 100
+    desktop_action(mut d,"page","1")
+    assert d.model.page == 1 && d.model.rows.len() == 1 && d.model.rows[0].index == 100
+    assert d.core.results.len() == 101 && d.core.results[100] == 2
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.len() == 3 && d.model.rows[0].mark == 1 && d.session.dirty
+    desktop_action(mut d,"listAll","")
+    assert d.core.chosen.is_empty() && d.model.rows[0].mark == 0
+    assert d.session.pending.is_empty() && d.batch.job == 0
+    desktop_action(mut d,"playGroup","0")
+    assert d.core.queue == d.core.results && d.core.position == 0
+}
+
+test "adding a track updates the open local playlist without changing the queue" {
+    let d = local_playlist_fixture()
+    desktop_action(mut d,"localPlaylist","0")
+    playlist_target_add(mut d,"local:Sunday",1)
+    assert d.model.header.title == "Sunday" && d.model.total == 4
+    assert d.core.results == [2,0,2,1] && d.model.rows[3].title == d.core.lib.tracks[1].title
+    assert d.core.queue == [3,4,5] && d.core.position == 1 && d.session.dirty
+    assert d.core.chosen.is_empty() && d.session.pending.is_empty()
+}
+
+test "local playlist navigation requires a live session" {
+    let d = local_playlist_fixture()
+    d.session.live = false
+    desktop_action(mut d,"localPlaylist","0")
+    assert d.model.section == "Songs" && d.core.results == [3,4,5]
+    assert d.core.queue == [3,4,5] && d.core.position == 1
+}
+
+test "local playlist filtering and switching do not issue Plex browsing requests" {
+    let d = local_playlist_fixture()
+    d.core.local_lists.push(Playlist { title:"Friday",art:"",ids:[d.core.lib.tracks[4].id.clone()] })
+    desktop_action(mut d,"localPlaylist","0")
+    remote_action(mut d,"search","Old Maps")
+    assert d.core.results == [2,2]
+    desktop_action(mut d,"localPlaylist","1")
+    assert d.model.header.title == "Friday" && d.core.results == [4] && d.place.query.is_empty()
+    desktop_action(mut d,"back","")
+    assert d.place.section == "Songs" && d.place.y == 42.0
+    assert d.core.queue == [3,4,5] && d.session.pending.is_empty()
+}

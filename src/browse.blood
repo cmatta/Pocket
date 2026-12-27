@@ -96,7 +96,7 @@ fn node_row(s: State, node: Node, i: u64, counts: Map<str,u64>) -> Row {
 }
 
 fn remote_screen(s: State, p: Browse, totals: SelectionTotals) -> Screen {
-    let local = s.section == "Collection"
+    let local = s.section == "Collection" || p.header.kind == "local"
     // The Plex helper accepts offsets only through INT_MAX. Bound cached
     // totals and slots before either host multiplies them by a row stride.
     let total = if local { s.results.len() } else { std.num.min(p.total,std.i32.MAX.to_u64()) }
@@ -120,7 +120,7 @@ fn remote_screen(s: State, p: Browse, totals: SelectionTotals) -> Screen {
     }
     let model = Screen { section:s.section.clone(), query:s.query.clone(), grid:p.grid,
         continuous:p.grid,
-        detail:!p.header.id.is_empty(), header:node_row(s,p.header,0,totals.counts), rows:move rows,
+        detail:!p.header.id.is_empty() || p.header.kind == "local", header:node_row(s,p.header,0,totals.counts), rows:move rows,
         total,page,pages,back:p.back.clone(),summary:selection_summary(s.chosen.len(),totals.bytes) }
     if p.header.kind == "album" { album_info(mut model,s,p.header) }
     move model

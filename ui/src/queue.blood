@@ -143,6 +143,7 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
         else { d.core.local_lists.push(move list) }
         playlist_target_record(mut d,token)
         playlist_targets_rebuild(mut d)
+        if d.core.section == "On My Mac" { remote_render(mut d) }
         d.drawer.error = ""
         d.core.save_to_plex = false
         collection_changed(mut d)
@@ -160,7 +161,7 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
         d.drawer.remove = .None
         return
     }
-    if (!d.drawer.lists && action != "queueSidebar") || i >= d.core.local_lists.len() { return }
+    if !d.drawer.lists || i >= d.core.local_lists.len() { return }
     if action == "queueDelete" { d.drawer.remove = .Some(i) }
     if action == "queueConfirm" && d.drawer.remove == .Some(i) {
         let token = "local:${d.core.local_lists[i].title}"
@@ -171,16 +172,10 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
         }
         collection_changed(mut d)
         playlist_targets_rebuild(mut d)
-        queue_panel(mut d.drawer,true,true)
-    }
-    if action == "queuePlayList" || action == "queueSidebar" {
-        let songs:Vec<u64> = []
-        for id in d.core.local_lists[i].ids {
-            if d.core.lib.by_id.lookup(id) is .Some(index) { songs.push(index) }
+        if d.core.section == "On My Mac" && token == "local:${d.model.header.title}" {
+            remote_action(mut d,"back","")
         }
-        if songs.is_empty() { d.status = "No songs available in this playlist."; return }
-        play_indices(mut d,move songs,"play",0)
-        queue_panel(mut d.drawer,true,false)
+        queue_panel(mut d.drawer,true,true)
     }
 }
 
@@ -191,7 +186,7 @@ fn queue_action(mut d:Desktop,action:str,arg:str) {
         queue_panel(mut d.drawer,open,action == "queueLists")
         return
     }
-    if !d.drawer.open && action != "queueSidebar" { return }
+    if !d.drawer.open { return }
     let i = try { number(arg)? } catch { std.json.Bad { .. } => std.u64.MAX }
     if action == "queueBack" {
         if d.drawer.drag.is_some() { d.drawer.drag = .None }

@@ -1,0 +1,75 @@
+namespace pocket
+
+// The saved IDs define the browsing order, including repeated songs. Playback
+// only takes a copy of these indices when a play command is issued.
+fn local_playlist_render(mut d:Desktop) {
+    let step = page_size(d.core)
+    let .Some(page) = d.core.remote.take() else { return }
+    let query = std.text.ascii_lower_str(d.core.query).replace("é","e")
+    d.core.results.clear()
+    for list in d.core.local_lists {
+        if list.title != page.header.title { continue }
+        page.header.art = list.art.clone()
+        for id in list.ids {
+            let index = d.core.lib.by_id.lookup(id) ?? continue
+            let t = d.core.lib.tracks[index]
+            if page.header.art.is_empty() { page.header.art = t.art.clone() }
+            if preview_matches(t.title,query) || preview_matches(t.artist,query) || preview_matches(t.album,query) {
+                d.core.results.push(index)
+            }
+        }
+        break
+    }
+    page.total = d.core.results.len()
+    page.query = d.core.query.clone()
+    page.page = std.num.min(d.core.page,(std.num.max(1u64,page.total)-1)/step)
+    d.core.page = page.page
+    d.core.remote = .Some(move page)
+}
+
+fn open_local_playlist(mut d:Desktop,arg:str) {
+    if !d.session.live || d.session.disconnect || d.pod.active || d.signin.active { return }
+    let i = try { number(arg)? } catch { std.json.Bad { .. } => return }
+    if i >= d.core.local_lists.len() { return }
+    search_change(mut d,"")
+    remote_stop_page(mut d)
+    let back = if d.core.section == "On My Mac" { d.model.back.clone() } else { d.place.section.clone() }
+    remote_save(mut d,false)
+    d.remote.history = []
+    d.remote.offsets = [0]
+    d.remote.failed = []
+    d.drawer.open = false
+    d.drawer.drag = .None
+    d.selected = ""
+    d.status = ""
+    d.place = Location { section:"On My Mac" }
+    let title = d.core.local_lists[i].title.clone()
+    accept_page(mut d.core,Browse { section:"On My Mac",query:"",page:0,total:0,grid:false,
+        header:Node { kind:"local",title:move title,subtitle:"On My Mac" },
+        rows:[],tracks:[],back:move back })
+    remote_render(mut d)
+}
+
+fn local_playlist_navigation(mut d:Desktop,action:str,arg:str) -> bool {
+    if action == "back" {
+        let back = d.model.back.clone()
+        remote_action(mut d,"section",back)
+    } else if action == "page" || action == "search" {
+        remote_stop_page(mut d)
+        if action == "page" {
+            let page = try { number(arg)? } catch { std.json.Bad { .. } => return true }
+            if page >= d.model.pages { return true }
+            d.core.page = page
+        } else {
+            d.core.query = arg.clone()
+            d.place.query = arg.clone()
+            d.core.page = 0
+        }
+        d.place.y = 0.0
+        d.selected = ""
+        remote_render(mut d)
+    } else if action == "group" { list_all(mut d) }
+    else if action == "refresh" { remote_render(mut d) }
+    else { return false }
+    true
+}

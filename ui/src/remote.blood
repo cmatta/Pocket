@@ -27,6 +27,7 @@ struct Remote {
 }
 
 fn remote_render(mut d:Desktop) {
+    if d.core.section == "On My Mac" { local_playlist_render(mut d) }
     if d.core.section == "Collection" {
         let q = std.text.ascii_lower_str(d.core.query).replace("é","e")
         d.core.results = []
@@ -54,6 +55,7 @@ fn remote_stop_page(mut d:Desktop) {
 
 fn remote_save(mut d:Desktop, push:bool) {
     if d.core.remote.take() is .Some(p) {
+        if p.header.kind == "local" { return }
         // A stale Playlists root is never reusable as a cached section.
         if !push && d.core.section == "Playlists" && d.remote.playlists_stale && p.header.id.is_empty() {
             return
@@ -158,6 +160,8 @@ fn supersede_group(mut d:Desktop) {
 }
 
 fn remote_action(mut d:Desktop, action:str, arg:str) {
+    let local = d.core.section == "On My Mac"
+    if local && local_playlist_navigation(mut d,action,arg) { return }
     if action == "refresh" {
         if d.remote.members != 0 || d.remote.play_job != 0 || d.core.section == "Collection" { return }
         invalidate_memberships(mut d.core)
@@ -174,7 +178,7 @@ fn remote_action(mut d:Desktop, action:str, arg:str) {
     let i = try { number(arg)? } catch { std.json.Bad { .. } => 0u64 }
     let depth = d.remote.history.len()
     let group = action == "playGroup" || action == "shuffleGroup"
-    if group && depth == 0 { return }
+    if group && depth == 0 && !local { return }
     let route = if group { BrowseRoute.PlayHeader } else if action == "play" { BrowseRoute.Forward }
         else { browse_route(action,i,d.model.rows.len(),depth,d.model.grid,d.core.results.len(),d.model.total) }
     if route is .Section {

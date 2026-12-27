@@ -121,7 +121,7 @@ priv fn queue_playlist(d:Desktop,mut v:ui.View<UiMsg>,i:u64) {
                             196.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
                     }
                 }
-                queue_hit(mut v,"Play ${list.title}","queuePlayList",i)
+                queue_hit(mut v,"Open ${list.title}","localPlaylist",i)
             }
             v.stack("copy",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0) }) { mut v =>
                 v.system_symbol("icon","square.and.arrow.up",26.0,14.0,0u8,.Color { color:canvas_rgb(0x74747c) })

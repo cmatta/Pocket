@@ -197,14 +197,15 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                 let room = ((v.height()-570.0).max(0.0)/34.0).to_u64()
                 for i in 0..std.num.min(room,d.core.local_lists.len()) {
                     let name = d.core.local_lists[i].title
+                    let current = d.place.section == "On My Mac" && d.model.header.title == name && !showing_results(d.find)
                     v.stack("local-$i",ui.Box { h:.Fixed(30.0) }) { mut v =>
-                        v.row("item",ui.Box { h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+                        v.row("item",ui.Box { h:.Fill,align:.Center,gap:8.0,style:if current { active } else { idle },pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
                             v.system_symbol("music","music.note.list",19.0,14.0,0u8,.Color { color:pink })
                             canvas_label(mut v,"name",name,126.0,22.0,13.0,ui.FACE_MEDIUM,0x212124)
                         }
                         let hit = v.style(ui.Style { radius:7.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
                             hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
-                        v.button_box("play","Play $name",.Fill,.Fill,hit,.Action("queueSidebar","$i"))
+                        v.button_box("open","Open $name",.Fill,.Fill,hit,.Action("localPlaylist","$i"))
                     }
                 }
             }
@@ -245,7 +246,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                     v.system_symbol("icon","magnifyingglass",16.0,13.0,1u8,.Color { color:muted })
                     let input = v.style(base.with_bg(ui.Color.clear()))
                     let query = d.session.query ?? d.place.query
-                    v.field("search","Search ${d.place.section}",query,ui.FieldSpec { h:.Fixed(22.0),style:input },
+                    let prompt = if d.place.section == "On My Mac" { "Search Playlist" } else { "Search ${d.place.section}" }
+                    v.field("search",prompt,query,ui.FieldSpec { h:.Fixed(22.0),style:input },
                         |move q| .Action("search",move q))
                     if !query.is_empty() {
                         v.stack("clearSearch",ui.Box { w:.Fixed(22.0),h:.Fixed(22.0) }) { mut v =>
@@ -263,7 +265,7 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                         v.button_box("filter",if d.pod.unmatched { "Show All Songs" } else { "No Plex Match" },
                             .Fixed(145.0),.Fixed(32.0),if d.pod.unmatched { active } else { idle },.Action("podFilter",""))
                     }
-                } else if d.session.live && d.core.section != "Collection" {
+                } else if d.session.live && d.core.section != "Collection" && d.core.section != "On My Mac" {
                     deck_button(mut v,"refresh","Refresh from Plex","arrow.clockwise",15.0,
                         if d.remote.members == 0 && d.remote.play_job == 0 { .Normal } else { .Disabled })
                 }
@@ -313,6 +315,7 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     if playlist_shortcut_action(mut d,action,arg) { return }
+    if action == "localPlaylist" { open_local_playlist(mut d,arg); return }
     if action == "demo" && !d.copy_status.is_empty() { return }
     if action == "more" || action == "info" { d.drawer.open = false }
     if action.starts_with("queue") {
