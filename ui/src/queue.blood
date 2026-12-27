@@ -1,0 +1,132 @@
+namespace pocket
+
+struct QueueDrawer {
+    open:bool = false, slide:f32 = 0.0, last:u64 = 0, y:f32 = 0.0,
+    lists:bool = false, naming:bool = false, name:str = "", remove:Option<u64> = .None,
+    draft:Vec<str> = [], drag:Option<u64> = .None, target:u64 = 0
+}
+
+fn queue_slide(mut q:QueueDrawer,now:u64) -> bool {
+    let delta = now-std.num.min(now,q.last)
+    q.last = now
+    if (q.open && q.slide >= 1.0) || (!q.open && q.slide <= 0.0) { return false }
+    let step = std.num.min(delta,32u64).to_f32()/190.0
+    q.slide = if q.open { (q.slide+step).min(1.0) } else { (q.slide-step).max(0.0) }
+    true
+}
+
+priv fn queue_panel(mut q:QueueDrawer,open:bool,lists:bool) {
+    q.open = open
+    q.drag = .None
+    if open {
+        q.lists = lists
+        q.y = 0.0
+        q.naming = false
+        q.remove = .None
+        q.draft.clear()
+    }
+}
+
+fn queue_remove(mut d:Desktop,i:u64) {
+    if i <= d.core.position || i >= d.core.queue.len() { return }
+    let shuffled = d.playback.shuffled
+    if shuffled {
+        let slot = d.playback.slots[i]
+        for j in 0..d.playback.slots.len() {
+            if d.playback.slots[j] > slot { d.playback.slots[j] = d.playback.slots[j]-1 }
+        }
+    }
+    for j in i+1..d.core.queue.len() {
+        d.core.queue[j-1] = d.core.queue[j]
+        if shuffled { d.playback.slots[j-1] = d.playback.slots[j] }
+    }
+    let _ = try { d.core.queue.pop()? } catch { NotFound {} => return }
+    if shuffled { let _ = try { d.playback.slots.pop()? } catch { NotFound {} => return } }
+}
+
+fn queue_move(mut d:Desktop,from:u64,to:u64) {
+    let low = std.num.min(from,to)
+    let high = std.num.max(from,to)
+    if low <= d.core.position || high >= d.core.queue.len() { return }
+    for step in 0..high-low {
+        let i = if from < to { low+step } else { high-step-1 }
+        d.core.queue.swap(i,i+1)
+        if d.playback.shuffled { d.playback.slots.swap(i,i+1) }
+    }
+}
+
+fn playlist_match(d:Desktop) -> Option<u64> {
+    for i in 0..d.core.local_lists.len() {
+        if d.core.local_lists[i].title == d.drawer.name.trim() { return .Some(i) }
+    }
+    .None
+}
+
+fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
+    if !d.session.live || d.pod.active { return }
+    if action == "queueName" { d.drawer.name = arg.clone(); return }
+    if action == "queueNew" {
+        d.drawer.draft.clear()
+        for pos in d.core.position..d.core.queue.len() {
+            d.drawer.draft.push(d.core.lib.tracks[d.core.queue[pos]].id.clone())
+        }
+        if !d.drawer.draft.is_empty() { d.drawer.naming = true; d.drawer.name = "" }
+        return
+    }
+    if action == "queueSave" || action == "queueReplace" {
+        let name = d.drawer.name.trim().clone()
+        if !d.drawer.naming || name.is_empty() || d.drawer.draft.is_empty() { return }
+        let found = playlist_match(d)
+        if (action == "queueReplace") != found.is_some() { return }
+        let list = Playlist { title:move name,art:"",ids:std.mem.take(mut d.drawer.draft) }
+        if found is .Some(at) { d.core.local_lists[at] = move list }
+        else { d.core.local_lists.push(move list) }
+        collection_changed(mut d)
+        queue_panel(mut d.drawer,true,true)
+        return
+    }
+    if (!d.drawer.lists && action != "queueSidebar") || i >= d.core.local_lists.len() { return }
+    if action == "queueDelete" { d.drawer.remove = .Some(i) }
+    if action == "queueConfirm" && d.drawer.remove == .Some(i) {
+        let lists = std.mem.take(mut d.core.local_lists)
+        for j in 0..lists.len() {
+            if j != i { d.core.local_lists.push(lists[j].clone()) }
+        }
+        collection_changed(mut d)
+        queue_panel(mut d.drawer,true,true)
+    }
+    if action == "queuePlayList" || action == "queueSidebar" {
+        let songs:Vec<u64> = []
+        for id in d.core.local_lists[i].ids {
+            if d.core.lib.by_id.lookup(id) is .Some(index) { songs.push(index) }
+        }
+        if songs.is_empty() { d.status = "No songs available in this playlist."; return }
+        play_indices(mut d,move songs,"play",0)
+        queue_panel(mut d.drawer,true,false)
+    }
+}
+
+fn queue_action(mut d:Desktop,action:str,arg:str) {
+    d.menu = .None
+    if action == "queue" || action == "queueLists" || action == "queueShow" {
+        let open = action != "queue" || !d.drawer.open
+        queue_panel(mut d.drawer,open,action == "queueLists")
+        return
+    }
+    if !d.drawer.open && action != "queueSidebar" { return }
+    let i = try { number(arg)? } catch { std.json.Bad { .. } => std.u64.MAX }
+    if action == "queueBack" {
+        if d.drawer.naming { d.drawer.naming = false; d.drawer.draft.clear() }
+        else if d.drawer.remove.is_some() { d.drawer.remove = .None }
+        else { d.drawer.open = false }
+    } else if action == "queueScroll" { d.drawer.y = i.to_f32()/64.0 }
+    else if action == "queueJump" && i > d.core.position { playback_action(mut d,"jump",arg) }
+    else if action == "queueRemove" { queue_remove(mut d,i) }
+    else if action == "queueClear" { playback_action(mut d,"stop",""); d.drawer.y = 0.0; d.status = "Queue cleared." }
+    else if action == "queueDrag" { d.drawer.drag = .Some(i); d.drawer.target = i }
+    else if action == "queueOver" { d.drawer.target = i }
+    else if action == "queueDrop" {
+        if d.drawer.drag is .Some(from) { queue_move(mut d,from,i) }
+        d.drawer.drag = .None
+    } else { local_playlist_action(mut d,action,arg,i) }
+}

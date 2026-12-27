@@ -1,0 +1,173 @@
+namespace pocket
+
+priv fn queue_button(mut v:ui.View<UiMsg>,key:str,title:str,arg:str,w:f32,primary:bool = false) {
+    let style = v.style(ui.Style { radius:7.0,font:ui.Font.aligned(13.0,ui.FACE_SEMIBOLD,.Center),
+        color:.Some(canvas_rgb(if primary { 0xffffff } else { 0xd62246 })),
+        bg:.Some(canvas_rgb(if primary { 0xe92449 } else { 0xf2f2f5 })),
+        hover_bg:.Some(canvas_rgb(if primary { 0xda193d } else { 0xe8e8ed })) })
+    v.button_box(key,title,.Fixed(w),.Fixed(32.0),style,.Action(key.clone(),arg.clone()))
+}
+
+priv fn queue_hit(mut v:ui.View<UiMsg>,title:str,action:str,i:u64) {
+    let style = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()),
+        radius:7.0,hover_bg:.Some(ui.Color.from_rgb(0x24242b,0.06)) })
+    v.button_box("hit",title,.Fill,.Fill,style,.Action(action.clone(),"$i"))
+}
+
+priv fn queue_song(d:Desktop,mut v:ui.View<UiMsg>,i:u64,current:bool) {
+    let t = d.core.lib.tracks[d.core.queue[i]]
+    let tint = d.drawer.drag.is_some() && d.drawer.target == i
+    let style = v.style(ui.Style { bg:.Some(canvas_rgb(if tint { 0xfce1e8 } else { 0xffffff })),radius:7.0 })
+    v.row("song-$i",ui.Box { h:.Fixed(56.0),align:.Center,style }) { mut v =>
+        let width = if current { 312.0f32 } else { 260.0f32 }
+        v.stack("song",ui.Box { w:.Fixed(width),h:.Fixed(52.0) }) { mut v =>
+            v.row("info",ui.Box { h:.Fill,align:.Center,gap:8.0 }) { mut v =>
+                draw_sleeve(mut v,Row { title:t.title.clone(),subtitle:t.artist.clone(),art:t.art.clone(),
+                    time:"",index:i,mark:0 },40.0,false,d.covers)
+                let text = width-100.0
+                v.col("labels",ui.Box { w:.Fixed(text) }) { mut v =>
+                    canvas_label(mut v,"title",t.title,text,19.0,13.0,ui.FACE_SEMIBOLD,if current { 0xd62246 } else { 0x202024 })
+                    canvas_label(mut v,"artist",t.artist,text,17.0,12.0,ui.FACE_REGULAR,0x696970)
+                }
+                canvas_label(mut v,"time",duration(t.duration),44.0,20.0,11.0,ui.FACE_TABULAR_MONO,0x707078,.Right)
+            }
+            if !current { queue_hit(mut v,"Play ${t.title}","queueJump",i) }
+        }
+        if !current {
+            v.stack("remove",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0) }) { mut v =>
+                v.system_symbol("minus","minus.circle",26.0,14.0,0u8,.Color { color:canvas_rgb(0x74747c) })
+                queue_hit(mut v,"Remove ${t.title}","queueRemove",i)
+            }
+            v.stack("grip",ui.Box { w:.Fixed(26.0),h:.Fixed(32.0),align:.Center,justify:.Center }) { mut v =>
+                v.system_symbol("drag","line.3.horizontal",26.0,14.0,1u8,.Color { color:canvas_rgb(0x94949b) })
+            }
+            let low = d.core.position+1
+            let high = d.core.queue.len()-1
+            v.on_drag() { ev =>
+                if ev.kind is .Start { return .Some(.Action("queueDrag","$i")) }
+                let pos = (i.to_f32()+0.5+(ev.y-ev.start_y)/56.0).max(low.to_f32()).min(high.to_f32()).to_u64()
+                if ev.kind is .Cancel { return .Some(.Action("queueDrop","$i")) }
+                .Some(.Action(if ev.kind is .End { "queueDrop" } else { "queueOver" },"$pos"))
+            }
+        }
+    }
+}
+
+priv fn queue_playlist(d:Desktop,mut v:ui.View<UiMsg>,i:u64) {
+    let list = d.core.local_lists[i]
+    v.row("list-$i",ui.Box { h:.Fixed(56.0),align:.Center,gap:8.0 }) { mut v =>
+        if d.drawer.remove == .Some(i) {
+            canvas_label(mut v,"name","Delete ${list.title}?",144.0,24.0,13.0,ui.FACE_MEDIUM,0x202024)
+            queue_button(mut v,"queueBack","Cancel","",76.0)
+            queue_button(mut v,"queueConfirm","Delete","$i",76.0,true)
+        } else {
+            v.stack("play",ui.Box { w:.Fixed(278.0),h:.Fixed(52.0) }) { mut v =>
+                v.row("label",ui.Box { h:.Fill,align:.Center,gap:10.0 }) { mut v =>
+                    v.system_symbol("icon","music.note.list",32.0,19.0,1u8,.Color { color:canvas_rgb(0xdf2146) })
+                    v.col("info",ui.Box { w:.Fixed(230.0) }) { mut v =>
+                        canvas_label(mut v,"title",list.title,230.0,20.0,14.0,ui.FACE_SEMIBOLD,0x202024)
+                        canvas_label(mut v,"count",if list.ids.len() == 1 { "1 song" } else { "${list.ids.len()} songs" },
+                            230.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
+                    }
+                }
+                queue_hit(mut v,"Play ${list.title}","queuePlayList",i)
+            }
+            v.stack("delete",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0) }) { mut v =>
+                v.system_symbol("icon","trash",26.0,14.0,0u8,.Color { color:canvas_rgb(0x74747c) })
+                queue_hit(mut v,"Delete ${list.title}","queueDelete",i)
+            }
+        }
+    }
+}
+
+priv fn queue_rows(d:Desktop,mut v:ui.View<UiMsg>,height:f32) {
+    let start = d.core.position+1
+    let count = if d.drawer.lists { d.core.local_lists.len() }
+        else if start < d.core.queue.len() { d.core.queue.len()-start } else { 0u64 }
+    if count == 0 {
+        let hint = if d.drawer.lists { "Save a queue to create a playlist." }
+            else if d.core.queue.is_empty() { "Play a song or album to start a queue." } else { "No more songs in the queue." }
+        canvas_label(mut v,"empty",hint,312.0,48.0,13.0,ui.FACE_REGULAR,0x68686f,.Center)
+        return
+    }
+    let limit = (count.to_f32()*56.0-height).max(0.0)
+    let y = d.drawer.y.min(limit)
+    let first = (y/56.0).to_u64()
+    let end = std.num.min(count,first+(height/56.0).to_u64()+2)
+    let at = ui.ListAt { first,anchor:first,top:first.to_f32()*56.0-y,sticky:.None,end,count }
+    let style = v.style(ui.Style { clip_children:true })
+    v.list("upcoming",ui.Box { w:.Fixed(312.0),h:.Fixed(height),style },at) { mut v =>
+        for n in first..end {
+            if d.drawer.lists { queue_playlist(d,mut v,n) }
+            else { queue_song(d,mut v,start+n,false) }
+        }
+    }
+    v.on_input() { move ev =>
+        match ev.kind {
+            .Wheel { dy,.. } => .Send(.Action("queueScroll","${((y+dy).max(0.0).min(limit)*64.0).to_u64()}")),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn queue_body(d:Desktop,mut v:ui.View<UiMsg>,h:f32) {
+    let active = d.core.position < d.core.queue.len()
+    let saved = d.drawer.lists
+    let naming = d.drawer.naming
+    let title = if naming { "Save as Playlist" } else if saved { "On My Mac" } else { "Queue" }
+    v.row("heading",ui.Box { h:.Fixed(56.0),align:.Center }) { mut v =>
+        canvas_label(mut v,"title",title,272.0,32.0,21.0,ui.FACE_BOLD,0x202024)
+        deck_button(mut v,"queueBack","Close","xmark",14.0)
+    }
+    if naming {
+        let field = v.style(ui.Style { bg:.Some(canvas_rgb(0xf2f2f5)),radius:8.0,pad:ui.Insets.xy(10.0,6.0),
+            font:ui.Font.sized(14.0,ui.FACE_MEDIUM) })
+        v.field("playlistName","Playlist name",d.drawer.name,ui.FieldSpec { h:.Fixed(36.0),style:field },
+            |move name| .Action("queueName",move name))
+        let replace = playlist_match(d).is_some()
+        let hint = if replace { "A playlist with this name already exists." } else { "Saved on this Mac for this Plex library." }
+        canvas_label(mut v,"hint",hint,312.0,42.0,13.0,ui.FACE_REGULAR,0x68686f)
+        v.row("actions",ui.Box { h:.Fixed(44.0),justify:.End,gap:8.0 }) { mut v =>
+            queue_button(mut v,"queueBack","Cancel","",80.0)
+            if replace { queue_button(mut v,"queueReplace","Replace","",88.0,true) }
+            else if !d.drawer.name.trim().is_empty() { queue_button(mut v,"queueSave","Save","",80.0,true) }
+        }
+        return
+    }
+    let rule = v.style(ui.Style { bg:.Some(canvas_rgb(0xe4e4e9)) })
+    v.rect("line",ui.Box { h:.Fixed(1.0),style:rule })
+    if active && !saved {
+        let count = d.core.queue.len()-d.core.position-1
+        canvas_label(mut v,"playing",if d.playback.track.is_some() { "Now Playing" } else { "Current Song" },
+            312.0,32.0,14.0,ui.FACE_SEMIBOLD,0x202024)
+        queue_song(d,mut v,d.core.position,true)
+        canvas_label(mut v,"next","Up Next  ·  $count",312.0,34.0,14.0,ui.FACE_SEMIBOLD,0x202024)
+    }
+    let height = h-117.0-if active && !saved { 122.0f32 } else { 0.0f32 }
+    v.stack("rows",ui.Box { h:.Fixed(height) }) { mut v => queue_rows(d,mut v,height) }
+    v.rect("bottom",ui.Box { h:.Fixed(1.0),style:rule })
+    v.row("footer",ui.Box { h:.Fixed(59.0),align:.Center,gap:10.0 }) { mut v =>
+        if saved { queue_button(mut v,"queueShow","Back to Queue","",140.0) }
+        else if active {
+            if d.session.live && !d.pod.active { queue_button(mut v,"queueNew","Save as Playlist…","",164.0,true) }
+            queue_button(mut v,"queueClear","Clear Queue","",138.0)
+        }
+    }
+}
+
+fn draw_queue(d:Desktop,mut v:ui.View<UiMsg>) {
+    let h = v.height()-76.0-transfer_height(d)
+    let t = d.drawer.slide
+    let left = v.width()-344.0*t*t*(3.0-2.0*t)
+    let clip = v.style(ui.Style { clip_children:true })
+    let panel = v.style(ui.Style { bg:.Some(canvas_rgb(0xffffff)),border_w:1.0,border:.Some(canvas_rgb(0xe2e2e7)) })
+    v.row("queuePanel",ui.Box { h:.Fixed(h),style:clip,pad:ui.Insets { left } }) { mut v =>
+        v.stack("surface",ui.Box { w:.Fixed(344.0),h:.Fill,style:panel }) { mut v =>
+            let blocker = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()) })
+            v.button_box("background","Queue",.Fill,.Fill,blocker,.Action("queueBackground",""))
+            v.col("contents",ui.Box { h:.Fill,pad:ui.Insets.xy(16.0,0.0) }) { mut v =>
+                queue_body(d,mut v,h)
+            }
+        }
+    }
+}

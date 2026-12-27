@@ -124,8 +124,20 @@ in the background and plays a temporary 256 kbps AAC copy. Skipping a track
 cancels pending conversion. The original on Plex stays untouched. See the
 [FFmpeg source and distribution notes](../audio/README.md#building-and-shipping-ffmpeg).
 
+The list button beside the timeline opens **Queue**. Play an album to queue
+the whole record, or start on any song for the rest of the album. Use **Play
+Next** or **Add to Queue** from a song’s menu. Click an upcoming song to jump
+to it, drag its handle to reorder, or click the minus to remove it. **Clear
+Queue** stops playback. Escape closes the panel.
+
+**Save as Playlist…** captures the current song and upcoming songs in order.
+Find these playlists under **On My Mac** in the sidebar for this Plex library.
+Click a name to play it. To update a playlist, edit the queue and save under
+the same name, then choose **Replace**. These playlists stay on this Mac and
+do not add songs to the iPod Collection or change any playlists on Plex.
+
 The album Shuffle button starts shuffled playback. The bottom Shuffle button
-toggles the queue order without restarting the current track. Repeat cycles
+shuffles upcoming songs without restarting the current track. Repeat cycles
 through one song (`repeat.1`), the whole queue (`repeat`), and off. Active
 modes have a blue circular background.
 

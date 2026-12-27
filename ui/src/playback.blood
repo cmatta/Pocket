@@ -21,39 +21,42 @@ struct PlayerQueue {
 
 // Shuffle positions so two occurrences of the same song remain distinct.
 fn shuffle_order(mut d:Desktop, keep_current:bool) {
-    let slots:Vec<u64> = []
-    for i in 0..d.core.queue.len() {
-        if !keep_current || i != d.core.position { slots.push(i) }
-    }
+    let first = if keep_current && d.core.position < d.core.queue.len() { d.core.position+1 } else { 0u64 }
+    let tail:Vec<u64> = []
+    for i in first..d.core.queue.len() { tail.push(i) }
     d.playback.shuffle_serial = d.playback.shuffle_serial+1
     let seed = d.playback.shuffle_serial
     let bytes:[u8] = d.scratch
     for byte in bytes { seed = std.rand.splitmix_mix(seed ^ byte.to_u64()) }
     let rng = std.rand.seeded(seed)
-    rng.shuffle(mut slots)
-    if keep_current && d.core.position < d.core.queue.len() {
-        slots.push(d.core.position)
-        let last = slots.len()-1
-        let first = slots[0]
-        slots[0] = d.core.position
-        slots[last] = first
-    }
+    rng.shuffle(mut tail)
+    let slots:Vec<u64> = []
+    for i in 0..first { slots.push(i) }
+    for i in tail { slots.push(i) }
     let queue:Vec<u64> = []
     for slot in slots { queue.push(d.core.queue[slot]) }
     d.core.queue = move queue
-    d.core.position = 0
+    if !keep_current { d.core.position = 0 }
     d.playback.slots = move slots
 }
 
 fn toggle_shuffle(mut d:Desktop) {
+    d.drawer.drag = .None
+    d.drawer.y = 0.0
     d.playback.shuffled = !d.playback.shuffled
     if d.remote.play_job != 0 { d.remote.shuffle = d.playback.shuffled }
     if d.playback.shuffled { shuffle_order(mut d,true); return }
     if d.core.position < d.playback.slots.len() {
-        let ordered = d.core.queue.clone()
-        for i in 0..d.playback.slots.len() { ordered[d.playback.slots[i]] = d.core.queue[i] }
-        d.core.position = d.playback.slots[d.core.position]
-        d.core.queue = move ordered
+        // Restore order only among unplayed occurrences. Never replay history.
+        let first = d.core.position+1
+        let order = d.playback.slots.clone()
+        for i in first..d.playback.slots.len() { order[d.playback.slots[i]] = i }
+        for i in 0..first { order[d.playback.slots[i]] = 0 }
+        let queue = d.core.queue.clone()
+        let pos = first
+        for i in order {
+            if i >= first { d.core.queue[pos] = queue[i]; pos = pos+1 }
+        }
     }
     d.playback.slots.clear()
 }
@@ -88,6 +91,9 @@ fn retire_audio(mut d: Desktop) {
 }
 
 fn load_current(mut d: Desktop) {
+    d.drawer.y = 0.0
+    d.drawer.drag = .None
+    d.session.viewport_dirty = true
     retire_audio(mut d)
     if d.core.position >= d.core.queue.len() { return }
     let i = d.core.queue[d.core.position]
@@ -114,6 +120,13 @@ fn load_current(mut d: Desktop) {
     d.playback.path = move path
     d.playback.track = .Some(move t)
     d.status = "Loading audio…"
+}
+
+fn play_album_from(mut d:Desktop,indices:Vec<u64>,start:u64) {
+    if start >= indices.len() { return }
+    let rest:Vec<u64> = []
+    for i in start..indices.len() { rest.push(indices[i]) }
+    play_indices(mut d,move rest,"play",0)
 }
 
 fn play_indices(mut d: Desktop, move indices: Vec<u64>, action: str, start: u64) {
@@ -175,7 +188,8 @@ fn playback_action(mut d: Desktop, action: str, arg: str) {
             load_current(mut d)
         } else if action == "play" || action == "shuffle" {
             let indices = order_for_playback(d.core)
-            play_indices(mut d,move indices,action,n)
+            if action == "play" && album_detail(d.model) { play_album_from(mut d,indices,n) }
+            else { play_indices(mut d,move indices,action,n) }
         } else if (action == "enqueue" || action == "playNext") && !grid(d.core) && n < d.core.results.len() {
             let i = d.core.results[n]
             play_indices(mut d,[i],action,0)

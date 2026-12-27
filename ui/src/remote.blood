@@ -17,6 +17,7 @@ struct Destination {
     section:str, query:str, header:Node = Node {}, page:u64 = 0, depth:u64 = 0
 }
 struct Remote {
+    album_start:Option<u64> = .None,
     history:Vec<RemoteView> = [], saved:Map<str,RemoteSection> = Map.new(),
     offsets:Vec<u64> = [0], failed:Vec<u64> = [],
     loading:u64 = 0, destination:Option<Destination> = .None,
@@ -136,6 +137,7 @@ fn remote_toggle(mut d:Desktop, indices:Vec<u64>) {
 }
 
 fn supersede_group(mut d:Desktop) {
+    d.remote.album_start = .None
     if d.remote.play_job == 0 { return }
     let id = d.remote.play_job
     d.remote.play_job = 0
@@ -219,6 +221,21 @@ fn remote_action(mut d:Desktop, action:str, arg:str) {
                 remote_toggle(mut d,[index])
             } else if action == "play" {
                 d.selected = arg.clone()
+                if p.header.kind == "album" {
+                    let index = d.core.results[i]
+                    let parent = p.header.id.clone()
+                    if d.core.results.len() < d.model.total {
+                        supersede_group(mut d)
+                        d.remote.play_job = request(mut d,.Members { kind:"album",parent:parent.clone() })
+                        d.remote.play_group = move parent
+                        d.remote.album_start = .Some(index)
+                        d.status = "Loading album…"
+                    } else {
+                        let songs = d.core.results.clone()
+                        play_album_from(mut d,songs,i)
+                    }
+                    return
+                }
                 let indices = d.core.results.clone()
                 play_indices(mut d,move indices,action,i)
             } else if action == "enqueue" || action == "playNext" {
@@ -303,6 +320,13 @@ fn remote_reply(mut d:Desktop,id:u64,line:str) {
         d.core.known.insert(move key,indices.clone())
         d.status = ""
         if !play { remote_toggle(mut d,indices) }
+        else if d.remote.album_start is .Some(start) {
+            d.remote.album_start = .None
+            for i in 0..indices.len() {
+                if indices[i] == start { play_album_from(mut d,indices,i); return }
+            }
+            d.status = "Song no longer available on this album."
+        }
         else {
             let action = if d.remote.shuffle { "shuffle" } else { "play" }
             play_indices(mut d,move indices,action,0)

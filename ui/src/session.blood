@@ -62,6 +62,11 @@ fn collection_path(home:str, scope:str) -> str {
 
 const COLLECTION_LIMIT:u64 = 64*1024*1024
 
+@derive(std.Json)
+struct SavedLibrary {
+    ids:Vec<str>, tracks:Vec<Track>, playlists:Vec<Playlist> = [], playlistTracks:Vec<Track> = []
+}
+
 fn save_collection(d:Desktop,home:str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let ids:Vec<str> = []
     let tracks:Vec<Track> = []
@@ -70,7 +75,17 @@ fn save_collection(d:Desktop,home:str) needs { std.sys.Fs } fails { std.sys.IoEr
         if d.core.lib.by_id.lookup(id) is .Some(i) { tracks.push(d.core.lib.tracks[i].clone()) }
     }
     let path = collection_path(home,d.session.scope)
-    let data = std.json.encode(Selection { ids:move ids,tracks:move tracks })
+    let extra:Vec<Track> = []
+    let seen = Set.new<str>()
+    for list in d.core.local_lists {
+        for id in list.ids {
+            if !d.core.chosen.contains(id) && seen.insert(id.clone()) {
+                if d.core.lib.by_id.lookup(id) is .Some(i) { extra.push(d.core.lib.tracks[i].clone()) }
+            }
+        }
+    }
+    let data = std.json.encode(SavedLibrary { ids:move ids,tracks:move tracks,
+        playlists:d.core.local_lists.clone(),playlistTracks:move extra })
     if data.len() > COLLECTION_LIMIT { fail std.sys.IoError { kind:.Invalid,path:move path } }
     std.sys.Fs.make_dir_all("$home/Library/Application Support/Pocket Blood")?
     std.sys.Fs.write_atomic(path,data)?
@@ -82,9 +97,11 @@ fn restore_collection(mut s:State,home:str,scope:str) needs { std.sys.Fs } fails
         std.sys.IoError { kind:.NotFound } => return,
         _ => ?,
     }
-    let data = std.json.decode<Selection>(bytes.into_str()?)?
+    let data = std.json.decode<SavedLibrary>(bytes.into_str()?)?
     for id in move data.ids { s.chosen.insert(move id) }
     let _ = remember(mut s,move data.tracks)
+    let _ = remember(mut s,move data.playlistTracks)
+    s.local_lists = move data.playlists
 }
 
 @derive(std.Json)
@@ -134,6 +151,7 @@ fn receive_line(mut d:Desktop,line:str,home:str) needs { std.sys.Fs } {
             return
         }
         d.find = LibrarySearch {}
+        d.drawer = QueueDrawer {}
         d.core = move core
         d.place = Location { section:"Albums" }
         d.selected = ""

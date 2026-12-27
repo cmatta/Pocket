@@ -30,7 +30,7 @@ test "toggle shuffle restores duplicate occurrences without restarting playback"
     play_indices(mut d,[0,1,2,1,3],"play",3)
     let id = d.playback.job
     desktop_action(mut d,"shuffleMode","")
-    assert d.playback.shuffled && d.core.position == 0 && d.core.queue[0] == 1
+    assert d.playback.shuffled && d.core.position == 3 && d.core.queue[3] == 1
     play_indices(mut d,[4],"playNext",0)
     play_indices(mut d,[5],"enqueue",0)
     desktop_action(mut d,"shuffleMode","")

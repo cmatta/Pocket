@@ -163,13 +163,13 @@ fn deck_timeline(d: Deck, mut v: ui.View<UiMsg>, width: f32) {
     }
 }
 
-pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summary: str, shuffled:bool, repeat:str, covers:Covers) {
+pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summary: str, shuffled:bool, repeat:str, covers:Covers, queue_state:DeckButtonState = .Normal) {
     let active = d.track.is_some()
     let wide = width >= 660.0
     let cover = width >= 472.0
     let pad = if cover { 16.0f32 } else { 4.0f32 }
     let detail = if wide { std.num.min(240.0f32,width*0.26) } else { 0.0f32 }
-    let center = (width-200.0-3.0*pad-detail-if cover { 60.0f32 } else { 0.0f32 }).max(64.0)
+    let center = (width-240.0-3.0*pad-detail-if cover { 60.0f32 } else { 0.0f32 }).max(64.0)
     let base = v.style(ui.Style { bg:.Some(canvas_rgb(0xf8f8fa)) })
     let rule = v.style(ui.Style { bg:.Some(canvas_rgb(0xe4e4e9)) })
     v.col("deck",ui.Box { h:.Fixed(76.0),style:base }) { mut v =>
@@ -209,6 +209,7 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
                 }
                 if center > 140.0 { deck_timeline(d,mut v,center) }
             }
+            deck_button(mut v,"queue","Play Queue","list.bullet",17.0,queue_state)
             if wide {
                 v.col("info",ui.Box { w:.Fixed(detail),h:.Fill,justify:.Center,gap:3.0 }) { mut v =>
                     canvas_label(mut v,"status",status,detail,18.0,12.0,ui.FACE_MEDIUM,0x44444b,.Right)

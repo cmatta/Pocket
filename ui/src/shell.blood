@@ -6,6 +6,7 @@ struct Location {
 }
 
 struct Desktop {
+    drawer:QueueDrawer = QueueDrawer {},
     find:LibrarySearch = LibrarySearch {}, copy_status:str = "",
     transfer:TransferDisplay = TransferDisplay {}, transfer_tick:u64 = 0,
     device_name:str = "", device_status:str = "",
@@ -110,6 +111,8 @@ fn preview_action(mut d: Desktop, action: str, arg: str) {
 fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
     v.stack("desktop",ui.Box { h:.Fill }) { mut v =>
         draw_library_window(d,mut v)
+        if d.drawer.slide > 0.0 && !d.session.closing && !d.signin.active &&
+            (!d.pod.active || d.pod.page == "Library") { draw_queue(d,mut v) }
         if account_open(d) && !d.session.closing { draw_account(d,mut v) }
     }
 }
@@ -140,7 +143,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
         }
         return
     }
-    if d.menu.is_some() { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
+    if d.drawer.open { v.key(.Escape,ui.Mods {},.Action("queueBack","")) }
+    else if d.menu.is_some() { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
     else if !d.signin.active {
         if !d.find.query.is_empty() {
             v.key(.Escape,ui.Mods {},.Action("find",""))
@@ -171,6 +175,23 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                     let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
                         radius:8.0,hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
                     v.button_box("choose",name,.Fill,.Fill,hit,.Action("section",name.clone()))
+                }
+            }
+            if d.session.live && !d.core.local_lists.is_empty() {
+                v.button_box("localLists","On My Mac  ›",.Fill,.Fixed(32.0),
+                    if d.drawer.open && d.drawer.lists { active } else { idle },.Action("queueLists",""))
+                let room = ((v.height()-570.0).max(0.0)/34.0).to_u64()
+                for i in 0..std.num.min(room,d.core.local_lists.len()) {
+                    let name = d.core.local_lists[i].title
+                    v.stack("local-$i",ui.Box { h:.Fixed(30.0) }) { mut v =>
+                        v.row("item",ui.Box { h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+                            v.system_symbol("music","music.note.list",19.0,14.0,0u8,.Color { color:pink })
+                            canvas_label(mut v,"name",name,126.0,22.0,13.0,ui.FACE_MEDIUM,0x212124)
+                        }
+                        let hit = v.style(ui.Style { radius:7.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                            hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
+                        v.button_box("play","Play $name",.Fill,.Fill,hit,.Action("queueSidebar","$i"))
+                    }
                 }
             }
             v.spacer("space",.Fixed(1.0),.Fill)
@@ -251,7 +272,7 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
             }
             if d.transfer.total > 0 { library_transfer(mut v,d,width,notes) }
             draw_deck(d.deck,mut v,width,if d.session.message.is_empty() { d.status } else { d.session.message },
-                d.model.summary,d.playback.shuffled,d.core.repeat,d.covers)
+                d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,if d.drawer.open { .Selected } else { .Normal })
         }
         }
     }
@@ -270,6 +291,11 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     if action == "demo" && !d.copy_status.is_empty() { return }
+    if action == "more" || action == "info" { d.drawer.open = false }
+    if action.starts_with("queue") {
+        if !d.signin.active { queue_action(mut d,action,arg) }
+        return
+    }
     if !d.pod.active && !d.signin.active && search_action(mut d,action,arg) { return }
     if action == "listAll" { list_all(mut d); return }
     if action == "section" || action == "search" || action == "refresh" || action == "podOpen" ||
@@ -423,10 +449,12 @@ fn run_desktop(config:Launch) -> u8
             d.transfer_tick = clock.elapsed_ms()
             scene.invalidate()
         }
+        let sliding = queue_slide(mut d.drawer,clock.elapsed_ms())
+        if sliding { scene.invalidate() }
         let frame = scene.step_host_with(d,mut host,desktop_draw)
         let _ = host.present(mut scene,frame,false)
         if shot is .Some(path) { result = if host.screenshot(path) { 0u8 } else { 3u8 }; break }
-        let wait = if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
+        let wait = if sliding { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
         let quit = false
         if !host.poll_inputs_with(wait,mut events,mut scene,mut d,ui.OutlineText {},desktop_draw,route_desktop) {
             quit = true

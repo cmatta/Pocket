@@ -131,6 +131,13 @@ fn cover_step(mut d:Desktop,mut host:ui.Window,width:f32,height:f32)
         else { visible_covers(d.model,d.place.y,width,height) }
     if !showing_results(d.find) && album_detail(d.model) { want_cover(mut keys,d.model.header.art) }
     if d.playback.track is .Some(t) { want_cover(mut keys,t.art) }
+    if d.drawer.open && !d.drawer.lists && !d.drawer.naming {
+        let first = d.core.position+1+(d.drawer.y/56.0).to_u64()
+        let end = std.num.min(first+(height/56.0).to_u64()+2,d.core.queue.len())
+        if first < end {
+            for i in first..end { want_cover(mut keys,d.core.lib.tracks[d.core.queue[i]].art) }
+        }
+    }
     if cover_ready(d.covers) {
         let jobs = std.mem.take(mut d.covers.jobs)
         for job in move jobs {

@@ -1,0 +1,132 @@
+namespace pocket
+
+test "starting an album partway queues only the remaining tracks including across pages" {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_answer(mut d,1,[Node { id:"record",kind:"album",title:"Record" }],[])
+    desktop_action(mut d,"open","0")
+    let songs = sample().tracks.clone()
+    remote_answer(mut d,4,[],[songs[0].clone(),songs[1].clone()])
+    desktop_action(mut d,"play","1")
+    assert d.remote.play_job != 0
+    let id = d.remote.play_job
+    let line = std.json.encode(RemoteMembersReply { ok:true,data:[songs[0].clone(),songs[1].clone(),songs[2].clone(),songs[3].clone()] })
+    remote_reply(mut d,id,line)
+    assert d.core.queue == [1,2,3] && d.core.position == 0
+    desktop_action(mut d,"section","Songs")
+    assert d.core.queue == [1,2,3]
+}
+
+test "queue actions preserve playback and shuffled duplicate identities" {
+    let d = preview_state()
+    desktop_action(mut d,"queue","")
+    play_album_from(mut d,[0,1,2,3,4,5],2)
+    desktop_action(mut d,"queueDrag","3")
+    desktop_action(mut d,"queueDrop","1")
+    assert d.core.queue == [2,5,3,4]
+    desktop_action(mut d,"queueRemove","2")
+    desktop_action(mut d,"queueJump","1")
+    play_indices(mut d,[2],"playNext",0)
+    play_indices(mut d,[1],"enqueue",0)
+    assert d.core.queue == [2,5,2,4,1] && d.core.position == 1
+    desktop_action(mut d,"shuffleMode","")
+    assert d.core.queue[0] == 2 && d.core.queue[1] == 5
+    desktop_action(mut d,"queueRemove","2")
+    desktop_action(mut d,"shuffleMode","")
+    assert d.core.position == 1 && d.core.queue[1] == 5 && d.core.queue.len() == 4
+    desktop_action(mut d,"queueClear","")
+    assert d.core.queue.is_empty() && d.playback.track.is_none()
+}
+
+test "local playlists snapshot the remaining queue without selecting tracks for sync" {
+    provide { std.sys.MemFs } {
+        let d = preview_state()
+        d.session.scope = "music"
+        d.session.live = true
+        d.core.queue = [0,1,2,1]
+        d.core.position = 1
+        desktop_action(mut d,"queue","")
+        desktop_action(mut d,"queueNew","")
+        desktop_action(mut d,"queueName","  Favourites  ")
+        d.core.position = 2
+        desktop_action(mut d,"queueSave","")
+        assert d.session.dirty && d.core.local_lists[0].title == "Favourites"
+        save_pending(mut d,"/home")
+        let fresh = initial()
+        restore_collection(mut fresh,"/home","other")?
+        assert fresh.local_lists.is_empty()
+        restore_collection(mut fresh,"/home","music")?
+        assert fresh.chosen.is_empty() && fresh.lib.tracks.len() == 2
+        d.core = move fresh
+        desktop_action(mut d,"queuePlayList","0")
+        assert d.core.queue == [0,1,0] && !d.drawer.lists
+        desktop_action(mut d,"queueRemove","2")
+        desktop_action(mut d,"queueNew","")
+        desktop_action(mut d,"queueName","Favourites")
+        desktop_action(mut d,"queueSave","")
+        assert d.core.local_lists[0].ids.len() == 3
+        desktop_action(mut d,"queueReplace","")
+        assert d.core.local_lists.len() == 1 && d.core.local_lists[0].ids.len() == 2
+        desktop_action(mut d,"queueBack","")
+        desktop_action(mut d,"queueSidebar","0")
+        assert d.drawer.open && d.core.queue == [0,1]
+        desktop_action(mut d,"queueLists","")
+        desktop_action(mut d,"queueDelete","0")
+        assert d.core.local_lists.len() == 1
+        desktop_action(mut d,"queueConfirm","0")
+        assert d.core.local_lists.is_empty() && d.core.queue.len() == 2
+    }
+}
+
+test "deck queue button opens an independently scrolling interactive drawer" {
+    let d = preview_state()
+    d.core.queue = [0,1,2,3,4,5,6,7,8,9,10,11,12,13]
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:846.0,y:702.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:846.0,y:702.0 },desktop_draw,route_desktop)
+    assert d.drawer.open
+    for i in 1..9 { let _ = queue_slide(mut d.drawer,i*30) }
+    assert d.drawer.slide == 1.0
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Wheel { x:930.0,y:300.0,dy:56.0 },desktop_draw,route_desktop)
+    assert d.drawer.y == 56.0 && d.place.y == 0.0
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:916.0,y:206.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:916.0,y:206.0 },desktop_draw,route_desktop)
+    assert d.core.position == 2
+}
+
+test "drawer drag, save and reopen use the presented rows" {
+    let d = preview_state()
+    d.session.live = true
+    d.core.queue = [0,1,2,3,4]
+    d.drawer = QueueDrawer { open:true,slide:1.0 }
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1091.0,y:205.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Move { x:1091.0,y:317.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1091.0,y:317.0 },desktop_draw,route_desktop)
+    assert d.core.queue == [0,2,3,1,4]
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:868.0,y:635.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:868.0,y:635.0 },desktop_draw,route_desktop)
+    assert d.drawer.naming
+    desktop_action(mut d,"queueName","Road Trip")
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:1065.0,y:147.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:1065.0,y:147.0 },desktop_draw,route_desktop)
+    assert d.drawer.lists && d.core.local_lists[0].title == "Road Trip"
+    desktop_action(mut d,"queueClear","")
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:897.0,y:84.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:897.0,y:84.0 },desktop_draw,route_desktop)
+    assert d.core.queue == [0,2,3,1,4] && !d.drawer.lists
+}
