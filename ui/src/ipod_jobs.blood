@@ -15,10 +15,21 @@ fn pod_desktop(previous:Desktop,preload:bool = false) -> Desktop {
 
 fn pod_collection(mut pod:PodState,previous:Desktop) {
     pod.collection.clear()
+    pod.requested_lists.clear()
+    pod.wanted = 0
     pod.comparing = previous.session.live
     if pod.comparing {
-        pod.wanted = previous.core.chosen.len()
+        let included = Set.new<str>()
         for id in previous.core.chosen.items_view() {
+            included.insert(id.clone())
+        }
+        for list in previous.core.local_lists {
+            if !list.sync_ipod { continue }
+            pod.requested_lists.push(PodPlaylistWrite { title:list.title.clone(),ids:list.ids.clone() })
+            for id in list.ids { included.insert(id.clone()) }
+        }
+        pod.wanted = included.len()
+        for id in included.items_view() {
             if previous.core.lib.by_id.lookup(id) is .Some(i) {
                 pod.collection.push(previous.core.lib.tracks[i].clone())
             }
@@ -99,7 +110,7 @@ fn pod_start(d:Desktop,helper:str,job:PodJob,uid:str,path:str) -> Connection
             let ids:Vec<str> = []
             for track in d.pod.additions { ids.push(track.id.clone()) }
             let manifest = "${d.scratch}/add.json"
-            let request = PodTransfer { token:d.pod.token.clone(),ids:move ids }
+            let request = PodTransfer { token:d.pod.token.clone(),ids:move ids,playlists:d.pod.playlists.clone() }
             std.sys.Fs.write_atomic(manifest,std.json.encode(request))?
             ["stream",mount.clone(),move manifest]
         },

@@ -299,6 +299,21 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
         assert {t["id"]: t["title"] for t in after["tracks"] if t["artwork"] and t["id"] in batch["ids"]} == {
             t["id"]: t["title"] for t in batch["tracks"]}
         print(f"Early staging, helper failure, cancellation, resume, automatic retry and {total} reviewed additions passed.")
+        by_id = {t["id"]:t["uid"] for t in after["tracks"]}
+        a, b = batch["ids"][:2]
+        for replacing, order in [(False,[a,b,a]), (True,[b,a,b])]:
+            fixture = dict(ids=[],tracks=[],playlists=[dict(title="Sunday",art="",ids=order)],
+                           playlistTracks=batch["tracks"][:2])
+            collection.write_text(json.dumps(fixture))
+            run_env = {**copy_env,"PLAYLIST_COPY":"1"}
+            if replacing:
+                run_env["REPLACE_LIST"] = "1"
+            subprocess.run([binary],env=run_env,check=True,timeout=300)
+            synced = snapshot()
+            assert [p["ids"] for p in synced["playlists"] if p["title"]=="Sunday"] == [[by_id[i] for i in order]]
+            assert synced["tracks"] == after["tracks"]
+        collection.write_bytes(saved_collection)
+        print("Reviewed playlist creation and replacement with existing audio passed.")
     marker.unlink()
     state = tmp / "preview/state"
     saved = state.read_bytes()

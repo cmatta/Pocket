@@ -6,7 +6,7 @@ struct PodTrack {
     disc:u64, number:u64, year:u64, duration:u64, size:u64, artwork:u64
 }
 @derive(std.Json)
-struct PodList { title:str, ids:Vec<str> }
+struct PodList { title:str, ids:Vec<str>, editable:bool = false }
 @derive(std.Json)
 struct PodLibrary {
     token:str, name:str, model:str, writable:bool = false,
@@ -22,9 +22,12 @@ enum PodJob { Idle, Library, Cover, Audio, Manage, Eject, Add, CheckRecovery, Re
 struct PodRecovery { token:str, journal:bool, slots:u64 }
 
 @derive(std.Json)
-struct PodTransfer { token:str, ids:Vec<str> }
+struct PodTransfer { token:str, ids:Vec<str>, playlists:Vec<PodPlaylistWrite> = [] }
 
 struct PodState {
+    playlist_rows:Vec<PlaylistReviewRow> = [],
+    device_lists:Vec<PodList> = [], requested_lists:Vec<PodPlaylistWrite> = [],
+    playlists:Vec<PodPlaylistWrite> = [], playlist_error:str = "",
     recovery:Option<PodRecovery> = .None,
     plex_ids:Map<str,str> = Map.new(),
     collection:Vec<Track> = [], additions:Vec<Track> = [], prep:PodPrep = PodPrep {},
@@ -80,7 +83,7 @@ fn pod_install(mut d:Desktop,line:str,chosen:Chosen) -> bool {
             disc:t.disc,number:t.number,year:t.year,genre:t.genre.clone(),duration:t.duration,art:"" })
     }
     for t in mut tracks { t.art = art.lookup(t.albumId) ?? "" }
-    for list in move data.playlists {
+    for list in data.playlists {
         lists.push(Playlist { title:list.title.clone(),art:"",ids:list.ids.clone() })
     }
     d.core = initial()
@@ -100,6 +103,7 @@ fn pod_install(mut d:Desktop,line:str,chosen:Chosen) -> bool {
     d.pod.model = data.model.clone()
     d.pod.writable = data.writable
     d.pod.plex_ids = move plex_ids
+    d.pod.device_lists = move data.playlists
     pod_compare(mut d.pod,chosen)
     d.pod.unmatched = false
     d.pod.bytes = bytes
@@ -113,12 +117,17 @@ fn pod_install(mut d:Desktop,line:str,chosen:Chosen) -> bool {
 
 // Plex may connect or change its collection after the background read.
 fn pod_compare(mut p:PodState,chosen:Chosen) {
+    playlist_plan(mut p)
+    let included = Set.new<str>()
+    for list in p.requested_lists {
+        for id in list.ids { included.insert(id.clone()) }
+    }
     let existing = Set.new<str>()
     p.matches.clear()
     for uid in p.plex_ids.keys_view() {
         if p.plex_ids.lookup(uid) is .Some(id) {
             existing.insert(id.clone())
-            if chosen.contains(id) { p.matches.insert(uid.clone()) }
+            if chosen.contains(id) || included.contains(id) { p.matches.insert(uid.clone()) }
         }
     }
     p.managed = p.plex_ids.len()
@@ -199,7 +208,7 @@ fn pod_action(mut d:Desktop,action:str,arg:str) {
             d.pod.busy = true
             d.pod.begin_copy = true
             d.pod.prep = PodPrep {}
-            d.pod.message = "Preparing songs…"
+            d.pod.message = if d.pod.additions.is_empty() { "Preparing playlists…" } else { "Preparing songs…" }
         }
         return
     }
@@ -291,6 +300,7 @@ fn pod_preparing(p:PodState) -> bool {
 
 fn pod_can_add(d:Desktop) -> bool {
     d.pod.comparing && d.core.loaded && d.pod.writable && !d.device.pending && !d.pod.token.is_empty() &&
-        d.pod.wanted == d.pod.collection.len() && !d.pod.additions.is_empty() &&
+        d.pod.wanted == d.pod.collection.len() && d.pod.playlist_error.is_empty() &&
+        (!d.pod.additions.is_empty() || !d.pod.playlists.is_empty()) &&
         d.core.chosen.is_empty() && d.pod.draft == d.pod.name
 }

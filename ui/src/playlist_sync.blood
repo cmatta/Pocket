@@ -1,0 +1,94 @@
+namespace pocket
+
+// Opting into playlist sync is independent of individual Collection choices.
+// Build a complete ordered snapshot when the device is opened for review.
+@derive(std.Json)
+struct PodPlaylistWrite { title:str, ids:Vec<str>, replace:bool = false }
+struct PlaylistReviewRow { list:u64, position:u64 = 0, track:u64 = 0 }
+
+fn playlist_sync_toggle(mut d:Desktop) {
+    if !d.session.live || d.session.disconnect || d.signin.active || d.pod.active ||
+       showing_results(d.find) || d.core.section != "On My Mac" || !d.model.detail { return }
+    for list in mut d.core.local_lists {
+        if list.title != d.model.header.title { continue }
+        list.sync_ipod = !list.sync_ipod
+        d.status = if list.sync_ipod { "Ready for iPod review." }
+                   else { "Playlist sync off. iPod unchanged." }
+        d.menu = .None
+        collection_changed(mut d)
+        remote_render(mut d)
+        return
+    }
+}
+
+fn playlist_summary(mut d:Desktop) {
+    let count = 0u64
+    let ids = Set.new<str>()
+    for list in d.core.local_lists {
+        if !list.sync_ipod { continue }
+        count = count+1
+        for id in list.ids { ids.insert(id.clone()) }
+    }
+    if count == 0 { return }
+    for id in d.core.chosen.items_view() { ids.insert(id.clone()) }
+    let suffix = if count == 1 { "playlist" } else { "playlists" }
+    let unit = if ids.len() == 1 { "song" } else { "songs" }
+    d.model.summary = "${ids.len()} $unit  ·  $count $suffix for iPod"
+}
+
+fn playlist_plan(mut p:PodState) {
+    p.playlists.clear()
+    p.playlist_rows.clear()
+    p.playlist_error = ""
+    if p.requested_lists.is_empty() { return }
+    let names = Set.new<str>()
+    let known = Map.new<str,u64>()
+    for i in 0..p.collection.len() { known.insert(p.collection[i].id.clone(),i) }
+    for list in p.requested_lists {
+        let name = std.text.lower(list.title)
+        if list.title.len() > 255 || list.title.contains("\0") {
+            p.playlist_error = "Choose a shorter playlist name without control characters."
+            return
+        }
+        if list.ids.is_empty() || list.title.trim().is_empty() || !names.insert(name.clone()) ||
+           name == std.text.lower(p.name) {
+            p.playlist_error = "Choose nonempty playlists with distinct names different from the iPod name."
+            return
+        }
+        for id in list.ids {
+            if !known.contains(id) {
+                p.playlist_error = "A selected playlist has unavailable songs. Check it before syncing."
+                return
+            }
+        }
+        let replace = false
+        let same = false
+        for old in p.device_lists {
+            if std.text.lower(old.title) != name { continue }
+            if replace || !old.editable || old.title != list.title {
+                p.playlist_error = "Can’t safely replace “${list.title}”. Use a different playlist name."
+                return
+            }
+            replace = true
+            same = old.ids.len() == list.ids.len()
+            if same {
+                for i in 0..old.ids.len() {
+                    if p.plex_ids.lookup(old.ids[i]) != .Some(list.ids[i].clone()) { same = false; break }
+                }
+            }
+        }
+        if !same {
+            let at = p.playlists.len()
+            p.playlist_rows.push(PlaylistReviewRow { list:at })
+            for i in 0..list.ids.len() {
+                p.playlist_rows.push(PlaylistReviewRow { list:at,position:i+1,track:known.lookup(list.ids[i]) ?? 0 })
+            }
+            p.playlists.push(PodPlaylistWrite { title:list.title.clone(),ids:list.ids.clone(),replace })
+        }
+    }
+}
+
+fn playlist_plan_digest(p:PodState) -> str {
+    if p.playlists.is_empty() { return "" }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(p.playlists)))
+}

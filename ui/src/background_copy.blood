@@ -108,7 +108,8 @@ fn background_step(mut plex:Desktop,mut background:Option<Desktop>,mut link:Opti
     plex.copy_status = ""
     plex.transfer = TransferDisplay {}
     plex.session.viewport_dirty = true
-    plex.status = if reader.pod.command is .Library { "Copied ${reader.pod.additions.len()} songs to iPod." }
+    plex.status = if reader.pod.command is .Library && !reader.pod.playlists.is_empty() { "iPod playlists updated." }
+                  else if reader.pod.command is .Library { "Copied ${reader.pod.additions.len()} songs to iPod." }
                   else { reader.pod.message.clone() }
     try { std.sys.Fs.remove_tree(reader.scratch)? } catch {
         std.sys.IoError { .. } => plex.status = "${plex.status} Temporary files remain until exit."

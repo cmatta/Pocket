@@ -201,9 +201,72 @@ uint64_t ipod_video(const char *p, size_t n, char *out, size_t cap) {
         self.assertEqual(before["tracks"], self.cli("library")["tracks"])
         self.assertEqual(owners, json.loads(sidecar.read_bytes()))
 
-    def stream_args(self, ids, token):
-        self.manifest.write_text(json.dumps(dict(ids=ids, token=token)))
+    def stream_args(self, ids, token, **options):
+        self.manifest.write_text(json.dumps(dict(ids=ids, token=token, **options)))
         return [CLI, "stream", self.mount, self.manifest]
+
+    def test_stream_playlists_and_recovery(self):
+        self.unmanaged_fixture()
+        before = self.cli("library")
+        edits = [dict(title="Mix 🎧", ids=["42", "3", "42", "2"]), dict(title="Empty", ids=[])]
+        args = self.stream_args(["42"], before["token"], playlists=edits)
+        data = json.dumps(dict(slots=[0], tracks=[self.row])).encode() + b"\ncommit\n"
+        result = subprocess.run(args, input=data, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"staged\n")
+        created = self.cli("library")
+        uids = {t["id"]: t["uid"] for t in created["tracks"]}
+        def expected(edit):
+            return dict(title=edit["title"], ids=[uids[i] for i in edit["ids"]], editable=True)
+        self.assertEqual(created["playlists"], before["playlists"] + list(map(expected, edits)))
+        args = self.stream_args([], created["token"], playlists=[edits[0]])
+        result = subprocess.run(args, input=b"commit\n", capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.cli("library"), created)
+        db = self.db.read_bytes()
+        edits = [dict(title="Another", ids=["2"]), dict(title="Mix 🎧", ids=["2", "2", "3"], replace=True)]
+        args = self.stream_args([], created["token"], playlists=edits)
+        result = subprocess.run(args, input=b"commit\n", capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        changed = self.cli("library")
+        self.assertEqual(changed["tracks"], created["tracks"])
+        self.assertEqual(changed["playlists"], before["playlists"] + [
+            expected(edits[1]), created["playlists"][-1], expected(edits[0])])
+        backup = self.control / BACKUP
+        self.assertEqual((backup / "old/iTunes/iTunesDB").read_bytes(), db)
+        backup.rename(self.control / ".plex-sync-pending")
+        self.cli("recover")
+        self.assertEqual(self.db.read_bytes(), db)
+        self.assertEqual(self.cli("library")["playlists"], created["playlists"])
+
+    def test_stream_playlist_guardrails(self):
+        self.cli("add", [self.row])
+        subprocess.run([HERE / ".build/bridge-test", "protected-lists", self.mount], check=True)
+        before = self.cli("library")
+        self.assertEqual([p["title"] for p in before["playlists"]],
+                         ["Smart", "Podcasts", "Same", "Same", before["name"]])
+        self.assertFalse(any(p["editable"] for p in before["playlists"]))
+        backup = (self.control / BACKUP).stat().st_ino
+        token = before["token"]
+        good = dict(title="Mix", ids=["42"])
+        invalid = [[], [good, good], [dict(good, replace=True)], [dict(good, replace=1)],
+                   [dict(title="Missing")], [dict(good, ids=["42", "unknown"])],
+                   [dict(good, ids=[before["tracks"][0]["uid"]])], [dict(good, ids=[42])],
+                   [dict(good, ids=[""])], [dict(good, title=" ")], [dict(good, title="a\0b")]]
+        for title in ("Smart", "Podcasts", "Same", before["name"]):
+            for replace in (False, True):
+                invalid.append([dict(good, title=title, replace=replace)])
+        cases = [(lists, token, b"commit\n") for lists in invalid]
+        cases.extend([([good], "stale", b"commit\n"), ([good], token, b"cancel\n"), ([good], token, b"")])
+        for lists, review, data in cases:
+            with self.subTest(lists=lists, data=data):
+                result = subprocess.run(self.stream_args([], review, playlists=lists), input=data,
+                                        capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.control / ".plex-sync-pending").exists())
+                self.assertEqual((self.control / BACKUP).stat().st_ino, backup)
+                self.assertEqual(self.cli("library"), before)
 
     def stage(self, child, slots, tracks):
         child.stdin.write(json.dumps(dict(slots=slots, tracks=tracks)).encode() + b"\n")
@@ -334,8 +397,7 @@ uint64_t ipod_video(const char *p, size_t n, char *out, size_t cap) {
         self.assertEqual(library, self.cli("library"))
         self.assertFalse((self.control / ".plex-sync-pending").exists())
 
-    def test_manage_rejects_staged_playlist_changes(self):
-        audio = self.unmanaged_fixture()
+    def playlist_fault_cli(self):
         # Intercept only the staged readback. The live and staged databases
         # are still created, edited and parsed by the real bridge.
         cli = self.mount.parent / "ipod"
@@ -358,6 +420,28 @@ if fault == 'extra': lists[0]['ids'].append(lists[0]['ids'][0])
 print(json.dumps(data))
 """)
         shim.chmod(0o700)
+        return cli
+
+    def test_stream_rejects_staged_playlist_changes(self):
+        self.unmanaged_fixture()
+        cli = self.playlist_fault_cli()
+        before = self.db.read_bytes()
+        backup = (self.control / BACKUP).stat().st_ino
+        edits = [dict(title="Favorites", ids=["2", "3", "3"], replace=True)]
+        for fault in ("title", "order", "missing", "members", "duplicate", "extra"):
+            with self.subTest(fault=fault):
+                args = self.stream_args([], self.review(), playlists=edits)
+                result = subprocess.run([cli, *args[1:]], input=b"commit\n", capture_output=True,
+                                        env=dict(os.environ, PLAYLIST_FAULT=fault), timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"Staged playlist", result.stderr)
+                self.assertEqual(before, self.db.read_bytes())
+                self.assertEqual(backup, (self.control / BACKUP).stat().st_ino)
+                self.assertFalse((self.control / ".plex-sync-pending").exists())
+
+    def test_manage_rejects_staged_playlist_changes(self):
+        audio = self.unmanaged_fixture()
+        cli = self.playlist_fault_cli()
         before = self.db.read_bytes()
         backup = (self.control / BACKUP).stat().st_ino
         for fault in ("title", "order", "missing", "members", "duplicate", "extra"):
@@ -383,8 +467,8 @@ print(json.dumps(data))
         tracks = {t["id"]: t for t in library["tracks"]}
         unmanaged = tracks[""]["uid"]
         ids = [t["uid"] for t in library["tracks"]]
-        self.assertEqual(library["playlists"], [{"title": "Favorites", "ids": ids},
-                                               {"title": "Repeat", "ids": [u for u in reversed(ids) for _ in range(2)]}])
+        self.assertEqual(library["playlists"], [dict(title="Favorites", ids=ids, editable=True),
+            dict(title="Repeat", ids=[u for u in reversed(ids) for _ in range(2)], editable=True)])
         dest = self.mount.parent / "unmanaged"
         subprocess.run([CLI, "audio", self.mount, unmanaged, dest], check=True)
         self.assertEqual(dest.read_bytes(), new.read_bytes())
@@ -397,8 +481,8 @@ print(json.dumps(data))
         self.assertEqual(current["name"], "Café")
         self.assertEqual(current["tracks"], [tracks["3"]])
         uid = tracks["3"]["uid"]
-        self.assertEqual(current["playlists"], [{"title": "Favorites", "ids": [uid]},
-                                               {"title": "Repeat", "ids": [uid, uid]}])
+        self.assertEqual(current["playlists"], [dict(title="Favorites", ids=[uid], editable=True),
+                                               dict(title="Repeat", ids=[uid, uid], editable=True)])
         self.assertEqual(json.loads(sidecar.read_bytes()), {uid: owners[uid]})
         self.cli("manage", request, fails=True)
         backup = self.control / BACKUP

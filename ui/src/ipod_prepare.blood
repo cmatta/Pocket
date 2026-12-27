@@ -270,6 +270,7 @@ fn prepare_additions(mut d:Desktop,mut task:PrepJobs,helper:str,now:u64,
     needs { std.sys.Process,std.sys.Fs } fails { PrepError } {
     let i = d.pod.prep.ready.len()
     let count = d.pod.additions.len()
+    if count == 0 && !d.pod.playlists.is_empty() { return false }
     if count == 0 || i > count || d.scratch.is_empty() {
         fail PrepError { message:"No tracks or temporary folder available." }
     }

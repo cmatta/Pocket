@@ -51,9 +51,9 @@ fn delete_local_playlist(mut d:Desktop,i:u64) {
     collection_changed(mut d)
     playlist_targets_rebuild(mut d)
     d.drawer.remove = .None
+    remote_render(mut d)
     if d.core.section == "On My Mac" && token == "local:${d.model.header.title}" {
         d.session.query = .None
-        remote_render(mut d)
         remote_action(mut d,"back","")
     }
 }

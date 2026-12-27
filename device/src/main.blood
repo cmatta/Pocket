@@ -37,7 +37,7 @@ struct Row {
 @derive(std.Json)
 struct Library { token: str, tracks: Vec<Track> }
 @derive(std.Json)
-struct Playlist { title: str, ids: Vec<str> }
+struct Playlist { title: str, ids: Vec<str>, editable: bool = false }
 @derive(std.Json)
 struct Device {
     token: str = "", name: str, model: str, writable: bool, tracks: Vec<Track>, playlists: Vec<Playlist>
@@ -49,7 +49,7 @@ struct SyncRequest { token: str, tracks: Vec<Row> }
 @derive(std.Json)
 struct Owner { location: str, id: str, cover: Option<str> = .None }
 @derive(std.Json)
-struct Operations { changes: Map<str,Option<Row>>, add: Vec<Row>, name: str }
+struct Operations { changes: Map<str,Option<Row>>, add: Vec<Row>, name: str, playlists: Vec<PlaylistWrite> = [] }
 @derive(std.Json)
 struct Journal {
     add: Vec<str>, remove: Vec<str>, hadArtwork: Option<bool> = .None,
@@ -97,6 +97,7 @@ fn load(mount: str, index: Map<str,Owner>, browse: bool) -> Device
         }
     }
     check(managed.len() == index.len(), "Stale ownership entries; check PlexSync.json against iTunesDB")?
+    mark_editable(mut device)
     device
 }
 
@@ -240,17 +241,17 @@ fn run() needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, s
             check(selected.insert(uid.clone()), "Duplicate removal")?
         }
         let name = if request.name == device.name { "" } else { request.name.clone() }
-        sync(mount, device, index, [], .Manage, selected, name, token, false)?
+        sync(mount, device, index, [], .Manage, selected, name, token, false, [])?
     } else if args[0] == "stream" {
         let plan = std.json.decode_bytes<StreamPlan>(std.sys.Fs.read_regular_bounded_nofollow(args[2], METADATA_LIMIT)?)?
         check(plan.token == token && token == identity(mount)?, "The iPod changed. Review your sync again.")?
         let rows = receive(mount, device, plan)?
-        sync(mount, device, index, move rows, .Add, Set.new<str>(), "", token, true)?
+        sync(mount, device, index, move rows, .Add, Set.new<str>(), "", token, true, plan.playlists)?
     } else {
         let request = std.json.decode_bytes<SyncRequest>(std.sys.Fs.read_regular_bounded_nofollow(args[2], METADATA_LIMIT)?)?
         check(request.token == token && token == identity(mount)?, "The iPod changed. Review your sync again.")?
         let mode: SyncMode = if args[0] == "add" { .Add } else { .Mirror }
-        sync(mount, device, index, move request.tracks, mode, Set.new<str>(), "", token, false)?
+        sync(mount, device, index, move request.tracks, mode, Set.new<str>(), "", token, false, [])?
     }
 }
 

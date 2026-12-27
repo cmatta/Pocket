@@ -95,7 +95,7 @@ fn stage_audio(row: Row, dst: str) needs { std.sys.Fs } fails { Failure, std.sys
 }
 
 fn sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>,
-        mode: SyncMode, selected: Set<str>, name: str, token: str, streamed: bool)
+        mode: SyncMode, selected: Set<str>, name: str, token: str, streamed: bool, edits: Vec<PlaylistEdit>)
     needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
     fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
     let root = "$mount/iPod_Control"
@@ -181,7 +181,8 @@ fn sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>,
         expected.insert(row.location.clone(), i)
         owners.insert(row.location.clone(), Owner { location: row.location.clone(), id: row.id.clone(), cover: move cover })
     }
-    if ops.changes.len() == 0 && ops.add.is_empty() && name.is_empty() { return }
+    if !edits.is_empty() { ops.playlists = playlist_writes(device, edits, ops.add)? }
+    if ops.changes.len() == 0 && ops.add.is_empty() && name.is_empty() && edits.is_empty() { return }
     if !streamed {
         begin(root)?
         started = true
@@ -237,7 +238,7 @@ fn sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>,
         else { load(pending, Map.new<str,Owner>(), false)? }
     if incremental {
         check(staged.name == (if name.is_empty() { device.name } else { name }), "Staged iPod name mismatch")?
-        verify_playlists(device.playlists, staged.playlists, selected)?
+        if edits.is_empty() { verify_playlists(device.playlists, staged.playlists, selected)? }
     }
     let written = move staged.tracks
     check(written.len() == device.tracks.len() - plan.remove.len() + plan.add.len(), "Track count mismatch")?
@@ -267,6 +268,7 @@ fn sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>,
     }
     let count = if incremental { index.len() - (selected.len() - plan.unmanaged.len()) + rows.len() } else { rows.len() }
     check(updated.len() == count, "Ownership verification failed")?
+    if !edits.is_empty() { verify_edits(device, edits, ops.playlists, updated, staged.playlists)? }
     if mode != .Manage || count != index.len() { save("$stage/iTunes/PlexSync.json", std.json.encode(updated))? }
     check(token == identity(mount)?, "The iPod changed during staging. Review again.")?
     publish(root, plan)?

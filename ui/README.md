@@ -35,7 +35,7 @@ song count. The library name stays visible during transfers even if Finder
 uses a different volume label. Disconnecting discards that snapshot. A pending recovery
 marker prevents automatic reads.
 
-The checkbox above a song list selects or clears the full list across
+Where shown, the checkbox above a song list selects or clears the full list across
 pages, respecting the current search. A dash indicates partial or pending
 selection. In Collection, **Restore all** brings back the songs just
 cleared while you remain in that view. In the iPod library, checkboxes
@@ -57,8 +57,19 @@ required if the device database changed. Keep the cable connected until
 the operation finishes. **Eject iPod** asks for confirmation and uses
 normal macOS ejection. It does not apply pending edits.
 
-To copy music, select songs in your Plex Collection and open the iPod’s
-**Overview → Review Additions**. Check the list, then choose **Add to iPod**.
+To copy a local playlist, open it under **On My Mac** and click **Sync to iPod**
+beside **Shuffle**. The checkmark includes the whole playlist in the next
+review, even when you’ve filtered its songs. Pocket keeps the name, song order
+and repeated entries. It copies missing songs once, sharing them with other
+selected playlists and your Collection. Turn sync off to stop including that
+playlist in future transfers. This leaves the iPod copy and its songs intact.
+
+To copy individual songs, select them for your Collection. Open the iPod’s
+**Overview → Review Additions**. Check the playlist names, numbered entries
+and songs to add, then
+choose **Add to iPod**. If an existing playlist with the same name has
+different songs or a different order, review the replacement before confirming.
+Replacing a playlist changes its entries and leaves the audio on the iPod.
 Pocket skips saved Plex IDs already on the device. Music added by other apps
 can appear as a duplicate. This operation never removes existing songs.
 Scroll through additions or removals in one list before confirming.

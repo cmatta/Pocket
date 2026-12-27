@@ -9,6 +9,7 @@ pub struct Row {
 
 @derive(std.Json)
 pub struct Screen {
+    sync_playlist:bool = false,
     restore_all:bool = false, loading_all:bool = false,
     section: str, query: str, grid: bool, detail: bool, header: Row,
     rows: Vec<Row>, total: u64, page: u64, pages: u64, summary: str, back: str,

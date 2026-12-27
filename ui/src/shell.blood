@@ -330,6 +330,7 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
     }
     if playlist_shortcut_action(mut d,action,arg) { return }
     if action == "localPlaylist" { open_local_playlist(mut d,arg); return }
+    if action == "playlistSync" { playlist_sync_toggle(mut d); return }
     if action == "demo" && !d.copy_status.is_empty() { return }
     if action == "more" || action == "info" { d.drawer.open = false }
     if action.starts_with("queue") {

@@ -1,7 +1,7 @@
 namespace ipodsync
 
 @derive(std.Json)
-struct StreamPlan { token: str, ids: Vec<str> }
+struct StreamPlan { token: str, ids: Vec<str>, playlists: Vec<PlaylistEdit> = [] }
 @derive(std.Json)
 struct Batch { slots: Vec<u64>, tracks: Vec<Row> }
 
@@ -54,11 +54,12 @@ fn receive(mount: str, device: Device, plan: StreamPlan) -> Vec<Row>
     needs { Mac, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
     let ids = Set.new<str>()
-    check(!plan.ids.is_empty(), "Empty stream plan")?
+    check(!plan.ids.is_empty() || !plan.playlists.is_empty(), "Empty stream plan")?
     for id in plan.ids {
         check(!id.trim().is_empty() && !id.contains("\0") && ids.insert(id.clone()), "Invalid or duplicate Plex ID")?
     }
     for t in device.tracks { check(!ids.contains(t.id), "Plex ID already on iPod: ${t.id}")? }
+    validate_playlists(device, plan.playlists, ids)?
     check(Mac.ignore_sigpipe() == 0, "Cannot handle closed stream")?
     let root = "$mount/iPod_Control"
     let pending = "$root/.plex-sync-pending"

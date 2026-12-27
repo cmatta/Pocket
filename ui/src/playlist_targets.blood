@@ -158,7 +158,9 @@ fn playlist_target_add(mut d:Desktop,id:str,track:u64) {
             playlist_target_record(mut d,id)
             collection_changed(mut d)
             playlist_targets_rebuild(mut d)
-            if d.core.section == "On My Mac" && d.model.header.title == title { remote_render(mut d) }
+            if d.core.local_lists[i].sync_ipod || (d.core.section == "On My Mac" && d.model.header.title == title) {
+                remote_render(mut d)
+            }
             d.status = "Song added to playlist."
             return
         }

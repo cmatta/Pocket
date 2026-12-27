@@ -1,0 +1,56 @@
+namespace pocket
+
+test "iPod playlist review separates new songs from playlist membership and names replacements" {
+    let p = PodState { playlists:[PodPlaylistWrite { title:"Favorites",ids:["a","a"],replace:true }] }
+    assert pod_replacement_count(p) == 1
+    assert pod_add_summary(p,1) == "Songs to add: 0  ·  Playlists to create: 0  ·  Playlists to replace: 1"
+    assert pod_copy_label(p,1) == "Replace 1 Playlist"
+    p.playlists.push(PodPlaylistWrite { title:"Road",ids:["a","b"] })
+    p.playlists.push(PodPlaylistWrite { title:"Walk",ids:["b"],replace:true })
+    p.additions.push(sample().tracks[0].clone())
+    assert pod_replacement_count(p) == 2
+    assert pod_add_summary(p,2) == "Songs to add: 1  ·  Playlists to create: 1  ·  Playlists to replace: 2"
+    assert pod_copy_label(p,2) == "Add & Replace 2 Playlists"
+    assert !transfer_display(p).playlists_only && transfer_display(p).total == 1
+    p.playlists.clear()
+    assert pod_copy_label(p,0) == "Add to iPod"
+}
+
+test "iPod playlist review scrolls through playlist rows and the last new song together" {
+    let d = test_pod(true)
+    d.pod.page = "Add"
+    for i in 0..20 {
+        d.pod.requested_lists.push(PodPlaylistWrite { title:"List $i",ids:["a","a"] })
+    }
+    d.pod.additions.push(sample().tracks[0].clone())
+    d.pod.collection = d.pod.additions.clone()
+    d.pod.collection[0].id = "a"
+    playlist_plan(mut d.pod)
+    let w = ui.Scene.open<UiMsg>(1024,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Wheel { x:500.0,y:200.0,dy:90000.0 },desktop_draw,route_desktop)
+    assert d.pod.review_y == 61.0*32.0-302.0
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    assert !d.pod.begin_copy
+}
+
+test "iPod playlist-only transfer keeps details reachable without counting audio" {
+    let d = preview_state()
+    let p = PodState { page:"Add",busy:true,command:.Add,
+        playlists:[PodPlaylistWrite { title:"Walk",ids:["a"],replace:true }] }
+    d.transfer = transfer_display(p)
+    d.copy_status = "Updating iPod playlists…"
+    assert d.transfer.playlists_only && d.transfer.total == 1 && d.transfer.finalizing
+    assert d.transfer.counts.downloaded == 0 && d.transfer.counts.converted == 0 && d.transfer.counts.moved == 0
+    assert transfer_height(d) == 92.0
+    let w = ui.Scene.open<UiMsg>(4096,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:550.0,y:431.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:550.0,y:431.0 },desktop_draw,route_desktop)
+    assert d.pod.enter
+}

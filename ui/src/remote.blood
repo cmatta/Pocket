@@ -40,6 +40,12 @@ fn remote_render(mut d:Desktop) {
         }
     }
     d.model = screen(d.core)
+    playlist_summary(mut d)
+    if d.core.section == "On My Mac" {
+        for list in d.core.local_lists {
+            if list.title == d.model.header.title { d.model.sync_playlist = list.sync_ipod; break }
+        }
+    }
     d.core.page = d.model.page
     list_header(mut d)
     search_marks(mut d)

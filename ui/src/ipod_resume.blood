@@ -4,6 +4,7 @@ namespace pocket
 // separate directory and require fresh confirmation. Never load paths or commands.
 @derive(std.Json)
 struct CopyCheckpoint {
+    playlist_digest:str = "",
     key:str, order:Vec<str>, metadata:str, sizes:Vec<u64>, mp3:Vec<bool>
 }
 
@@ -25,6 +26,7 @@ fn pause_copy(d:Desktop,home:str,scope:str) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.make_dir_all(resume_root(home))?
     std.sys.Fs.create_dir_mode(stage,0o700)?
     let saved = CopyCheckpoint { key:key.clone(),order:[],sizes:[],mp3:[],
+        playlist_digest:playlist_plan_digest(d.pod),
         metadata:std.enc.hex_32(std.crypto.sha256(std.json.encode(d.pod.additions))) }
     let covers = Set.new<str>()
     for t in d.pod.additions { saved.order.push(t.id.clone()) }
@@ -70,7 +72,8 @@ fn restore_copy(mut reader:Desktop,plex:Desktop,dir:str,key:str) -> bool
         pod_collection(mut reader.pod,plex)
         pod_compare(mut reader.pod,plex.core.chosen)
     }
-    if !pod_can_add(reader) || reader.pod.estimate > reader.device.available ||
+    if saved.playlist_digest != playlist_plan_digest(reader.pod) ||
+       !pod_can_add(reader) || reader.pod.estimate > reader.device.available ||
        reader.pod.additions.len() != saved.order.len() { return false }
     let by_id = Map.new<str,u64>()
     for i in 0..reader.pod.additions.len() { by_id.insert(reader.pod.additions[i].id.clone(),i) }

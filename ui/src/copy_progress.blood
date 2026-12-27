@@ -22,11 +22,14 @@ fn copy_counts(p:PodState) -> CopyCounts {
 struct TransferDisplay {
     finish:PodFinish = .Neutral, retry:bool = false, retrying:bool = false,
     counts:CopyCounts = CopyCounts { downloaded:0,converted:0,moved:0 },
-    total:u64 = 0, finalizing:bool = false, cancelling:bool = false
+    // The shell uses a nonzero total to keep the transfer panel active.
+    total:u64 = 0, playlists_only:bool = false, finalizing:bool = false, cancelling:bool = false
 }
 
 fn transfer_display(p:PodState) -> TransferDisplay {
-    TransferDisplay { counts:copy_counts(p),total:p.additions.len(),finish:pod_finish_color(p.model),
+    let playlists_only = p.additions.is_empty() && !p.playlists.is_empty()
+    TransferDisplay { counts:copy_counts(p),playlists_only,finish:pod_finish_color(p.model),
+        total:if playlists_only { p.playlists.len() } else { p.additions.len() },
         retry:failed_audio(p.prep).is_some(),retrying:retrying_download(p.prep).is_some(),
         finalizing:pod_committing(p),cancelling:p.cancelled }
 }
@@ -77,15 +80,24 @@ fn transfer_panel(mut v:ui.View<UiMsg>,state:TransferDisplay,tick:u64,width:f32,
         border:.Some(canvas_rgb(0xe4e4ea)),shadow_alpha:0.11,shadow_dy:2.0,shadow_blur:7.0 })
     v.row("transfer",ui.Box { h:.Fixed(92.0),align:.Center,justify:.Center }) { mut v =>
         v.stack("panel",ui.Box { w:.Fixed(w+32.0),h:.Fixed(82.0),style:panel }) { mut v =>
-            v.col("progress",ui.Box { h:.Fill,pad:ui.Insets.xy(16.0,4.0) }) { mut v =>
-                v.stack("art",ui.Box { w:.Fixed(w),h:.Fixed(40.0) }) { mut v =>
-                    transfer_art(mut v,w,tick,c,state.total,state.finalizing || state.cancelling,state.finish)
+            if state.playlists_only {
+                let action = if state.cancelling { "Cancelling" } else { "Updating" }
+                let unit = if state.total == 1 { "playlist" } else { "playlists" }
+                v.col("playlists",ui.Box { h:.Fill,justify:.Center,align:.Center }) { mut v =>
+                    canvas_label(mut v,"status","$action ${state.total} iPod $unit…",w,24.0,15.0,ui.FACE_SEMIBOLD,0x232326,.Center)
+                    canvas_label(mut v,"detail","Keep your iPod connected.",w,20.0,13.0,ui.FACE_MEDIUM,0x68686f,.Center)
                 }
-                v.row("counts",ui.Box { h:.Fixed(34.0),gap:(w-384.0)*0.5 }) { mut v =>
-                    transfer_caption(mut v,if state.retry { "Retry needed" } else if state.retrying { "Retrying…" } else { "Downloaded" },c.downloaded,state.total)
-                    transfer_caption(mut v,"Converted",c.converted,state.total)
-                    let label = if state.cancelling { "Cancelling…" } else if state.finalizing { "Finalizing…" } else { "Staged on iPod" }
-                    transfer_caption(mut v,label,c.moved,state.total)
+            } else {
+                v.col("progress",ui.Box { h:.Fill,pad:ui.Insets.xy(16.0,4.0) }) { mut v =>
+                    v.stack("art",ui.Box { w:.Fixed(w),h:.Fixed(40.0) }) { mut v =>
+                        transfer_art(mut v,w,tick,c,state.total,state.finalizing || state.cancelling,state.finish)
+                    }
+                    v.row("counts",ui.Box { h:.Fixed(34.0),gap:(w-384.0)*0.5 }) { mut v =>
+                        transfer_caption(mut v,if state.retry { "Retry needed" } else if state.retrying { "Retrying…" } else { "Downloaded" },c.downloaded,state.total)
+                        transfer_caption(mut v,"Converted",c.converted,state.total)
+                        let label = if state.cancelling { "Cancelling…" } else if state.finalizing { "Finalizing…" } else { "Staged on iPod" }
+                        transfer_caption(mut v,label,c.moved,state.total)
+                    }
                 }
             }
             if open is .Some(action) {
@@ -99,7 +111,9 @@ fn transfer_panel(mut v:ui.View<UiMsg>,state:TransferDisplay,tick:u64,width:f32,
 
 fn copy_progress(p:PodState,mut v:ui.View<UiMsg>,w:f32,tick:u64) {
     v.spacer("beforeProgress",.Fixed(1.0),.Fixed(30.0))
-    transfer_panel(mut v,transfer_display(p),tick,w-32.0)
+    let state = transfer_display(p)
+    transfer_panel(mut v,state,tick,w-32.0)
+    if state.playlists_only { return }
     let status = if pod_committing(p) { "Finalizing the iPod library… Keep your iPod connected." }
         else if p.cancelled { "Cancelling copy… Keep your iPod connected." }
         else if failed_audio(p.prep) is .Some(i) {

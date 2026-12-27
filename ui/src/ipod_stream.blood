@@ -65,7 +65,7 @@ fn stage_step(mut d:Desktop,mut task:Option<Connection>,helper:str,now:u64) -> b
         stream_line(mut child,"commit")
         d.pod.running = .Add
         d.pod.started = now
-        d.pod.message = "Adding tracks to iPod…"
+        d.pod.message = if d.pod.playlists.is_empty() { "Adding tracks to iPod…" } else { "Updating iPod playlists…" }
     } else {
         stream_line(mut child,std.json.encode(batch))
         stage_submit(mut d.pod.prep,batch.slots)

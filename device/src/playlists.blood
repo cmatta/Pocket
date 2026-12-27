@@ -1,0 +1,96 @@
+namespace ipodsync
+
+@derive(std.Json)
+struct PlaylistEdit { title: str, ids: Vec<str>, replace: bool = false }
+
+// One-based non-master position for replacement; zero appends a new list.
+@derive(std.Json)
+struct PlaylistWrite { title: str, position: u64, locations: Vec<str> }
+
+fn valid_title(title: str) -> bool {
+    !title.trim().is_empty() && !title.contains("\0") && title.len() <= 255
+}
+
+fn mark_editable(mut device: Device) {
+    let seen = Set.new<str>()
+    let blocked = Set.new<str>()
+    blocked.insert(device.name.clone())
+    for list in device.playlists {
+        if !seen.insert(list.title.clone()) { blocked.insert(list.title.clone()) }
+    }
+    for list in mut device.playlists {
+        list.editable = list.editable && valid_title(list.title) && !blocked.contains(list.title)
+    }
+}
+
+fn validate_playlists(device: Device, edits: Vec<PlaylistEdit>, added: Set<str>) fails { Failure } {
+    if edits.is_empty() { return }
+    let available = Set.new<str>()
+    for track in device.tracks {
+        if !track.id.is_empty() { available.insert(track.id.clone()) }
+    }
+    let existing = Map.new<str,bool>()
+    for list in device.playlists { existing.insert(list.title.clone(), list.editable) }
+    let titles = Set.new<str>()
+    for edit in edits {
+        check(valid_title(edit.title) && edit.title != device.name && titles.insert(edit.title.clone()),
+              "Invalid or repeated playlist title")?
+        if existing.lookup(edit.title) is .Some(editable) {
+            check(edit.replace && editable, "Playlist exists or cannot be replaced")?
+        } else { check(!edit.replace, "Playlist to replace is missing")? }
+        for id in edit.ids {
+            check(added.contains(id) || available.contains(id), "Unknown playlist track")?
+        }
+    }
+}
+
+// New database UIDs are assigned by libgpod. Use unique audio locations for
+// writing, then independently resolve the reviewed IDs against staged ownership.
+fn playlist_writes(device: Device, edits: Vec<PlaylistEdit>, rows: Vec<Row>) -> Vec<PlaylistWrite> fails { Failure } {
+    let positions = Map.new<str,u64>()
+    for i in 0u64..device.playlists.len() { positions.insert(device.playlists[i].title.clone(), i + 1) }
+    let paths = Map.new<str,str>()
+    for t in device.tracks {
+        if !t.id.is_empty() { paths.insert(t.id.clone(), t.location.clone()) }
+    }
+    for row in rows { paths.insert(row.id.clone(), row.location.clone()) }
+    let writes: Vec<PlaylistWrite> = []
+    for edit in edits {
+        let locations: Vec<str> = []
+        for id in edit.ids {
+            if paths.lookup(id) is .Some(path) { locations.push(path.clone()) }
+            else { fail Failure { message: "Missing playlist track" } }
+        }
+        let position = positions.get(edit.title) ?? 0u64
+        check(edit.replace == (position != 0), "Playlist target changed")?
+        writes.push(PlaylistWrite { title: edit.title.clone(), position, locations: move locations })
+    }
+    writes
+}
+
+fn verify_edits(device: Device, edits: Vec<PlaylistEdit>, writes: Vec<PlaylistWrite>,
+                owners: Map<str,Owner>, staged: Vec<Playlist>) fails { Failure } {
+    let uids = Map.new<str,str>()
+    for uid in owners.keys_view() {
+        if owners.lookup(uid) is .Some(owner) {
+            check(!uids.contains(owner.id), "Duplicate staged Plex ID")?
+            uids.insert(owner.id.clone(), uid.clone())
+        }
+    }
+    let expected = device.playlists.clone()
+    for i in 0u64..edits.len() {
+        let ids: Vec<str> = []
+        for id in edits[i].ids {
+            if uids.lookup(id) is .Some(uid) { ids.push(uid.clone()) }
+            else { fail Failure { message: "Missing staged playlist track" } }
+        }
+        let list = Playlist { title: edits[i].title.clone(), ids: move ids, editable: true }
+        let position = writes[i].position
+        if position == 0 { expected.push(move list) }
+        else { expected[position - 1] = move list }
+    }
+    verify_playlists(expected, staged, Set.new<str>())?
+    for i in 0u64..expected.len() {
+        check(expected[i].editable == staged[i].editable, "Staged playlist type changed")?
+    }
+}

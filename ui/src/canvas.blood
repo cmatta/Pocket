@@ -62,6 +62,7 @@ priv fn canvas_button(mut v: ui.View<UiMsg>, key:str, label:str, move msg:UiMsg,
     let icon = match key {
         "prev" => "chevron.left", "next" => "chevron.right",
         "shuffle" => "shuffle", "play" => "play.fill", "duplicate" => "plus",
+        "playlistSync" => if primary { "checkmark.circle.fill" } else { "circle" },
         _ => "chevron.left",
     }
     let ink = canvas_rgb(if primary { 0xffffff } else { 0xd62246 })
@@ -76,7 +77,10 @@ priv fn canvas_button(mut v: ui.View<UiMsg>, key:str, label:str, move msg:UiMsg,
         if enabled {
             let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),radius:7.0,
                 hover_bg:.Some(ui.Color.from_rgb(0x141419,0.06)) })
-            v.button_box("hit",label,.Fill,.Fill,hit,msg.clone())
+            let name = if key == "playlistSync" {
+                if primary { "$label — Checked" } else { "$label — Unchecked" }
+            } else { label }
+            v.button_box("hit",name,.Fill,.Fill,hit,msg.clone())
         }
     }
 }
@@ -165,11 +169,15 @@ fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers, dupl
             let info = if album { if s.year > 0 { "Album  ·  ${s.year}" } else { "Album" } } else { "${s.total} $unit$suffix" }
             canvas_label(mut v,"count",info,area,24.0,14.0,ui.FACE_REGULAR,if album { ink } else { 0x727279 })
             v.row("actions",ui.Box { h:ui.Sizing.fixed(72.0),gap:10.0,align:.Center }) { mut v =>
-                let compact = area < 304.0
-                let bw = if compact { 52.0f32 } else { 94.0f32 }
+                let local = s.section == "On My Mac"
+                let compact = area < 304.0 || (local && area < 350.0)
+                let bw = if local && area < 184.0 { 42.0f32 } else if compact { 52.0f32 } else { 94.0f32 }
                 canvas_button(mut v,"play","Play",.PlayGroup,bw,34.0,true,s.total > 0)
                 canvas_button(mut v,"shuffle","Shuffle",.ShuffleGroup,bw+8.0,34.0,false,s.total > 0)
-                if duplicate {
+                if local {
+                    let sync_w = if area < 266.0 { 52.0f32 } else { 134.0f32 }
+                    canvas_button(mut v,"playlistSync","Sync to iPod",.Action("playlistSync",""),sync_w,34.0,s.sync_playlist)
+                } else if duplicate {
                     let dup_w = if area < 420.0 { 52.0f32 } else { 174.0f32 }
                     canvas_button(mut v,"duplicate","Duplicate on My Mac",
                         .Action("playlistDuplicate",""),dup_w,34.0)
@@ -204,17 +212,20 @@ fn canvas_header(mut v: ui.View<UiMsg>, s:Screen, g:LibraryGeometry, covers:Cove
             let label = if s.loading_all { "Cancel" } else if s.restore_all { "Restore all" }
                 else if s.header.mark == 1 { "Uncheck all" } else { "Check all" }
             v.row("columns",ui.Box { h:.Fixed(30.0),align:.Center,pad:ui.Insets { left:6.0 } }) { mut v =>
-                let check = s.header.clone()
-                check.title = if check.device { "$label for removal" } else { "$label songs" }
-                canvas_check(mut v,check,"listAll")
-                v.spacer("gap",.Fixed(10.0),.Fixed(1.0))
+                let local = s.detail && s.section == "On My Mac"
+                if !local {
+                    let check = s.header.clone()
+                    check.title = if check.device { "$label for removal" } else { "$label songs" }
+                    canvas_check(mut v,check,"listAll")
+                    v.spacer("gap",.Fixed(10.0),.Fixed(1.0))
+                }
                 let wide = !album && g.width >= 760.0 && g.count > 0
-                if !check.read_only && (!wide || s.loading_all) {
+                if !local && !s.header.read_only && (!wide || s.loading_all) {
                     canvas_label(mut v,"all",label,92.0,24.0,13.0,ui.FACE_MEDIUM,ink)
                     v.on_click(.Action("listAll",""))
                 } else if wide {
                 v.spacer("art",.Fixed(49.0),.Fixed(1.0))
-                let area = g.width-286.0
+                let area = song_columns_width(g.width,local)
                 canvas_label(mut v,"song","Song",area*0.4,19.0,12.0,ui.FACE_SEMIBOLD,0x747479)
                 canvas_label(mut v,"artist","Artist",area*0.3,19.0,12.0,ui.FACE_SEMIBOLD,0x747479)
                 canvas_label(mut v,"album","Album",area*0.3,19.0,12.0,ui.FACE_SEMIBOLD,0x747479)
@@ -272,7 +283,12 @@ fn album_detail(s:Screen) -> bool {
     s.detail && !s.grid && (s.section == "Albums" || s.section == "Artists")
 }
 
-fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str, covers:Covers,scroll:ListScroll) {
+priv fn song_columns_width(width:f32,local:bool) -> f32 {
+    // Local playlists reclaim the 18-point checkbox and its 10-point gap.
+    width-286.0 + if local { 28.0 } else { 0.0 }
+}
+
+fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str, covers:Covers,scroll:ListScroll,local:bool = false) {
     let ix = "${row.index}"
     let active = selected == ix
     let stripe = if line%2 == 0 { 0xf6f6f8u32 } else { 0xffffffu32 }
@@ -280,12 +296,12 @@ fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str,
     let style = v.style(ui.Style { radius:6.0,bg:.Some(background) })
     v.row_ix(line,ui.Box { h:ui.Sizing.fixed(50.0),pad:ui.Insets.xy(24.0,0.0) }) { mut v =>
         v.row("track",ui.Box { h:.Fill,align:.Center,pad:ui.Insets.xy(10.0,0.0),gap:10.0,style }) { mut v =>
-            canvas_check(mut v,row,"track")
+            if !local { canvas_check(mut v,row,"track") }
             v.stack("song",ui.Box { h:.Fill }) { mut v =>
                 v.row("metadata",ui.Box { h:.Fill,align:.Center,gap:13.0 }) { mut v =>
                     let tiny = width < 360.0
                     if !tiny { draw_sleeve(mut v,row,36.0,false,covers) }
-                    let area = if tiny { width-159.0 } else { width-286.0 }
+                    let area = if tiny { width-159.0 } else { song_columns_width(width,local) }
                     if width >= 760.0 {
                         canvas_label(mut v,"title",row.title,area*0.4-13.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
                         canvas_label(mut v,"artist",row.artist,area*0.3-13.0,22.0,14.0,ui.FACE_REGULAR,0x48484d)
@@ -360,7 +376,7 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
         for line in visible.first..visible.end {
             if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers) }
             else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll) }
-            else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll) }
+            else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll,s.detail && s.section == "On My Mac") }
         }
         if show_footer { album_footer(mut v,s,g.width,ink,notes) }
     }

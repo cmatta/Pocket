@@ -7,7 +7,7 @@ pub struct Track {
 }
 
 @derive(std.Json)
-pub struct Playlist { title: str, art: str, ids: Vec<str> }
+pub struct Playlist { title: str, art: str, ids: Vec<str>, sync_ipod:bool = false }
 @derive(std.Json)
 pub struct Catalog { tracks: Vec<Track>, playlists: Vec<Playlist> }
 

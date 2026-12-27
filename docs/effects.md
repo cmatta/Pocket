@@ -69,6 +69,9 @@ fn pocket.playlist_drag(mut d:Desktop,i:u64,ev:ui.DragEvent,width:f32,height:f32
 fn pocket.playlist_target_add(mut d:Desktop,id:str,track:u64)
 fn pocket.playlist_submit(mut d:Desktop, move title:str)
 fn pocket.playlist_save_reply(mut d:Desktop,id:u64,line:str) -> bool
+fn pocket.playlist_sync_toggle(mut d:Desktop)
+fn pocket.playlist_plan(mut p:PodState)
+fn pocket.pod_collection(mut pod:PodState,previous:Desktop)
 fn pocket.send_pending(mut d:Desktop,mut link:Connection)
 fn pocket.connect_worker(path: str, authorize: bool) -> Connection needs { std.sys.Process } fails { std.sys.IoError }
 fn pocket.signin_step(mut d:Desktop, mut task:Option<std.sys.IoChild>, helper:str) -> bool needs { std.sys.Process }
@@ -134,6 +137,9 @@ fn trackaudio.convert() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sy
 
 ```blood
 fn ipodsync.validate(rows: Vec<Row>) -> Set<str> fails { Failure }
+fn ipodsync.validate_playlists(device: Device, edits: Vec<PlaylistEdit>, added: Set<str>) fails { Failure }
+fn ipodsync.playlist_writes(device: Device, edits: Vec<PlaylistEdit>, rows: Vec<Row>) -> Vec<PlaylistWrite> fails { Failure }
+fn ipodsync.verify_edits(device: Device, edits: Vec<PlaylistEdit>, writes: Vec<PlaylistWrite>, owners: Map<str,Owner>, staged: Vec<Playlist>) fails { Failure }
 fn ipodsync.database_hash(path: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError }
 fn ipodsync.identity(mount: str) -> str needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError }
 fn ipodsync.video_model(mount: str) -> str needs { Mac }
@@ -144,5 +150,5 @@ fn ipodsync.receive(mount: str, device: Device, plan: StreamPlan) -> Vec<Row> ne
 fn ipodsync.discard_stream(root: str, pending: str) needs { Mac, std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed }
 fn ipodsync.recover(root: str) needs { Mac, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad }
 fn ipodsync.publish(root: str, plan: Journal) needs { Mac, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed }
-fn ipodsync.sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>, mode: SyncMode, selected: Set<str>, name: str, token: str, streamed: bool) needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad }
+fn ipodsync.sync(mount: str, device: Device, index: Map<str,Owner>, move rows: Vec<Row>, mode: SyncMode, selected: Set<str>, name: str, token: str, streamed: bool, edits: Vec<PlaylistEdit>) needs { Mac, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad }
 ```

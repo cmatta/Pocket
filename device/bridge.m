@@ -82,6 +82,46 @@ static void update(Itdb_iTunesDB *db, Itdb_Track *t, NSDictionary *row) {
     }
 }
 
+static BOOL ordinary(Itdb_Playlist *list) {
+    return !list->type && !list->is_spl && !list->podcastflag &&
+           !list->flag1 && !list->flag2 && !list->flag3;
+}
+
+static void write_playlists(Itdb_iTunesDB *db, NSArray *writes) {
+    NSMutableDictionary *tracks = [NSMutableDictionary dictionary];
+    for (GList *p = db->tracks; p; p = p->next) {
+        Itdb_Track *t = p->data;
+        tracks[text(t->ipod_path)] = [NSValue valueWithPointer:t];
+    }
+    NSMutableArray *lists = [NSMutableArray array];
+    Itdb_Playlist *master = itdb_playlist_mpl(db);
+    for (GList *p = db->playlists; p; p = p->next)
+        if (p->data != master) [lists addObject:[NSValue valueWithPointer:p->data]];
+    for (NSDictionary *write in writes) {
+        const char *title = [write[@"title"] UTF8String];
+        NSUInteger position = [write[@"position"] unsignedIntegerValue];
+        Itdb_Playlist *list;
+        if (position) {
+            if (position > lists.count) fail("Missing playlist", NULL);
+            list = [lists[position - 1] pointerValue];
+            if (!ordinary(list) || g_strcmp0(list->name, title)) fail("Changed playlist", NULL);
+            g_list_free(list->members);
+            list->members = NULL;
+        } else {
+            list = itdb_playlist_new(title, FALSE);
+            itdb_playlist_add(db, list, -1);
+        }
+        list->sortorder = ITDB_PSO_MANUAL;
+        // Prepend in reverse so even a long playlist takes linear time.
+        for (NSString *path in [write[@"locations"] reverseObjectEnumerator]) {
+            Itdb_Track *track = [tracks[path] pointerValue];
+            if (!track) fail("Missing playlist track", NULL);
+            itdb_playlist_add_track(list, track, 0);
+        }
+        list->num = g_list_length(list->members);
+    }
+}
+
 static void extract(Itdb_iTunesDB *db, BOOL art, NSString *uid, NSString *dest) {
     Itdb_Track *track = NULL;
     for (GList *p = db->tracks; p; p = p->next) {
@@ -172,6 +212,18 @@ int main(int argc, char **argv) {
     }
     Itdb_Playlist *master = itdb_playlist_mpl(db);
 #ifdef TEST_FIXTURE
+    if (!strcmp(argv[1], "protected-lists")) {
+        itdb_playlist_add(db, itdb_playlist_new("Smart", TRUE), -1);
+        Itdb_Playlist *podcasts = itdb_playlist_new("Podcasts", FALSE);
+        itdb_playlist_set_podcasts(podcasts);
+        itdb_playlist_add(db, podcasts, -1);
+        itdb_playlist_add(db, itdb_playlist_new("Same", FALSE), -1);
+        itdb_playlist_add(db, itdb_playlist_new("Same", FALSE), -1);
+        itdb_playlist_add(db, itdb_playlist_new(master->name, FALSE), -1);
+        if (!itdb_write(db, &err) || err) fail("Fixture playlists", err);
+        itdb_free(db);
+        return 0;
+    }
     if (!strcmp(argv[1], "playlist") || !strcmp(argv[1], "non-audio")) {
         Itdb_Playlist *list = itdb_playlist_new("Favorites", FALSE);
         itdb_playlist_add(db, list, -1);
@@ -222,6 +274,7 @@ int main(int argc, char **argv) {
     }
     if (ops) {
         for (NSDictionary *row in ops[@"add"]) update(db, NULL, row);
+        if ([ops[@"playlists"] count]) write_playlists(db, ops[@"playlists"]);
         if (!itdb_write(db, &err) || err) fail("Database write failed", err);
     } else {
         NSMutableArray *lists = [NSMutableArray array];
@@ -231,7 +284,7 @@ int main(int argc, char **argv) {
             NSMutableArray *ids = [NSMutableArray array];
             for (GList *item = list->members; item; item = item->next)
                 [ids addObject:key(item->data)];
-            [lists addObject:@{@"title":text(list->name), @"ids":ids}];
+            [lists addObject:@{@"title":text(list->name), @"ids":ids, @"editable":@(ordinary(list))}];
         }
         NSString *control = [text(mount) stringByAppendingPathComponent:@"iPod_Control"];
         BOOL writable = supported && access(control.fileSystemRepresentation, W_OK) == 0;

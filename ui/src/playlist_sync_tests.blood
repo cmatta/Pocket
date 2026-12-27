@@ -1,0 +1,118 @@
+namespace pocket
+
+priv fn sync_selection() -> Desktop {
+    let d = preview_state()
+    d.session.live = true
+    d.session.scope = "music"
+    let a = d.core.lib.tracks[0].id.clone()
+    let b = d.core.lib.tracks[1].id.clone()
+    d.core.local_lists = [Playlist { title:"Morning",art:"",ids:[a.clone(),b,a] }]
+    d.core.queue = [3,2]
+    desktop_action(mut d,"localPlaylist","0")
+    desktop_action(mut d,"playlistSync","")
+    move d
+}
+
+test "playlist sync persists separately from the Collection and snapshots full ordered membership" {
+    provide { std.sys.MemFs } {
+        let d = sync_selection()
+        assert d.model.sync_playlist && d.session.dirty && d.core.chosen.is_empty()
+        assert d.core.queue == [3,2] && d.session.pending.is_empty()
+        save_collection(d,"/home")?
+        let fresh = initial()
+        restore_collection(mut fresh,"/home","music")?
+        assert fresh.local_lists[0].sync_ipod && fresh.chosen.is_empty()
+        let pod = test_pod(true)
+        pod_collection(mut pod.pod,d)
+        pod_compare(mut pod.pod,d.core.chosen)
+        assert pod.pod.additions.len() == 2 && pod.pod.wanted == 2
+        assert pod.pod.playlists.len() == 1 && !pod.pod.playlists[0].replace
+        assert pod.pod.playlists[0].ids == d.core.local_lists[0].ids
+        assert pod.pod.playlist_rows.len() == 4
+        for i in 0..3 {
+            let row = pod.pod.playlist_rows[i+1]
+            assert row.position == i+1 && pod.pod.collection[row.track].id == d.core.local_lists[0].ids[i]
+        }
+        desktop_action(mut d,"playlistSync","")
+        assert !d.model.sync_playlist && pod.pod.playlists.len() == 1
+        pod_collection(mut pod.pod,d)
+        pod_compare(mut pod.pod,d.core.chosen)
+        assert !pod_can_add(pod) && pod.pod.playlists.is_empty()
+    }
+}
+
+test "ambiguous names and unavailable playlist entries block the entire review" {
+    let d = sync_selection()
+    let pod = test_pod(true)
+    pod.pod.device_lists = [PodList { title:"Morning",ids:[],editable:true },
+                            PodList { title:"morning",ids:[],editable:true }]
+    pod_collection(mut pod.pod,d)
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert !pod_can_add(pod) && !pod.pod.playlist_error.is_empty()
+    pod.pod.device_lists.clear()
+    d.core.local_lists[0].ids.push("missing")
+    pod_collection(mut pod.pod,d)
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert !pod_can_add(pod) && pod.pod.playlist_error.contains("unavailable")
+}
+
+test "existing songs allow playlist-only review and identical lists require no writes" {
+    let d = sync_selection()
+    let pod = test_pod(true)
+    pod.pod.plex_ids.insert("1",d.core.lib.tracks[0].id.clone())
+    pod.pod.plex_ids.insert("2",d.core.lib.tracks[1].id.clone())
+    pod_collection(mut pod.pod,d)
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert pod_can_add(pod) && pod.pod.additions.is_empty() && pod.pod.matched == 2
+    desktop_action(mut pod,"podCopy","")
+    assert !pod.pod.busy
+    pod.pod.device_lists.push(PodList { title:"Morning",ids:["1","2","1"],editable:true })
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert !pod_can_add(pod)
+    pod.pod.device_lists[1].ids = ["2","1","1"]
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert pod_can_add(pod) && pod.pod.playlists[0].replace
+    pod.pod.device_lists[1].editable = false
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert !pod_can_add(pod) && !pod.pod.playlist_error.is_empty()
+}
+
+test "overlapping lists share missing audio with the Collection and filter only the visible songs" {
+    let d = sync_selection()
+    let a = d.core.lib.tracks[0].id.clone()
+    let b = d.core.lib.tracks[1].id.clone()
+    let c = d.core.lib.tracks[2].id.clone()
+    d.core.chosen.insert(a.clone())
+    d.core.local_lists.push(Playlist { title:"Later",art:"",ids:[b.clone(),c.clone()] })
+    desktop_action(mut d,"localPlaylist","1")
+    remote_action(mut d,"search","Old Maps")
+    assert d.model.total == 1
+    desktop_action(mut d,"playlistSync","")
+    assert d.core.chosen.len() == 1 && d.model.summary.starts_with("3 songs")
+    let pod = test_pod(true)
+    pod.pod.plex_ids.insert("1",a.clone())
+    pod_collection(mut pod.pod,d)
+    pod_compare(mut pod.pod,d.core.chosen)
+    assert pod.pod.wanted == 3 && pod.pod.additions.len() == 2 && pod.pod.matched == 1
+    assert pod.pod.playlists.len() == 2 && pod.pod.playlists[1].ids == [b,c]
+    assert pod.pod.playlists[0].ids == d.core.local_lists[0].ids
+}
+
+test "playlist edits invalidate a paused review even with unchanged audio" {
+    provide { std.sys.MemFs } {
+        let d = sync_selection()
+        let reader = test_pod(true)
+        reader.scratch = "/scratch"
+        std.sys.Fs.make_dir_all(reader.scratch)?
+        d.device = reader.device.clone()
+        d.device.available = 5000000000
+        pod_collection(mut reader.pod,d)
+        pod_compare(mut reader.pod,d.core.chosen)
+        let key = resume_key("music",reader.pod.token)
+        let dir = "${resume_root("/home")}/$key"
+        pause_copy(reader,"/home","music")?
+        d.core.local_lists[0].ids.swap(0,1)
+        assert !restore_copy(mut reader,d,dir,key)?
+        assert !reader.pod.begin_copy && !reader.pod.busy
+    }
+}

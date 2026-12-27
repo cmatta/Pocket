@@ -170,6 +170,32 @@ fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.E
 }
 
 fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
+    if std.sys.Env.var_non_empty("PLAYLIST_COPY").is_some() {
+        if stage == 0 {
+            if !d.session.live || !d.core.loaded || d.device_name.is_empty() { return false }
+            desktop_action(mut d,"localPlaylist","0")
+            if !d.model.sync_playlist { desktop_action(mut d,"playlistSync","") }
+            assert d.model.sync_playlist && d.core.chosen.is_empty()
+        } else if stage == 1 {
+            if d.session.dirty { return false }
+            desktop_action(mut d,"podOpen","")
+        } else if stage == 2 {
+            if !d.pod.active || d.pod.busy { return false }
+            assert d.pod.additions.is_empty() && d.pod.playlists.len() == 1
+            assert d.pod.playlists[0].replace == std.sys.Env.var_non_empty("REPLACE_LIST").is_some()
+            desktop_action(mut d,"podAdd","")
+            assert d.pod.page == "Add" && !d.pod.busy
+        } else if stage == 3 {
+            desktop_action(mut d,"podCopy","")
+            assert d.pod.begin_copy
+        } else {
+            if d.pod.active || !d.copy_status.is_empty() { return false }
+            assert d.status == "iPod playlists updated."
+            return true
+        }
+        stage = stage+1
+        return false
+    }
     if std.sys.Env.var_non_empty("RECOVERY_FLOW").is_some() {
         if stage == 0 {
             if !d.device.pending { return false }

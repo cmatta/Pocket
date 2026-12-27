@@ -63,6 +63,7 @@ fn batch_reply(mut d:Desktop,line:str) {
 }
 
 fn list_all(mut d:Desktop) {
+    if d.core.section == "On My Mac" && !showing_results(d.find) { return }
     if d.model.grid || d.model.header.read_only || d.session.query.is_some() ||
        d.remote.loading != 0 || d.remote.members != 0 { return }
     if d.pod.active && (d.pod.busy || !d.pod.writable || d.pod.page != "Library") { return }

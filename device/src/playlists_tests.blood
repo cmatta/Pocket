@@ -1,0 +1,21 @@
+namespace ipodsync
+
+test "legacy plans and playlist snapshots grant no replacement permission" {
+    let plan = std.json.decode<StreamPlan>("{\"token\":\"review\",\"ids\":[\"42\"]}")?
+    assert plan.playlists.is_empty()
+    let json = "{\"title\":\"Static\",\"ids\":[\"42\"]}"
+    let edit = std.json.decode<PlaylistEdit>(json)?
+    let snapshot = std.json.decode<Playlist>(json)?
+    assert !edit.replace && !snapshot.editable
+}
+
+test "playlist replacement requires a unique exact title separate from the master" {
+    let device = Device { name: "Test", model: "MA446", writable: true, tracks: [], playlists: [] }
+    for title in ["Test", "Mix", "mix", "Mix", " "] {
+        device.playlists.push(Playlist { title: title.clone(), ids: [], editable: true })
+    }
+    mark_editable(mut device)
+    for i in 0u64..device.playlists.len() {
+        assert device.playlists[i].editable == (i == 2)
+    }
+}

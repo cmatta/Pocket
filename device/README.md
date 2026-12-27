@@ -115,6 +115,30 @@ There is no final stdout message. Before commit, `cancel\n`, EOF, a failed
 acknowledgment or invalid input discards staging and exits nonzero. Keep the
 volume connected until the helper exits.
 
+The optional `playlists` array in a `stream` plan defaults to `[]`. For example,
+if `42` is managed on the iPod and `43` is new:
+
+```json
+{"token":"<review token>","ids":["43"],"playlists":[
+  {"title":"Road trip","ids":["43","42","43"]},
+  {"title":"Favorites","ids":["42"],"replace":true}
+]}
+```
+
+Each playlist lists managed Plex IDs in playback order. Repeats and empty
+playlists are allowed. Only new tracks go in the top-level `ids` array.
+For playlist-only changes use `"ids":[]` and send `commit\n` without batches.
+The plan must include at least one new track or playlist edit.
+
+Titles must be nonblank, at most 255 UTF-8 bytes, free of NUL and unique in
+the plan. Matching is exact. `replace` defaults to `false`, which requires a
+new title. Set it to `true` only after reviewing replacement of the entire
+membership of a unique, editable playlist with that title. The master name,
+ambiguous names, smart playlists and special playlists cannot be targeted.
+The helper reopens the staged database and verifies playlist titles, order
+and every membership, including duplicates and unaffected playlists, before
+publishing tracks and playlists together under the same token and backup.
+
 `inspect` is read-only. It prints `{"token":"...","tracks":[{"id":"42","title":"Song",
 "artist":"Artist",...}]}`. Unmanaged tracks have `id: ""`. Failures use
 stderr and a nonzero exit code. `sync` takes the **complete desired set** of
@@ -134,8 +158,10 @@ Bare arrays are rejected. Example:
 
 `library` returns one JSON line containing `token`, the master playlist
 `name`, `model`, `writable`, `tracks` (as in `inspect`, with numeric `artwork`
-0 or 1), and `playlists` (each has `title` and ordered `ids` of track UID
-strings). An unknown or missing model reports `"model":"iPod","writable":false`.
+0 or 1), and `playlists` (each has `title`, ordered `ids` of track UID
+strings and `editable`). Treat a missing `editable` as false. This flag
+identifies ordinary static playlists safe to target by title; the device
+must also be writable. An unknown or missing model reports `"model":"iPod","writable":false`.
 `library`, `art` and `audio` can read these devices. For unidentified devices
 the reader tries Video cover formats in memory. `art` exports a JPEG up to
 400 pixels per side. `audio` copies the original audio bytes. Both require

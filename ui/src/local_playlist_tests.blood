@@ -58,7 +58,30 @@ test "clicking a local sidebar name browses until Play is requested" {
     assert d.remote.play_job == 0 && d.core.chosen.is_empty()
 }
 
-test "local playlist paging keeps every occurrence and selects distinct songs across pages" {
+test "local playlist sync button replaces the list and song checkboxes" {
+    let d = local_playlist_fixture()
+    desktop_action(mut d,"localPlaylist","0")
+    let p = CanvasProbe { model:d.model.clone() }
+    let w = ui.Scene.open<UiMsg>(1024,800.0,600.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    for checked in [false,true] {
+        p.model.sync_playlist = checked
+        w.invalidate()
+        let _ = w.step_with(p,mut sh,ui.OutlineText {},probe_draw)
+        probe_click(mut w,mut p,380.0,198.0)
+        assert p.action == "shuffle"
+        probe_click(mut w,mut p,510.0,198.0)
+        assert p.action == "playlistSync" && p.arg == ""
+        p.action = ""
+        probe_click(mut w,mut p,43.0,272.0)
+        assert p.action.is_empty()
+        probe_click(mut w,mut p,43.0,312.0)
+        assert p.action == "select" && p.arg == "0"
+    }
+}
+
+test "local playlist paging keeps every occurrence across pages" {
     let d = local_playlist_fixture()
     let ids:Vec<str> = []
     for i in 0..100 { ids.push(d.core.lib.tracks[i%2].id.clone()) }
@@ -69,10 +92,6 @@ test "local playlist paging keeps every occurrence and selects distinct songs ac
     desktop_action(mut d,"page","1")
     assert d.model.page == 1 && d.model.rows.len() == 1 && d.model.rows[0].index == 100
     assert d.core.results.len() == 101 && d.core.results[100] == 2
-    desktop_action(mut d,"listAll","")
-    assert d.core.chosen.len() == 3 && d.model.rows[0].mark == 1 && d.session.dirty
-    desktop_action(mut d,"listAll","")
-    assert d.core.chosen.is_empty() && d.model.rows[0].mark == 0
     assert d.session.pending.is_empty() && d.batch.job == 0
     desktop_action(mut d,"playGroup","0")
     assert d.core.queue == d.core.results && d.core.position == 0

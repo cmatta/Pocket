@@ -48,7 +48,25 @@ priv fn pod_stat(mut v:ui.View<UiMsg>, key:str, title:str, value:str, width:f32)
     }
 }
 
-priv fn pod_overview(d:Desktop,mut v:ui.View<UiMsg>,w:f32) {
+fn pod_replacement_count(p:PodState) -> u64 {
+    let count = 0u64
+    for list in p.playlists { if list.replace { count = count+1 } }
+    count
+}
+
+fn pod_add_summary(p:PodState,replacements:u64) -> str {
+    let songs = "Songs to add: ${p.additions.len()}"
+    if p.playlists.is_empty() { return move songs }
+    "$songs  ·  Playlists to create: ${p.playlists.len()-replacements}  ·  Playlists to replace: $replacements"
+}
+
+fn pod_copy_label(p:PodState,replacements:u64) -> str {
+    if replacements == 0 { return "Add to iPod" }
+    let action = if p.additions.is_empty() && replacements == p.playlists.len() { "Replace" } else { "Add & Replace" }
+    if replacements == 1 { "$action 1 Playlist" } else { "$action $replacements Playlists" }
+}
+
+priv fn pod_overview(d:Desktop,mut v:ui.View<UiMsg>,w:f32,replacements:u64) {
     let p = d.pod
     v.row("device",ui.Box { h:.Fixed(86.0),gap:14.0,align:.Center }) { mut v =>
         v.system_symbol("icon","ipod",58.0,48.0,0u8,.Color { color:canvas_rgb(0xda244f) })
@@ -94,17 +112,23 @@ priv fn pod_overview(d:Desktop,mut v:ui.View<UiMsg>,w:f32) {
         pod_stat(mut v,"free","Available",size_label(d.device.available),w/4.0)
         pod_stat(mut v,"total","Capacity",size_label(d.device.capacity),w/4.0)
     }
-    canvas_label(mut v,"compare","Compare with Plex Collection",w,44.0,19.0,ui.FACE_SEMIBOLD,0x202024)
+    canvas_label(mut v,"compare","Compare with iPod Selection",w,44.0,19.0,ui.FACE_SEMIBOLD,0x202024)
     if !p.comparing {
-        canvas_label(mut v,"offline","Connect to Plex to compare this iPod with your collection.",w,28.0,14.0,ui.FACE_REGULAR,0x68686f)
+        canvas_label(mut v,"offline","Connect to Plex to compare this iPod with your selection.",w,28.0,14.0,ui.FACE_REGULAR,0x68686f)
         return
     }
     v.row("comparison",ui.Box { h:.Fixed(62.0) }) { mut v =>
         pod_stat(mut v,"managed","Managed by Pocket","${p.managed}",w/3.0)
-        pod_stat(mut v,"matches","In both libraries","${p.matched}",w/3.0)
-        pod_stat(mut v,"wanted","In Plex Collection","${p.wanted}",w/3.0)
+        pod_stat(mut v,"matches","Selected and on iPod","${p.matched}",w/3.0)
+        pod_stat(mut v,"wanted","Selected for iPod","${p.wanted}",w/3.0)
     }
-    canvas_label(mut v,"hint","Matches use Pocket’s saved Plex IDs. See Songs → No Plex Match for the rest.",w,24.0,13.0,ui.FACE_REGULAR,0x68686f)
+    if !p.playlist_error.is_empty() {
+        canvas_label(mut v,"playlistError",p.playlist_error,w,24.0,13.0,ui.FACE_MEDIUM,0xd62246)
+    } else if !p.playlists.is_empty() {
+        canvas_label(mut v,"summary",pod_add_summary(p,replacements),w,24.0,14.0,ui.FACE_MEDIUM,0x48484d)
+    } else {
+        canvas_label(mut v,"hint","Matches use Pocket’s saved Plex IDs. See Songs → No Plex Match for the rest.",w,24.0,13.0,ui.FACE_REGULAR,0x68686f)
+    }
 }
 
 // Preserve fractional trackpad motion across the string action boundary.
@@ -136,11 +160,11 @@ priv fn pod_thumb(mut v:ui.View<UiMsg>,height:f32,y:f32,limit:f32,grip:f32) {
     v.key(.PageDown,ui.Mods {},pod_scroll(y+height*0.9,limit))
 }
 
-priv fn pod_changes(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32,ids:Vec<str>) {
+priv fn pod_changes(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32,ids:Vec<str>,replacements:u64 = 0) {
     let adding = d.pod.page == "Add"
-    let count = if adding { d.pod.additions.len() } else { ids.len() }
+    let count = if adding { d.pod.playlist_rows.len()+d.pod.additions.len() } else { ids.len() }
     if count == 0 { return }
-    canvas_label(mut v,"count",if adding { "From Plex Collection ($count)" } else { "Selected for Removal ($count)" },
+    canvas_label(mut v,"count",if adding { pod_add_summary(d.pod,replacements) } else { "Selected for Removal ($count)" },
         width,42.0,16.0,ui.FACE_SEMIBOLD,0xd62246)
     let limit = (count.to_f32()*32.0-height).max(0.0)
     let y = d.pod.review_y.max(0.0).min(limit)
@@ -170,10 +194,28 @@ priv fn pod_changes(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32,ids:Vec<
 priv fn pod_change_row(d:Desktop,mut v:ui.View<UiMsg>,w:f32,ids:Vec<str>,i:u64,adding:bool) {
     let stripe = v.style(ui.Style { radius:6.0,bg:.Some(canvas_rgb(if i%2 == 0 { 0xf6f6f8 } else { 0xffffff })) })
     v.row_ix(i,ui.Box { h:.Fixed(32.0),style:stripe,align:.Center,pad:ui.Insets.xy(10.0,0.0) }) { mut v =>
-        let index:Option<u64> = if adding { .Some(i) } else { d.core.lib.by_id.lookup(ids[i]) }
+        if adding && i < d.pod.playlist_rows.len() {
+            let row = d.pod.playlist_rows[i]
+            if row.position > 0 {
+                let song = d.pod.collection[row.track]
+                canvas_label(mut v,"position","    ${row.position}.",72.0,22.0,13.0,ui.FACE_REGULAR,0x68686f)
+                canvas_label(mut v,"song",song.title,w*0.6-92.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
+                canvas_label(mut v,"artist",song.artist,w*0.4,22.0,13.0,ui.FACE_REGULAR,0x48484d)
+                return
+            }
+            let list = d.pod.playlists[row.list]
+            let action = if list.replace { "Replace playlist" } else { "Create playlist" }
+            let songs = if list.ids.len() == 1 { "1 song" } else { "${list.ids.len()} songs" }
+            canvas_label(mut v,"action",action,130.0,22.0,14.0,ui.FACE_SEMIBOLD,if list.replace { 0xd62246 } else { 0x48484d })
+            canvas_label(mut v,"title",list.title,w-270.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
+            canvas_label(mut v,"songs",songs,120.0,22.0,13.0,ui.FACE_REGULAR,0x48484d)
+            return
+        }
+        let index:Option<u64> = if adding { .Some(i-d.pod.playlist_rows.len()) } else { d.core.lib.by_id.lookup(ids[i]) }
         if index is .Some(j) {
             let t = if adding { d.pod.additions[j] } else { d.core.lib.tracks[j] }
-            canvas_label(mut v,"title",t.title,w*0.5-10.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
+            let title = if adding && !d.pod.playlists.is_empty() { "Add song  ·  ${t.title}" } else { t.title.clone() }
+            canvas_label(mut v,"title",title,w*0.5-10.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
             canvas_label(mut v,"artist",t.artist,w*0.25,22.0,13.0,ui.FACE_REGULAR,0x48484d)
             canvas_label(mut v,"album",t.album,w*0.25-10.0,22.0,13.0,ui.FACE_REGULAR,0x68686f)
         } else { canvas_label(mut v,"missing","Unavailable: ${ids[i]}",w-20.0,22.0,14.0,ui.FACE_MEDIUM,0xd62246) }
@@ -190,6 +232,7 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
     let copying = adding && p.busy
     let review = p.page == "Review" && writable && p.review.is_some()
     let confirming = eject || review || adding || recovery
+    let replacements = if copying { 0u64 } else { pod_replacement_count(p) }
     let count = d.core.chosen.len()
     let rename = writable && p.name != p.draft
     if review && p.review is .Some(change) {
@@ -200,6 +243,7 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
         if confirming {
             if !p.busy { v.key(.Escape,ui.Mods {},.Action("podCancel","")) }
             let heading = if recovery { if p.busy { "Recovering Library" } else { "Recover Library?" } }
+                else if copying && p.additions.is_empty() { "Updating iPod Playlists" }
                 else if copying { "Copying to iPod" } else if eject { "Eject iPod?" }
                 else if adding { "Review Additions" } else { "Review Changes" }
             canvas_label(mut v,"heading",heading,w,56.0,29.0,ui.FACE_BOLD,0x202024)
@@ -222,8 +266,10 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
             } else if copying {
                 copy_progress(p,mut v,w,d.transfer_tick)
             } else if adding {
-                pod_changes(d,mut v,w,list_height,[])
-                canvas_label(mut v,"estimate","About ${size_label(p.estimate)} · ${size_label(d.device.available)} free · No songs will be removed.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
+                pod_changes(d,mut v,w,list_height,[],replacements)
+                let detail = if p.additions.is_empty() { "All songs are already on this iPod." }
+                    else { "About ${size_label(p.estimate)} · ${size_label(d.device.available)} free" }
+                canvas_label(mut v,"estimate","$detail  ·  No songs will be removed.",w,32.0,14.0,ui.FACE_MEDIUM,0x48484d)
             } else if eject {
                 canvas_label(mut v,"warning","Wait for ejection to finish before disconnecting the cable.",w,36.0,14.0,ui.FACE_REGULAR,0x48484d)
                 if rename || count > 0 {
@@ -238,7 +284,7 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
                     canvas_label(mut v,"warning","These songs will be deleted from this iPod. Plex won’t change.",w,32.0,14.0,ui.FACE_SEMIBOLD,0xd62246)
                 }
             }
-        } else { pod_overview(d,mut v,w) }
+        } else { pod_overview(d,mut v,w,replacements) }
         v.spacer("space",.Fixed(1.0),.Fill)
         if !copying { canvas_label(mut v,"message",p.message,w,32.0,13.0,ui.FACE_MEDIUM,0x48484d) }
         if pod_preparing(p) && !p.cancelled {
@@ -259,7 +305,8 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
                         }
                     } else if adding {
                         if pod_can_add(d) && p.estimate <= d.device.available {
-                            signin_button(mut v,"copy","Add to iPod",ButtonAction { name:"podCopy" },152.0,true)
+                            signin_button(mut v,"copy",pod_copy_label(p,replacements),ButtonAction { name:"podCopy" },
+                                if replacements > 0 { 270.0 } else { 152.0 },true)
                         }
                     } else if eject { signin_button(mut v,"eject","Eject iPod",ButtonAction { name:"podConfirmEject" },120.0,true) }
                     else if count > 0 {
@@ -276,7 +323,8 @@ fn ipod_view(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
                     signin_button(mut v,"eject","Eject iPod…",ButtonAction { name:"podEject" },120.0)
                 } else if pod_can_add(d) {
                     signin_button(mut v,"browse","Browse Songs",ButtonAction { name:"section",arg:"Songs" },150.0)
-                    signin_button(mut v,"add","Review Additions (${p.additions.len()})…",ButtonAction { name:"podAdd" },218.0,true)
+                    let label = if p.playlists.is_empty() { "Review Additions (${p.additions.len()})…" } else { "Review Additions…" }
+                    signin_button(mut v,"add",label,ButtonAction { name:"podAdd" },218.0,true)
                 } else {
                     if writable { canvas_label(mut v,"selected","$count selected for removal",w-178.0,24.0,14.0,ui.FACE_MEDIUM,0x68686f) }
                     if writable && (rename || count > 0) { signin_button(mut v,"review","Review Changes…",ButtonAction { name:"podReview" },168.0,true) }
