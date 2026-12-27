@@ -1,5 +1,7 @@
 # Pocket development
 
+Before implementing changes, read [BLOOD_GUIDE.md](BLOOD_GUIDE.md) and the relevant package README. Use the installed compiler's guides and verify against the pinned toolchain.
+
 - Keep product behavior and state in Blood. Use native adapters for macOS services and hardware integration. Generate C declarations from Blood exports through `native/build.sh`.
 - Use one Git integration subagent when agents work in parallel. Give each implementation agent separate files or explicitly agreed sections. The integration agent reviews staged diffs and makes the commits.
 - Commit verified changes in focused increments. Check `git status` before and after work. Leave unrelated user edits alone. Never commit credentials, real library data, generated binaries, or test workspaces.
