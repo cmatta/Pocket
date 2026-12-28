@@ -32,7 +32,7 @@ test "queue reflows the song controls and leaves them usable throughout the slid
     }
 }
 
-test "opening a sidebar playlist keeps the playing queue alongside it" {
+test "opening a local playlist keeps the playing queue alongside it" {
     let d = preview_state()
     d.session.live = true
     d.core.queue = [1,0,1]

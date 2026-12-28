@@ -65,7 +65,7 @@ fn remote_save(mut d:Desktop, push:bool) {
     if d.core.remote.take() is .Some(p) {
         if p.header.kind == "local" && !push { return }
         // A stale Playlists root is never reusable as a cached section.
-        if !push && d.core.section == "Playlists" && d.remote.playlists_stale && p.header.id.is_empty() {
+        if !push && plex_playlists(d.core.section) && d.remote.playlists_stale && p.header.id.is_empty() {
             return
         }
         let view = RemoteView { page:move p, indices:std.mem.take(mut d.core.results),
@@ -87,10 +87,10 @@ fn remote_restore(mut d:Desktop, move snapshot:RemoteView) {
             return
         }
     }
-    if d.remote.playlists_stale && snapshot.page.section == "Playlists" && snapshot.page.header.id.is_empty() {
+    if d.remote.playlists_stale && plex_playlists(snapshot.page.section) && snapshot.page.header.id.is_empty() {
         let query = snapshot.page.query.clone()
         let depth = d.remote.history.len()
-        remote_load(mut d,Destination { section:"Playlists",query:move query,depth:depth })
+        remote_load(mut d,Destination { section:snapshot.page.section.clone(),query:move query,depth:depth })
         return
     }
     remote_stop_page(mut d)
@@ -108,6 +108,7 @@ fn remote_restore(mut d:Desktop, move snapshot:RemoteView) {
 }
 
 fn remote_kind(section:str, header:Node) -> str {
+    if section == "Plex Playlists" && header.id.is_empty() { return "playlists" }
     if header.id.is_empty() { std.text.ascii_lower_str(section) } else { header.kind.clone() }
 }
 
@@ -120,7 +121,7 @@ fn remote_args(section:str, query:str, header:Node, page:u64, sparse:u64) -> Wor
 }
 
 fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) {
-    let fresh_playlists = dest.section == "Playlists" && dest.header.id.is_empty()
+    let fresh_playlists = plex_playlists(dest.section) && dest.header.id.is_empty()
     if dest.jump && showing_results(d.find) {
         search_open(mut d,"Songs",.None)
         d.find.direct = true
@@ -209,6 +210,7 @@ fn remote_action(mut d:Desktop, action:str, arg:str) {
     let route = if group { BrowseRoute.PlayHeader } else if action == "play" { BrowseRoute.Forward }
         else { browse_route(action,i,d.model.rows.len(),depth,d.model.grid,d.core.results.len(),d.model.total) }
     if route is .Section {
+        if plex_playlists(arg) || arg == "On My Mac" { let _ = d.remote.saved.remove(arg) }
         if arg != d.core.section {
             if d.remote.saved.remove(arg) is .Some(saved) {
                 remote_save(mut d,false)
@@ -308,6 +310,7 @@ fn remote_viewport(mut d:Desktop,width:f32,height:f32) {
     let total = remote_grid_total(d)
     if total <= browse_limit(true) { return }
     let g = library_geometry(d.model,width)
+    if grouped_playlists(d.model) { g.top += SOURCE_HEADING }
     let y = d.place.y.min(library_max_scroll(d.model,width,height)).to_f64()
     let skip = d.remote.offsets.clone()
     for failed in d.remote.failed { skip.push(failed) }
@@ -366,19 +369,22 @@ fn remote_error(line:str) -> str {
 fn remote_playlists_created(mut d:Desktop) {
     d.remote.playlists_stale = true
     let _ = d.remote.saved.remove("Playlists")
+    let _ = d.remote.saved.remove("Plex Playlists")
     if !d.session.live || d.pod.active || d.signin.active || d.session.disconnect ||
        !d.find.query.is_empty() || showing_results(d.find) || d.session.query is .Some(_) { return }
     if d.remote.destination is .Some(dest) {
-        if dest.section != "Playlists" || dest.depth != 0 || !dest.header.id.is_empty() || dest.page != 0 { return }
+        if !plex_playlists(dest.section) || dest.depth != 0 || !dest.header.id.is_empty() || dest.page != 0 { return }
         let query = dest.query.clone()
-        remote_load(mut d,Destination { section:"Playlists",query:move query })
+        let section = dest.section.clone()
+        remote_load(mut d,Destination { section:move section,query:move query })
         return
     }
-    if d.place.section != "Playlists" || d.core.section != "Playlists" || !d.remote.history.is_empty() { return }
+    if !plex_playlists(d.place.section) || d.core.section != d.place.section || !d.remote.history.is_empty() { return }
     if d.core.remote is .Some(page) {
         if !page.grid || !page.header.id.is_empty() || page.page != 0 { return }
         let query = page.query.clone()
-        remote_load(mut d,Destination { section:"Playlists",query:move query })
+        let section = page.section.clone()
+        remote_load(mut d,Destination { section:move section,query:move query })
     }
 }
 

@@ -42,6 +42,7 @@ pub fn library_max_scroll(s: Screen, width: f32, height: f32) -> f32 {
 
 fn library_scroll_limit(s:Screen,width:f32,height:f32,notes:AlbumNotes) -> f32 {
     let g = library_geometry(s,width)
+    if grouped_playlists(s) { return (playlist_layout(s,g).bottom+18.0-height).max(0.0) }
     let body = if g.count == 0 { 72.0f32 } else { g.lines.to_f32()*g.stride }
     std.num.max(0.0f32,g.top+body+album_footer_height(s,notes)+18.0-height)
 }
@@ -262,10 +263,10 @@ fn canvas_card(mut v:ui.View<UiMsg>, row:Row, side:f32, portrait:bool, covers:Co
     canvas_label(mut v,"by",row.subtitle,side,19.0,13.0,ui.FACE_REGULAR,0x727277)
 }
 
-fn canvas_grid_line(mut v:ui.View<UiMsg>, s:Screen, g:LibraryGeometry, line:u64, slots:Map<u64,u64>, covers:Covers,scroll:ListScroll) {
+fn canvas_grid_line(mut v:ui.View<UiMsg>, s:Screen, g:LibraryGeometry, line:u64, slots:Map<u64,u64>, covers:Covers,scroll:ListScroll,base:u64,count:u64) {
     v.row_ix(line,ui.Box { h:ui.Sizing.fixed(g.stride),gap:21.0,pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
-        let start = line*g.columns
-        for slot in start..std.num.min(g.count,start+g.columns) {
+        let start = base+line*g.columns
+        for slot in start..std.num.min(base+count,start+g.columns) {
             let ix = if s.continuous { slots.lookup(slot) ?? s.rows.len() } else { slot }
             v.col_ix(slot,ui.Box { w:ui.Sizing.fixed(g.side),gap:5.0 }) { mut v =>
                 if ix < s.rows.len() {
@@ -346,6 +347,7 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
     let limit = library_scroll_limit(s,width,height,notes)
     let y = std.num.min(limit,std.num.max(0.0f32,offset))
     let scroll = ListScroll { y,limit,draggable }
+    if grouped_playlists(s) { draw_playlist_sections(s,mut v,g,height,scroll,covers); return }
     // Index 0 is the variable-height heading. Every other row has a known
     // stride, so a jump to any page needs no prefix scan or per-item state.
     let visible = grid_slots(g.top.to_f64(),g.stride.to_f64(),1,g.lines,y.to_f64(),height.to_f64())
@@ -388,7 +390,7 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
             canvas_label(mut v,"empty",hint,g.width,72.0,15.0,ui.FACE_REGULAR,0x727279,.Center)
         }
         for line in visible.first..visible.end {
-            if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers,scroll) }
+            if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers,scroll,0,g.count) }
             else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll) }
             else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll,s.detail && s.section == "On My Mac") }
         }

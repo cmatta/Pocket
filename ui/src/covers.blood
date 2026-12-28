@@ -39,11 +39,17 @@ fn visible_covers(s:Screen,offset:f32,width:f32,height:f32) -> Vec<str> {
     }
     if album_detail(s) || (!s.grid && width < 360.0) { return move keys }
     let span = grid_slots(g.top.to_f64(),g.stride.to_f64(),g.columns,g.count,y.to_f64(),height.to_f64())
+    let grouped = grouped_playlists(s)
+    let layout = playlist_layout(s,g)
     for i in 0..s.rows.len() {
         let slot = if s.continuous && s.rows[i].slot != 0 { s.rows[i].slot } else { i }
-        if slot < span.first || slot >= span.end { continue }
+        if !grouped && (slot < span.first || slot >= span.end) { continue }
         // Exclude grid captions and the vertical padding around song images.
         let top = g.top+(slot/g.columns).to_f32()*g.stride+if s.grid { 0.0f32 } else { 7.0f32 }
+        if grouped {
+            top = if slot < layout.plex { top+SOURCE_HEADING }
+                else { layout.local_top+((slot-layout.plex)/g.columns).to_f32()*g.stride }
+        }
         let side = if s.grid { g.side } else { 36.0f32 }
         if top < y+height && top+side > y { want_cover(mut keys,s.rows[i].art) }
     }

@@ -15,16 +15,24 @@ priv fn playlist_library_fixture() -> Desktop {
     move d
 }
 
-test "playlist library heading opens a scrolling main grid and local Back restores the search" {
+test "playlist disclosure expands in place and local Back restores the search" {
     let d = playlist_library_fixture()
     let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
     let sh = ui.FakeShell {}
     w.prefer(.Instant)
     let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-    w.input_with(mut d,.Down { x:90.0,y:332.0 },desktop_draw,route_desktop)
-    w.input_with(mut d,.Up { x:90.0,y:332.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Down { x:34.0,y:107.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:34.0,y:107.0 },desktop_draw,route_desktop)
+    assert d.playlists_expanded && d.place.section == "Albums"
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:90.0,y:178.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:90.0,y:178.0 },desktop_draw,route_desktop)
     assert d.model.section == "On My Mac" && playlist_library(d.model) && d.model.total == 61
     assert !d.drawer.open && d.session.pending.is_empty()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:34.0,y:107.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:34.0,y:107.0 },desktop_draw,route_desktop)
+    assert !d.playlists_expanded && d.model.section == "On My Mac"
     remote_action(mut d,"search","MIX")
     assert d.model.total == 60 && d.model.rows[0].title == "Mix 0"
     w.invalidate()
@@ -48,13 +56,18 @@ test "playlist library keeps Plex sparse offsets and same-name cards separate" {
     desktop_action(mut d,"section","Playlists")
     remote_action(mut d,"search","mix 5")
     remote_answer(mut d,49,[Node { title:"Mix 5",kind:"playlist",id:"server" }],[])
-    assert d.model.total == 60 && d.model.rows[0].subtitle == "Plex"
-    assert d.model.rows[1].slot == 49 && d.model.rows[1].subtitle.starts_with("On My Mac")
+    assert d.model.total == 60 && !d.model.rows[0].read_only
+    assert d.model.rows[1].slot == 49 && d.model.rows[1].subtitle == "2 songs"
     d.place.y = 3400.0
     remote_viewport(mut d,915.0,610.0)
     assert d.remote.loading != 0 && d.remote.offset == 48
     remote_answer(mut d,49,[Node { title:"Last",kind:"playlist",id:"last" }],[])
     assert d.model.rows[1].slot == 48 && d.model.rows[2].slot == 49
+    let layout = playlist_layout(d.model,library_geometry(d.model,915.0))
+    assert layout.plex == 49 && layout.local == 11
+    assert playlist_pointer(mut d,"context",300.0,layout.local_top-3400.0+84.0,1120.0,740.0)
+    assert d.local_menu.title == "Mix 5"
+    desktop_action(mut d,"localDismiss","")
     desktop_action(mut d,"group","2")
     assert d.remote.members == 0
     desktop_action(mut d,"open","2")
@@ -69,7 +82,7 @@ test "playlist library keeps Plex sparse offsets and same-name cards separate" {
     assert d.core.queue == [0,1] && d.core.position == 1
 }
 
-test "playlist library cards beyond the sidebar support rename copy and confirmed deletion" {
+test "playlist library cards support rename copy and confirmed deletion" {
     let d = playlist_library_fixture()
     desktop_action(mut d,"section","On My Mac")
     remote_action(mut d,"search","Mix 59")
@@ -91,4 +104,39 @@ test "playlist library cards beyond the sidebar support rename copy and confirme
     desktop_action(mut d,"localConfirm","")
     assert d.model.total == 0 && d.core.local_lists.len() == 60
     assert d.session.pending.is_empty() && d.core.queue == [0,1] && d.core.position == 1
+}
+
+test "playlist heading shows separate rows while the Plex shortcut shows only server playlists" {
+    let d = playlist_library_fixture()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:90.0,y:107.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:90.0,y:107.0 },desktop_draw,route_desktop)
+    let server = Node { title:"Other",kind:"playlist",id:"server" }
+    remote_answer(mut d,1,[server.clone()],[])
+    assert grouped_playlists(d.model) && d.model.total == 62
+    let g = library_geometry(d.model,915.0)
+    let layout = playlist_layout(d.model,g)
+    assert layout.plex == 1 && layout.local == 61 && layout.local_top > g.top+g.stride
+    assert !playlist_pointer(mut d,"context",490.0,205.0,1120.0,740.0)
+    let y = layout.local_top+80.0
+    assert playlist_pointer(mut d,"context",300.0,y,1120.0,740.0)
+    desktop_action(mut d,"localDismiss","")
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:300.0,y },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:300.0,y },desktop_draw,route_desktop)
+    assert d.model.detail && d.model.section == "On My Mac" && d.model.header.title == "Other"
+    desktop_action(mut d,"back","")
+    assert grouped_playlists(d.model)
+    desktop_action(mut d,"togglePlaylists","")
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:90.0,y:144.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:90.0,y:144.0 },desktop_draw,route_desktop)
+    remote_answer(mut d,1,[server.clone()],[])
+    assert d.model.section == "Plex Playlists" && d.model.grid && d.model.total == 1
+    assert d.core.queue == [0,1] && !d.drawer.open
 }

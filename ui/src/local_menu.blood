@@ -6,10 +6,6 @@ struct LocalMenu {
 }
 
 fn sidebar_top(height:f32) -> f32 { if height < 620.0 { 4.0 } else { 18.0 } }
-fn sidebar_playlist_top(d:Desktop,height:f32) -> f32 {
-    14.0+sidebar_top(height)+4.0+18.0+36.0+d.links.len().to_f32()*38.0+36.0
-}
-fn sidebar_playlist_room(height:f32) -> u64 { ((height-570.0).max(0.0)/34.0).to_u64() }
 
 fn context_input(mut v:ui.View<UiMsg>) {
     let width = v.width()
@@ -25,30 +21,32 @@ fn context_input(mut v:ui.View<UiMsg>) {
 fn local_menu_open(mut d:Desktop,x:f32,y:f32,width:f32,height:f32) -> bool {
     if !d.session.live || d.session.disconnect || d.pod.active || account_open(d) { return false }
     let i = std.u64.MAX
-    if x >= 14.0 && x < 191.0 {
-        // Rail padding, spacer, heading, search field, links and On My Mac.
-        let top = sidebar_playlist_top(d,height)
-        if y < top { return false }
-        i = ((y-top)/34.0).to_u64()
-        if i >= sidebar_playlist_room(height) || y-top-i.to_f32()*34.0 >= 30.0 { return false }
-    } else if d.drawer.open && d.drawer.lists && !d.drawer.naming && d.drawer.slide == 1.0 &&
+    if d.drawer.open && d.drawer.lists && !d.drawer.naming && d.drawer.slide == 1.0 &&
               x >= width-328.0 && x < width-84.0 {
         let body = height-76.0-transfer_height(d)-117.0
         if y < 57.0 || y >= body+57.0 { return false }
         let limit = (d.core.local_lists.len().to_f32()*QUEUE_ROW-body).max(0.0)
         i = ((y-57.0+d.drawer.y.min(limit))/QUEUE_ROW).to_u64()
+    } else if !showing_results(d.find) && d.model.section == "On My Mac" && d.model.detail &&
+              x >= 233.0 && x < 205.0+browser_width(d,width)-28.0 &&
+              y >= 110.0-d.place.y && y < 258.0-d.place.y && y >= 54.0 {
+        d.local_menu = LocalMenu { title:d.model.header.title.clone(),x,y,card:true }
+        return true
     } else if playlist_library(d.model) && !showing_results(d.find) {
         let w = browser_width(d,width)
         let h = height-130.0-transfer_height(d)
         if x < 233.0 || x >= 205.0+w-28.0 || y < 54.0 || y >= h+54.0 { return false }
         let g = library_geometry(d.model,w)
-        let at = y-54.0+d.place.y.min(library_max_scroll(d.model,w,h)).max(0.0)-g.top
+        let grouped = grouped_playlists(d.model)
+        let layout = playlist_layout(d.model,g)
+        let start = if grouped { layout.local_top } else { g.top }
+        let at = y-54.0+d.place.y.min(library_max_scroll(d.model,w,h)).max(0.0)-start
         if at < 0.0 { return false }
         let line = (at/g.stride).to_u64()
         let col = ((x-233.0)/(g.side+21.0)).to_u64()
         if col >= g.columns || x-233.0-col.to_f32()*(g.side+21.0) >= g.side ||
            at-line.to_f32()*g.stride >= g.side+52.0 { return false }
-        let slot = line*g.columns+col
+        let slot = line*g.columns+col+if grouped { layout.plex } else { 0u64 }
         for row in d.model.rows {
             if row.slot != slot || !row.read_only { continue }
             d.local_menu = LocalMenu { title:row.title.clone(),x,y,card:true }
@@ -57,7 +55,7 @@ fn local_menu_open(mut d:Desktop,x:f32,y:f32,width:f32,height:f32) -> bool {
         }
     }
     if i >= d.core.local_lists.len() { return false }
-    d.local_menu = LocalMenu { title:d.core.local_lists[i].title.clone(),x,y,drawer:x >= 191.0 }
+    d.local_menu = LocalMenu { title:d.core.local_lists[i].title.clone(),x,y,drawer:true }
     d.drawer.remove = .None
     true
 }

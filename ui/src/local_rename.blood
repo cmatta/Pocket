@@ -19,9 +19,9 @@ fn begin_rename(mut d:Desktop,title:str,drawer:bool) {
 
 fn rename_action(mut d:Desktop,action:str,arg:str) -> bool {
     if d.rename.title.is_empty() {
-        if action != "renameSidebar" && action != "renameDrawer" { return false }
+        if action != "renameDrawer" { return false }
         if d.place.section == "On My Mac" && d.model.header.title == arg && !showing_results(d.find) {
-            begin_rename(mut d,arg,action == "renameDrawer")
+            begin_rename(mut d,arg,true)
         }
         return true
     }
@@ -71,14 +71,12 @@ fn draw_rename(d:Desktop,mut v:ui.View<UiMsg>) {
     let title = d.rename.title
     let found = d.core.local_lists.find_index { list => list.title == title }
     let .Some(i) = found else { return }
-    let drawer = d.rename.drawer
     let height = v.height()
     let body = height-76.0-transfer_height(d)-117.0
     let limit = (d.core.local_lists.len().to_f32()*QUEUE_ROW-body).max(0.0)
-    let left = if drawer { v.width()-290.0 } else { 49.0f32 }
-    let y = if drawer { 63.0+i.to_f32()*QUEUE_ROW-d.drawer.y.min(limit) }
-            else { sidebar_playlist_top(d,height)+i.to_f32()*34.0+2.0 }
-    let width = if drawer { 204.0f32 } else { 141.0f32 }
+    let left = v.width()-290.0
+    let y = 63.0+i.to_f32()*QUEUE_ROW-d.drawer.y.min(limit)
+    let width = 204.0f32
     if d.rename.card is .Some(anchor) {
         width = 224.0
         left = anchor.x.min(v.width()-width-12.0)

@@ -6,6 +6,7 @@ struct Location {
 }
 
 struct Desktop {
+    playlists_expanded:bool = false,
     album_menu:AlbumMenu = AlbumMenu {},
     song_origins:Vec<SongOrigin> = [],
     context:Option<ContextClick> = .None, local_menu:LocalMenu = LocalMenu {},
@@ -180,17 +181,25 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
             if !d.signin.active || account_open(d) { library_search_field(mut v,d.find.query,base,muted) }
             for link in d.links {
                 let name = link.name
-                let current = name == d.place.section && !showing_results(d.find)
+                let expandable = name == "Playlists" && d.session.live
+                let child = d.place.section == "On My Mac" || d.place.section == "Plex Playlists" ||
+                    (d.place.section == "Playlists" && d.model.detail)
+                let current = !showing_results(d.find) && (if expandable && child { !d.playlists_expanded } else { name == d.place.section })
                 let style = if current { active } else { idle }
                 let color = if current { pink } else { ink }
                 v.stack(name,ui.Box { h:.Fixed(34.0) }) { mut v =>
                     v.row("face",ui.Box { h:.Fill,align:.Center,gap:8.0,style }) { mut v =>
-                        v.system_symbol("icon",link.icon,19.0,15.0,0u8,.Color { color:pink })
+                        let icon = if expandable { if d.playlists_expanded { "chevron.down" } else { "chevron.right" } } else { link.icon }
+                        v.system_symbol("icon",icon,19.0,if expandable { 12.0 } else { 15.0 },1u8,.Color { color:pink })
                         v.text("title",name,v.style(base.with_color(color)))
                     }
                     let hit = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
                         radius:8.0,hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
                     v.button_box("choose",name,.Fill,.Fill,hit,.Action("section",name.clone()))
+                    if expandable {
+                        v.button_box("disclosure",if d.playlists_expanded { "Collapse Playlists" } else { "Expand Playlists" },
+                            .Fixed(38.0),.Fill,hit,.Action("togglePlaylists",""))
+                    }
                     if name == "Playlists" && playlist_shortcut_offered(d) {
                         v.row("shortcut",ui.Box { h:.Fill,align:.Center,justify:.End,pad:ui.Insets { right:4.0 } }) { mut v =>
                             v.stack("plus",ui.Box { w:.Fixed(24.0),h:.Fixed(24.0) }) { mut v =>
@@ -202,25 +211,14 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                         }
                     }
                 }
-            }
-            if d.session.live && !d.core.local_lists.is_empty() {
-                v.button_box("localLists","On My Mac",.Fill,.Fixed(32.0),
-                    if d.place.section == "On My Mac" && !showing_results(d.find) { active } else { idle },
-                    .Action("section","On My Mac"))
-                let room = sidebar_playlist_room(v.height())
-                for i in 0..std.num.min(room,d.core.local_lists.len()) {
-                    let name = d.core.local_lists[i].title
-                    let current = d.place.section == "On My Mac" && d.model.detail && d.model.header.title == name && !showing_results(d.find)
-                    v.stack("local-$i",ui.Box { h:.Fixed(30.0) }) { mut v =>
-                        v.row("item",ui.Box { h:.Fill,align:.Center,gap:8.0,style:if current { active } else { idle },pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
-                            v.system_symbol("music","music.note.list",19.0,14.0,0u8,.Color { color:pink })
-                            canvas_label(mut v,"name",name,126.0,22.0,13.0,ui.FACE_MEDIUM,0x212124)
+                if expandable && d.playlists_expanded {
+                    for source in ["Plex","On My Mac"] {
+                        let target = if source == "Plex" { "Plex Playlists" } else { "On My Mac" }
+                        let selected = !showing_results(d.find) && (d.model.section == target ||
+                            (source == "Plex" && d.model.section == "Playlists" && d.model.detail))
+                        v.row(source,ui.Box { h:.Fixed(28.0),pad:ui.Insets { left:26.0 } }) { mut v =>
+                            v.button_box("source",source,.Fill,.Fill,if selected { active } else { idle },.Action("section",target.clone()))
                         }
-                        let hit = v.style(ui.Style { radius:7.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
-                            hover_bg:.Some(ui.Color.from_rgb(0x333336,0.05)) })
-                        let msg:UiMsg = if current { .Action("renameSidebar",name.clone()) } else { .Action("localPlaylist","$i") }
-                        v.button_box("open","Open $name",.Fill,.Fill,hit,move msg)
-                        context_input(mut v)
                     }
                 }
             }
@@ -351,6 +349,10 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         return
     }
     if action == "mute" || action == "volume" { d.volume.action(action,arg); return }
+    if action == "togglePlaylists" && d.session.live && !d.pod.active && d.rename.title.is_empty() {
+        d.playlists_expanded = !d.playlists_expanded
+        return
+    }
     d.session.viewport_dirty = true
     if album_menu_action(mut d,action) { return }
     if rename_action(mut d,action,arg) || local_menu_action(mut d,action) { return }

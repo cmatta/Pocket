@@ -65,7 +65,7 @@ required if the device database changed. Keep the cable connected until
 the operation finishes. **Eject iPod** asks for confirmation and uses
 normal macOS ejection. It does not apply pending edits.
 
-To copy a local playlist, open it under **On My Mac** and click **Sync to iPod**
+To copy a local playlist, open it under **Playlists → On My Mac** and click **Sync to iPod**
 beside **Shuffle**. The checkmark includes the whole playlist in the next
 review, even when you’ve filtered its songs. Pocket keeps the name, song order
 and repeated entries. It copies missing songs once, sharing them with other
@@ -192,17 +192,19 @@ You can also drag a song from an album, search results, or a song list to the
 playlist panel on the left. Release over a highlighted destination to add it.
 Hold near the top or bottom to scroll, or press Escape to cancel.
 
-- **Playlists** shows Plex and local playlists together, labeled by source.
+- Click **Playlists** to see **Plex Playlists** and **On My Mac Playlists**
+  in separate sections. The arrow beside **Playlists** expands or collapses
+  shortcuts to each source without changing the main view.
   Saving a new playlist to Plex never replaces a server playlist. If a request times out, check Plex
   before submitting again. Pocket doesn't automatically repeat the write.
   Open a playlist and choose **Duplicate on My Mac** to review a local copy
   of its available songs without changing playback.
-- **On My Mac** shows only local playlists in the main view. Click a name to browse its songs in the
+- **Playlists → On My Mac** shows only local playlists. Click a name to browse its songs in the
   main window without changing playback or the queue. Choose **Play**, **Shuffle**,
   or double-click a song to start playback. Clear the playlist search and
   drag a song up or down to reorder it. The dark line shows where it will land.
-  To rename a playlist, click its selected name again in the sidebar or
-  right-click and choose **Rename**. Type over the highlighted name. Press
+  To rename a playlist, right-click its card or detail header and choose
+  **Rename**. Type over the highlighted name. Press
   Return or click outside to save, or press Escape to cancel. If you’ve
   synced it before, the next review uses the new name and leaves the old
   iPod playlist intact.

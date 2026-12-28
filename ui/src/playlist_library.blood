@@ -1,5 +1,68 @@
 namespace pocket
 
+fn plex_playlists(section:str) -> bool { section == "Playlists" || section == "Plex Playlists" }
+
+fn grouped_playlists(s:Screen) -> bool {
+    s.section == "Playlists" && s.grid && s.continuous && !s.detail
+}
+
+const SOURCE_HEADING:f32 = 44.0
+
+@derive(Copy)
+struct PlaylistLayout { plex:u64=0, local:u64=0, local_top:f32=0.0, bottom:f32=0.0 }
+
+fn playlist_layout(s:Screen,g:LibraryGeometry) -> PlaylistLayout {
+    if !grouped_playlists(s) { return PlaylistLayout {} }
+    let plex = s.total
+    for row in s.rows {
+        if row.read_only { plex = row.slot; break }
+    }
+    let local = s.total-plex
+    let split = g.top+SOURCE_HEADING+((plex+g.columns-1)/g.columns).to_f32()*g.stride
+    let local_top = split+SOURCE_HEADING
+    PlaylistLayout { plex,local,local_top,bottom:local_top+((local+g.columns-1)/g.columns).to_f32()*g.stride }
+}
+
+// Each source starts a new row. Slot numbers stay in the original coordinate
+// system so partial Plex pages never shift the local cards' click targets.
+fn draw_playlist_sections(s:Screen,mut v:ui.View<UiMsg>,g:LibraryGeometry,height:f32,
+                           scroll:ListScroll,covers:Covers) {
+    let layout = playlist_layout(s,g)
+    let slots = Map.new<u64,u64>()
+    for i in 0..s.rows.len() {
+        slots.insert(if s.rows[i].slot == 0 { i } else { s.rows[i].slot },i)
+    }
+    let at = ui.ListAt { first:0,anchor:0,top:-scroll.y,sticky:.None,end:3,count:3 }
+    let style = v.style(ui.Style { clip_children:true,bg:.Some(canvas_rgb(0xffffff)) })
+    v.list("library",ui.Box { w:.Fixed(g.width),h:.Fixed(height),style },at) { mut v =>
+        canvas_header(mut v,s,g,covers)
+        for source in ["Plex Playlists","On My Mac Playlists"] {
+            let local = source == "On My Mac Playlists"
+            let count = if local { layout.local } else { layout.plex }
+            let top = if local { layout.local_top } else { g.top+SOURCE_HEADING }
+            let lines = (count+g.columns-1)/g.columns
+            let span = grid_slots(top.to_f64(),g.stride.to_f64(),1,lines,scroll.y.to_f64(),height.to_f64())
+            v.col(source,ui.Box { h:.Fixed(SOURCE_HEADING+lines.to_f32()*g.stride) }) { mut v =>
+                v.row("heading",ui.Box { h:.Fixed(SOURCE_HEADING),align:.Center,pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
+                    let title = if count == 0 { "$source (0)" } else { source.clone() }
+                    canvas_label(mut v,"source",title,g.width-56.0,26.0,18.0,ui.FACE_SEMIBOLD,0x252528)
+                }
+                if span.first > 0 { v.spacer("before",.Fixed(1.0),.Fixed(span.first.to_f32()*g.stride)) }
+                for line in span.first..span.end {
+                    canvas_grid_line(mut v,s,g,line,slots,covers,scroll,
+                        if local { layout.plex } else { 0u64 },count)
+                }
+            }
+        }
+    }
+    v.on_input() { move ev =>
+        match ev.kind {
+            .Wheel { dy,.. } => .Send(wheel_scroll(scroll,dy)),
+            _ => .Pass,
+        }
+    }
+}
+
 fn playlist_library(s:Screen) -> bool {
     s.grid && !s.detail && (s.section == "Playlists" || s.section == "On My Mac")
 }
@@ -8,9 +71,6 @@ fn playlist_library(s:Screen) -> bool {
 // never to the cached Browse rows or their sparse offset table.
 fn playlist_library_render(mut d:Desktop) {
     if !playlist_library(d.model) { return }
-    for row in mut d.model.rows {
-        row.subtitle = if row.subtitle.is_empty() { "Plex" } else { "Plex  ·  ${row.subtitle}" }
-    }
     let query = std.text.ascii_lower_str(d.model.query.trim()).replace("é","e")
     for list in d.core.local_lists {
         if !preview_matches(list.title,query) { continue }
@@ -22,7 +82,7 @@ fn playlist_library_render(mut d:Desktop) {
             }
         }
         let count = if list.ids.len() == 1 { "1 song" } else { "${list.ids.len()} songs" }
-        d.model.rows.push(Row { title:list.title.clone(),subtitle:"On My Mac  ·  $count",art:move art,
+        d.model.rows.push(Row { title:list.title.clone(),subtitle:move count,art:move art,
             time:"",mark:0,read_only:true,index:d.model.rows.len(),slot:d.model.total })
         d.model.total = d.model.total+1
     }
