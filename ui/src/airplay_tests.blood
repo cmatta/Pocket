@@ -1,5 +1,62 @@
 namespace pocket
 
+test "AirPlay leaves independent timeline and Queue hit targets at supported widths" {
+    for width in [900.0f32,1120.0f32,1380.0f32] {
+        let d = preview_state()
+        d.session.live = true
+        d.deck.loading(d.core.lib.tracks[0],false)
+        d.deck.total = 120000
+        let w = ui.Scene.open<UiMsg>(4096,width,560.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        // Slot coordinates from the matching AppKit hit tests.
+        let x = if width == 900.0 { 657.0f32 } else if width == 1120.0 { 786.1f32 } else { 1044.0f32 }
+        let middle = (497.0+x)/2.0
+        w.input_with(mut d,.Down { x:middle,y:540.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:middle,y:540.0 },desktop_draw,route_desktop)
+        let .Some(ms) = d.playback.seek else { assert false; return }
+        assert ms >= 59000 && ms <= 61000 && !d.deck.playing
+        d.playback.seek = .None
+        w.input_with(mut d,.Down { x:x+20.0,y:522.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:x+20.0,y:522.0 },desktop_draw,route_desktop)
+        assert !d.drawer.open && d.playback.seek.is_none()
+        w.input_with(mut d,.Down { x:x+60.0,y:522.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:x+60.0,y:522.0 },desktop_draw,route_desktop)
+        assert d.drawer.open && d.playback.seek.is_none()
+    }
+}
+
+test "a timeline press cannot seek a replacement queue item" {
+    let d = preview_state()
+    d.session.live = true
+    d.scratch = "/mock"
+    d.core.lib.tracks[0].id = "duplicate"
+    play_indices(mut d,[0,0],"play",0)
+    d.deck.loading(d.core.lib.tracks[0],true)
+    d.deck.total = 120000
+    let w = ui.Scene.open<UiMsg>(4096,900.0,560.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:577.0,y:540.0 },desktop_draw,route_desktop)
+    playback_action(mut d,"ended","")
+    assert d.core.position == 1
+    d.deck.loading(d.core.lib.tracks[0],true)
+    d.deck.total = 120000
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Up { x:577.0,y:540.0 },desktop_draw,route_desktop)
+    assert d.playback.seek.is_none()
+    // An ordinary clock redraw on the same item must keep the press alive.
+    w.input_with(mut d,.Down { x:577.0,y:540.0 },desktop_draw,route_desktop)
+    d.deck.elapsed = 1000
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Up { x:577.0,y:540.0 },desktop_draw,route_desktop)
+    assert d.playback.seek == .Some(60000)
+}
+
 test "AirPlay follows the desktop player and stays clear of overlays" {
     let d = preview_state()
     assert !show_airplay(d)

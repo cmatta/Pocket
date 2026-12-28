@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.9
+
+- If the song changes while you’re dragging the playback position, releasing the mouse leaves the new song at its own position.
+
 ## 0.5.0-beta.8
 
 - Avoid unnecessary file cleanup and memory use when skipping quickly through songs on an iPod.

@@ -307,7 +307,8 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
             }
             if d.transfer.total > 0 { library_transfer(mut v,d,width,notes) }
             draw_deck(d.deck,mut v,width,if d.session.message.is_empty() { d.status } else { d.session.message },
-                d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,if d.drawer.open { .Selected } else { .Normal })
+                d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,d.playback.media.request,
+                if d.drawer.open { .Selected } else { .Normal })
         }
         }
     }

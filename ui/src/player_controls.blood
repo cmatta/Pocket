@@ -153,13 +153,14 @@ fn deck_button(mut v: ui.View<UiMsg>, action: str, label: str, symbol: str, pt: 
     }
 }
 
-fn deck_timeline(d: Deck, mut v: ui.View<UiMsg>, width: f32) {
+fn deck_timeline(d: Deck, mut v: ui.View<UiMsg>, width: f32, request:u64) {
     let bar = width-100.0
     let total = d.total
     let pos = if total == 0 { 0.0f32 } else { std.num.min(d.elapsed,total).to_f32()/total.to_f32() }
     v.row("timeline",ui.Box { h:.Fixed(20.0),align:.Center,gap:6.0 }) { mut v =>
         canvas_label(mut v,"elapsed",duration(d.elapsed),44.0,20.0,11.0,ui.FACE_TABULAR_MONO,0x68686f,.Right)
-        v.stack("scrub",ui.Box { w:.Fixed(bar),h:.Fixed(20.0) }) { mut v =>
+        // A pointer press belongs to one queue occurrence, even for duplicates.
+        v.stack("scrub-$request",ui.Box { w:.Fixed(bar),h:.Fixed(20.0) }) { mut v =>
             sleeve_shape(mut v,1.0,0.0,8.0,bar,4.0,2.0,canvas_rgb(0xd9d9df))
             if total > 0 {
                 sleeve_shape(mut v,1.0,0.0,8.0,bar*pos,4.0,2.0,canvas_rgb(0xe92449))
@@ -182,7 +183,8 @@ fn deck_timeline(d: Deck, mut v: ui.View<UiMsg>, width: f32) {
     }
 }
 
-pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summary: str, shuffled:bool, repeat:str, covers:Covers, queue_state:DeckButtonState = .Normal) {
+pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summary: str,
+    shuffled:bool, repeat:str, covers:Covers, request:u64, queue_state:DeckButtonState = .Normal) {
     let active = d.track.is_some()
     let wide = width >= 660.0
     let cover = width >= 472.0
@@ -227,7 +229,7 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
                     canvas_label(mut v,"title","Not Playing",center,20.0,14.0,ui.FACE_SEMIBOLD,0x55555c,.Center)
                     if !wide { canvas_label(mut v,"status",status,center,17.0,12.0,ui.FACE_REGULAR,0x68686f,.Center) }
                 }
-                if center > 140.0 { deck_timeline(d,mut v,center) }
+                if center > 140.0 { deck_timeline(d,mut v,center,request) }
             }
             // AirPlay.m positions the native picker here, before Queue and the detail column.
             v.spacer("airplay",.Fixed(40.0),.Fixed(40.0))
