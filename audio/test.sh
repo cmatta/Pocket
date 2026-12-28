@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 unset POCKET_BROKER
-cd "$(dirname "$0")"
+# Match the converter's physical output path when TMPDIR starts with /var.
+cd -P "$(dirname "$0")"
 d=$(mktemp -d .test.XXXXXXXX)
 trap 'rm -rf "$d"' EXIT
 cp fixtures/art.jpg "$d/art.jpg"
