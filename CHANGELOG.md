@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.6
+
+- If Plex denies access to a song, Pocket keeps your place in the queue and skips the automatic download attempt.
+
 ## 0.5.0-beta.5
 
 - Keep streaming after a long window resize when playback is still progressing. A pause from macOS also keeps the queue paused if a delayed end-of-track event arrives after an interruption.

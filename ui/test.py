@@ -267,6 +267,12 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
         assert not (tmp / "preview/legacy").exists()
     subprocess.run([binary], env={**env, **stage, "SILENT_RESTORE":"1"}, check=True, timeout=30)
     assert (tmp / "preview/state.loads").read_bytes() == b"...."
+    # Deny the range probe but allow the ordinary full-file response. A
+    # mistaken fallback would start playing the synthetic FLAC.
+    denied_stream = routes()
+    denied_stream[f"GET {fixtures['server']}{fixtures['part']} access"]["rangeReply"] = dict(httpStatus=403)
+    (tmp / "routes").write_text(json.dumps(denied_stream))
+    subprocess.run([binary], env={**env, **stage, "DENIED_STREAM":"1"}, check=True, timeout=30)
     if os.environ.get("POCKET_DEVICE_APP"):
         for name in ("convert", "ffprobe"):
             shutil.copy(cli.parent / name, package / name)

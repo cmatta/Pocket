@@ -285,12 +285,15 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,Te
                 assert !d.session.live
                 return d.session.message == "Pocket Keychain unavailable."
             }
-            if std.sys.Env.var_non_empty("SILENT_RESTORE").is_some() {
+            if std.sys.Env.var_non_empty("DENIED_STREAM").is_some() {
+                assert !d.session.needsApproval
+            } else if std.sys.Env.var_non_empty("SILENT_RESTORE").is_some() {
                 assert !d.session.needsApproval && !d.session.approve
                 return d.session.live && d.core.loaded
+            } else {
+                if !d.session.needsApproval { return false }
+                desktop_action(mut d,"connect","")
             }
-            if !d.session.needsApproval { return false }
-            desktop_action(mut d,"connect","")
         } else {
             if d.signin.stage is .Profiles {
                 desktop_action(mut d,"signinProfile","0")
@@ -308,6 +311,11 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,Te
         if d.device.title.is_empty() { return false }
         assert d.device.title == "Fixture iPod" && d.device.detail == "4.0 GB free"
         assert d.model.section == "Albums" && d.model.total == 1
+        if std.sys.Env.var_non_empty("DENIED_STREAM").is_some() {
+            desktop_action(mut d,"open","0")
+            stage = 70
+            return false
+        }
         if restore {
             assert !d.session.needsApproval && !d.session.approve
             if d.find.query.is_empty() {
@@ -353,6 +361,16 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,Te
         desktop_action(mut d,"songArtist","0")
         stage = 30
         return false
+    } else if stage == 70 {
+        if !d.model.detail { return false }
+        desktop_action(mut d,"play","0")
+        assert d.playback.resource.job != 0
+    } else if stage == 71 {
+        if d.playback.resource.job != 0 || d.playback.reset { return false }
+        assert d.session.live && d.core.queue.len() == 1 && d.core.chosen.len() == 1
+        assert d.playback.job == 0 && d.playback.track.is_none() && !d.deck.playing
+        assert d.status.starts_with("Plex denied playback.")
+        return true
     } else if stage == 30 {
         if d.remote.loading != 0 { return false }
         assert d.model.grid && d.model.header.title == "Band" && d.model.rows[0].title == "Record"

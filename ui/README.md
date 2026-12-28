@@ -20,6 +20,10 @@ originals through AVPlayer, and keeps a per-library collection under
 average color of the decoded cover. Selected songs have a neutral highlight.
 Missing artwork uses a gray tile.
 
+If Plex denies playback, Pocket stops and keeps your place in the queue.
+Check the active profile and library permissions or sign in again. Pocket
+does not request a temporary download after an access denial.
+
 **Search Library** in the sidebar searches artists, albums, songs, playlists
 and genres together. Open a card or choose **See All**, then **Back to
 Results** to return to the grouped matches. Clearing the sidebar field

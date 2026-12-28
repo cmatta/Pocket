@@ -196,6 +196,15 @@ fn receive_envelope(mut d:Desktop,env:Envelope,line:str,home:str) needs { std.sy
         d.session.message = ""
         remote_begin(mut d)
     } else if d.session.live {
+        // An authorization failure is final for this selection. A temporary
+        // copy would repeat the denied request and hide the original error.
+        if env.id == d.playback.resource.job && !env.ok &&
+            (env.needsApproval || env.requestStatus == 401 || env.requestStatus == 403) {
+            d.playback.job = 0
+            retire_audio(mut d)
+            d.status = if env.needsApproval { "Reconnect to Plex." } else { "Plex denied playback." }
+            return
+        }
         if cover_reply(mut d,env.id,line) || playback_reply(mut d,env.id,line) { return }
         if playlist_save_reply(mut d,env.id,line) { return }
         if playlist_shortcut_reply(mut d,env.id,line) || playlist_targets_reply(mut d,env.id,line) { return }

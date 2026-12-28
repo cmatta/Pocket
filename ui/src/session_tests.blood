@@ -1,5 +1,31 @@
 namespace pocket
 
+test "Plex playback denial retires only the current stream and never requests a copy" {
+    provide { std.sys.MemFs } {
+        for error in ["\"requestStatus\":401","\"requestStatus\":403","\"needsApproval\":true"] {
+            let d = preview_state()
+            d.session.live = true
+            d.scratch = "/mock"
+            d.core.lib.tracks[0].id = "song"
+            play_indices(mut d,[0,0],"play",0)
+            let old = d.playback.job
+            playback_action(mut d,"next","")
+            let id = d.playback.job
+            d.session.pending.clear()
+            receive_line(mut d,"{\"id\":$old,\"ok\":false,$error}","/mock")
+            assert d.playback.resource.job == id && d.playback.track.is_some()
+            receive_line(mut d,session_ready_line(id),"/mock")
+            receive_line(mut d,"{\"id\":$id,\"ok\":false,$error}","/mock")
+            assert d.playback.track.is_none() && d.playback.reset && d.playback.resource.job == 0
+            assert d.playback.media.playing == 0 && d.playback.media.loading == 0
+            assert d.session.pending.is_empty() && d.session.live && !d.session.disconnect
+            assert d.core.position == 1 && d.core.queue.len() == 2
+            playback_action(mut d,"pause","")
+            assert d.playback.resource.job > id && d.core.position == 1
+        }
+    }
+}
+
 test "unsaved Collection after disconnect cannot restart Plex audio" {
     let d = preview_state()
     d.session.live = true
