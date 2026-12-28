@@ -1,5 +1,19 @@
 namespace pocket
 
+test "remote pause during interruption prevents delayed end from resuming playback" {
+    let d = preview_state()
+    d.core.queue = [0,1]
+    d.playback.media.request = 7
+    d.playback.track = .Some(d.core.lib.tracks[0].clone())
+    d.deck.playing = true
+    assert d.deck.observe(.Playing,990,1000) is .Steady
+    assert d.deck.observe(.Paused,0,1000) is .Interrupted
+    assert !now_action(mut d,6,2,0) && d.deck.interrupted
+    assert now_action(mut d,7,2,0)
+    assert d.deck.observe(.Ended,1000,1000) is .Steady
+    assert d.core.position == 0 && !d.deck.playing && d.deck.elapsed == 990 && d.deck.restore_position
+}
+
 test "remote commands honor playback intent and reject stale and unavailable actions" {
     let d = preview_state()
     d.core.queue = [0]

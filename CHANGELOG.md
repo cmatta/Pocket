@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.5
+
+- Keep streaming after a long window resize when playback is still progressing. A pause from macOS also keeps the queue paused if a delayed end-of-track event arrives after an interruption.
+
 ## 0.5.0-beta.4
 
 - Start streaming a song while Plex is busy downloading music for your iPod or loading other pages. Pocket reserves room for playback and browsing during transfers.

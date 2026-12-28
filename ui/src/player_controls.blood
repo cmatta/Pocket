@@ -25,6 +25,7 @@ pub struct Deck {
     priv attached: bool = false,
     priv track: Option<Track> = .None,
     priv interrupted: bool = false,
+    priv restore_position: bool = false,
     // Playback intent can stay on while AVPlayer prepares or buffers.
     playing: bool = false, running: bool = false,
     elapsed: u64 = 0, total: u64 = 0, looping:bool = false
@@ -33,6 +34,7 @@ pub struct Deck {
 fn Deck.clear_observation(mut d: Deck) {
     d.running = false
     d.interrupted = false
+    d.restore_position = false
 }
 
 fn Deck.detach(mut d: Deck) needs { DeckAudio } {
@@ -71,8 +73,9 @@ pub fn Deck.play(mut d: Deck) -> bool needs { DeckAudio } {
     // Seeking during an interruption would invalidate a pending end notification.
     // Restore a reset transport only when the user actually resumes.
     if deck_state() is .Ended { d.seek(0) }
-    else if d.interrupted && d.elapsed > 0 && DeckAudio.elapsed() == 0 { d.seek(d.elapsed) }
+    else if d.restore_position && d.elapsed > 0 && DeckAudio.elapsed() == 0 { d.seek(d.elapsed) }
     d.interrupted = false
+    d.restore_position = false
     DeckAudio.play()
     d.playing = true
     true
@@ -98,8 +101,8 @@ enum DeckTick { Steady, Ended, Interrupted, Failed }
 fn Deck.observe(mut d: Deck, state: DeckState, ms: u64, total: u64) -> DeckTick {
     d.running = state is .Playing
     // An accepted item can fail before the first play, even when opened paused.
-    if state is .Failed { d.interrupted = false; return .Failed }
-    if state is .Empty { d.interrupted = false }
+    if state is .Failed { d.clear_observation(); return .Failed }
+    if state is .Empty { d.clear_observation() }
     // AVPlayer can pause before it posts the end for this timeline. An
     // interruption permits that confirmation once; an explicit pause does not.
     if state is .Ended && !d.playing && !d.interrupted { return .Steady }
@@ -110,12 +113,13 @@ fn Deck.observe(mut d: Deck, state: DeckState, ms: u64, total: u64) -> DeckTick 
     }
     if state is .Ended {
         d.playing = false
-        d.interrupted = false
+        d.clear_observation()
         return .Ended
     }
     if !d.playing || state is .Playing { return .Steady }
     d.playing = false
     d.interrupted = state is .Paused
+    d.restore_position = d.interrupted
     .Interrupted
 }
 

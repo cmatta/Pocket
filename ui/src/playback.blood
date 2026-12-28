@@ -391,6 +391,19 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,AssetLoader,std.sys.F
         total != d.deck.total || before/100 != d.deck.elapsed/100
 }
 
+// AppKit can spend longer than the stall deadline inside a modal resize.
+// Sample AVPlayer first so progress, pause or a confirmed end wins over the
+// previous frame's clock. A genuine stall uses the normal fallback once.
+fn plex_playback_step(mut d:Desktop,mut watch:ResourceWatch,now:u64) -> bool
+    needs { DeckAudio,AssetLoader,std.sys.Fs } {
+    let changed = playback_step(mut d)
+    let active = d.playback.media.loading != 0 || d.playback.media.playing != 0
+    if watch.stalled(d.playback.resource.job,d.deck.elapsed,active,now) {
+        return playback_tick(mut d,.Failed)
+    }
+    changed
+}
+
 fn stop_playback(mut d: Desktop) needs { DeckAudio,AssetLoader,std.sys.Fs } {
     playback_action(mut d,"stop","")
     let _ = playback_step(mut d)

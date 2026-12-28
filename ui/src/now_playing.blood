@@ -31,7 +31,17 @@ fn now_action(mut d:Desktop,request:u64,command:u64,position:u64) -> bool {
     match command {
         1 | 2 | 3 => {
             let playing = d.playback.media.playing != 0
-            if (command == 1 && playing) || (command == 2 && !playing) { return false }
+            if command == 1 && playing { return false }
+            if command == 2 && !playing {
+                // A route interruption may have paused the transport before
+                // the explicit remote pause arrived. A late end must no
+                // longer be allowed to advance the queue or repeat the song.
+                if !d.deck.interrupted { return false }
+                // Retain the saved position if the transport reset to zero.
+                d.deck.interrupted = false
+                d.status = "Paused"
+                return true
+            }
             playback_action(mut d,"pause","")
         },
         4 => {

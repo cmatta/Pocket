@@ -762,11 +762,7 @@ fn run_desktop(config:Launch) -> u8
                 cover_step(mut d,mut host,width,height)
             }
             if decoder_step(mut d,mut decoder,helper) { scene.invalidate() }
-            if stream_watch.stalled(d.playback.resource.job,d.deck.elapsed,
-                d.playback.media.loading != 0 || d.playback.media.playing != 0,clock.elapsed_ms()) {
-                d.playback.resource.failed = true
-            }
-            if playback_step(mut d) { scene.invalidate() }
+            if plex_playback_step(mut d,mut stream_watch,clock.elapsed_ms()) { scene.invalidate() }
         }
         if background_step(mut d,mut background,mut link,mut prep_job,mut device_job,helper,clock.elapsed_ms(),home) {
             scene.invalidate()

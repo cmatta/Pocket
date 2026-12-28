@@ -87,6 +87,7 @@ fn pocket.resource_reply(line:str,job:u64) -> ResourceReply
 fn pocket.resource_pump(mut s:ResourceSession,mut pending:Vec<Outgoing>) -> bool needs { AssetLoader }
 fn pocket.playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio,AssetLoader }
 fn pocket.playback_step(mut d: Desktop) -> bool needs { DeckAudio,AssetLoader,std.sys.Fs }
+fn pocket.plex_playback_step(mut d:Desktop,mut watch:ResourceWatch,now:u64) -> bool needs { DeckAudio,AssetLoader,std.sys.Fs }
 fn pocket.now_action(mut d:Desktop,request:u64,command:u64,position:u64) -> bool
 fn pocket.now_input(mut d:Desktop,s:NowSnapshot) -> bool needs { NowPlaying }
 fn pocket.now_publish(d:Desktop,mut s:NowSnapshot) needs { NowPlaying }
