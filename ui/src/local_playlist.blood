@@ -38,7 +38,7 @@ fn open_local_playlist(mut d:Desktop,arg:str) {
     d.remote.history = []
     d.remote.offsets = [0]
     d.remote.failed = []
-    d.drawer.open = false
+    if d.drawer.lists { d.drawer.open = false }
     d.drawer.drag = .None
     d.selected = ""
     d.status = ""

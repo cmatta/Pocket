@@ -38,7 +38,7 @@ fn picker_opens_right(d:Desktop,inner_width:f32) -> bool {
 }
 
 priv fn picker_layout(d:Desktop,width:f32,height:f32) -> PickerLayout {
-    let inner_width = (width-205.0).max(220.0)
+    let inner_width = browser_width(d,width)
     let inner_height = (height-130.0-transfer_height(d)).max(100.0)
     let parent_x = 205.0+song_menu_left(d,inner_width)
     let right = picker_opens_right(d,inner_width)

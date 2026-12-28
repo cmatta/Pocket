@@ -1,5 +1,49 @@
 namespace pocket
 
+test "queue reflows the song controls and leaves them usable throughout the slide" {
+    for width in [900.0f32,1120.0f32,1380.0f32] {
+        let d = preview_state()
+        preview_action(mut d,"section","Songs")
+        d.core.queue = [0,1,2]
+        d.drawer.open = true
+        let w = ui.Scene.open<UiMsg>(4096,width,560.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        for slide in [0.0f32,0.5f32,1.0f32] {
+            d.drawer.slide = slide
+            let edge = width-344.0*slide
+            assert browser_width(d,width) == edge-205.0
+            w.invalidate()
+            let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+            let x = edge-49.0
+            let y = 54.0+library_geometry(d.model,edge-205.0).top+25.0
+            w.input_with(mut d,.Down { x,y },desktop_draw,route_desktop)
+            w.input_with(mut d,.Up { x,y },desktop_draw,route_desktop)
+            assert d.menu == .Some(0) && d.drawer.open
+            desktop_action(mut d,"dismiss","")
+            assert !playlist_pointer(mut d,"context",edge+10.0,y,width,560.0)
+            assert d.core.queue == [0,1,2]
+        }
+        w.invalidate()
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        w.input_with(mut d,.Down { x:width-36.0,y:28.0 },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:width-36.0,y:28.0 },desktop_draw,route_desktop)
+        assert !d.drawer.open && d.menu.is_none()
+    }
+}
+
+test "opening a sidebar playlist keeps the playing queue alongside it" {
+    let d = preview_state()
+    d.session.live = true
+    d.core.queue = [1,0,1]
+    d.core.local_lists = [Playlist { title:"Walk",art:"",ids:[d.core.lib.tracks[0].id.clone()] }]
+    desktop_action(mut d,"queue","")
+    d.drawer.slide = 1.0
+    desktop_action(mut d,"localPlaylist","0")
+    assert d.model.header.title == "Walk" && d.drawer.open && !d.drawer.lists
+    assert d.core.queue == [1,0,1] && browser_width(d,1120.0) == 571.0
+}
+
 test "starting an album partway queues only the remaining tracks including across pages" {
     let d = remote_fixture()
     d.session.live = true

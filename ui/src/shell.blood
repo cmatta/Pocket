@@ -116,8 +116,6 @@ fn preview_action(mut d: Desktop, action: str, arg: str) {
 fn desktop_draw(d: Desktop, mut v: ui.View<UiMsg>) {
     v.stack("desktop",ui.Box { h:.Fill }) { mut v =>
         draw_library_window(d,mut v)
-        if d.drawer.slide > 0.0 && !d.session.closing && !d.signin.active &&
-            (!d.pod.active || d.pod.page == "Library") { draw_queue(d,mut v) }
         if account_open(d) && !d.session.closing { draw_account(d,mut v) }
         if !d.session.closing && !d.signin.active {
             if d.picker.open {
@@ -158,13 +156,13 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
     }
     if !d.local_menu.title.is_empty() { v.key(.Escape,ui.Mods {},.Action("localDismiss","")) }
     else if d.picker.open { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
-    else if d.drawer.open { v.key(.Escape,ui.Mods {},.Action("queueBack","")) }
     else if d.menu.is_some() { v.key(.Escape,ui.Mods {},.Action("dismiss","")) }
     else if !d.signin.active {
-        if !d.find.query.is_empty() {
-            v.key(.Escape,ui.Mods {},.Action("find",""))
+        if d.drawer.open { v.key(.Escape,ui.Mods {},.Action("queueBack","")) }
+        else if !d.find.query.is_empty() { v.key(.Escape,ui.Mods {},.Action("find","")) }
+        if !d.find.query.is_empty() || d.model.detail {
             v.key(.Char { ch:91 },ui.Mods { cmd:true },.Action("back",""))
-        } else if d.model.detail { v.key(.Char { ch:91 },ui.Mods { cmd:true },.Action("back","")) }
+        }
         if d.session.live || d.pod.active {
             v.key(.Right,ui.Mods { cmd:true },.Action("next",""))
             v.key(.Left,ui.Mods { cmd:true },.Action("previous",""))
@@ -246,70 +244,96 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
         if d.pod.active && d.pod.page != "Library" {
             ipod_view(d,mut v,width,height+130.0)
         } else {
-        v.col("main",ui.Box { h:.Fill }) { mut v =>
-            v.row("toolbar",ui.Box { h:.Fixed(54.0),gap:12.0,align:.Center }.with_pad_xy(24.0,8.0)) { mut v =>
-                if showing_results(d.find) {
-                    canvas_label(mut v,"results","Search Results",width-144.0,36.0,24.0,ui.FACE_BOLD,0x202024)
-                    v.button_box("done","Done",.Fixed(84.0),.Fixed(32.0),idle,.Action("find",""))
-                } else {
-                if search_back(d) && d.song_origins.is_empty() {
-                    canvas_button(mut v,"results","Back to Results",.Action("findBack",""),148.0,32.0)
-                } else if d.model.detail {
-                    canvas_button(mut v,"back","Back to ${d.model.back}",.Action("back",""),148.0,32.0)
-                }
-                v.row("searchBar",ui.Box { w:.Fixed(290.0),h:.Fixed(34.0),style:field,align:.Center,gap:6.0 }) { mut v =>
-                    v.system_symbol("icon","magnifyingglass",16.0,13.0,1u8,.Color { color:muted })
-                    let input = v.style(base.with_bg(ui.Color.clear()))
-                    let query = d.session.query ?? d.place.query
-                    let prompt = if d.place.section == "On My Mac" { "Search Playlist" } else { "Search ${d.place.section}" }
-                    v.field("search",prompt,query,ui.FieldSpec { h:.Fixed(22.0),style:input },
-                        |move q| .Action("search",move q))
-                    if !query.is_empty() {
-                        v.stack("clearSearch",ui.Box { w:.Fixed(22.0),h:.Fixed(22.0) }) { mut v =>
-                            v.system_symbol("icon","xmark.circle.fill",22.0,15.0,1u8,.Color { color:muted })
-                            let hit = v.style(ui.Style { radius:11.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
-                                hover_bg:.Some(ui.Color.from_rgb(0x25252b,0.08)) })
-                            v.button_box("clear","Clear search",.Fill,.Fill,hit,.Action("search",""))
-                        }
+            let panel = queue_width(d)
+            let browser = browser_width(d,v.width())
+            v.col("main",ui.Box { h:.Fill }) { mut v =>
+                v.row("panes",ui.Box { h:.Fixed(height+54.0) }) { mut v =>
+                    let clip = v.style(ui.Style { clip_children:true })
+                    v.col("browser",ui.Box { w:.Fixed(browser),h:.Fill,style:clip }) { mut v =>
+                        draw_toolbar(d,mut v,browser,base,muted,idle,active,field)
+                        draw_browser(d,mut v,browser,height)
                     }
+                    if panel > 0.0 { draw_queue(d,mut v,panel,height+54.0) }
                 }
-                if d.pod.active {
-                    canvas_label(mut v,"mode",if d.pod.writable { "Select for removal" } else { "Read only" },
-                        155.0,28.0,13.0,ui.FACE_MEDIUM,0x68686f)
-                    if d.pod.comparing && d.place.section == "Songs" {
-                        v.button_box("filter",if d.pod.unmatched { "Show All Songs" } else { "No Plex Match" },
-                            .Fixed(145.0),.Fixed(32.0),if d.pod.unmatched { active } else { idle },.Action("podFilter",""))
-                    }
-                } else if d.session.live && d.core.section != "Collection" && d.core.section != "On My Mac" {
-                    deck_button(mut v,"refresh","Refresh from Plex","arrow.clockwise",15.0,
-                        if d.remote.members == 0 && d.remote.play_job == 0 { .Normal } else { .Disabled })
-                }
-                }
+                if d.transfer.total > 0 { library_transfer(mut v,d,width,album_notes(d,browser)) }
+                draw_deck(d.deck,mut v,width,if d.session.message.is_empty() { d.status } else { d.session.message },
+                    d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,d.playback.media.request,
+                    if d.drawer.open { .Selected } else { .Normal })
             }
-            let notes = album_notes(d,width)
-            v.stack("content",ui.Box { h:.Fixed(height) }) { mut v =>
-                if d.signin.active && !account_open(d) { draw_signin(d,mut v,width,height) }
-                else if showing_results(d.find) {
-                    draw_search(d,mut v,width,height)
-                    if d.menu is .Some(i) && i < d.find.songs.len() { song_options(d,mut v,i,width,height) }
-                }
-                else {
-                    let highlight = if d.picker.dragging { "${d.picker.source}" }
-                        else if d.menu is .Some(row) { "$row" } else { d.selected.clone() }
-                    draw_with_covers(d.model,mut v,d.place.y,highlight,width,height,d.covers,notes,
-                        playlist_duplicate_offered(d),d.session.live && !d.pod.active,
-                        if d.picker.reorder_title.is_empty() { .None } else { .Some(d.picker.source) })
-                    draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
-                    if d.menu is .Some(i) {
-                        if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
-                    }
-                }
-            }
-            if d.transfer.total > 0 { library_transfer(mut v,d,width,notes) }
-            draw_deck(d.deck,mut v,width,if d.session.message.is_empty() { d.status } else { d.session.message },
-                d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,d.playback.media.request,
-                if d.drawer.open { .Selected } else { .Normal })
         }
+    }
+}
+
+fn draw_toolbar(d:Desktop,mut v:ui.View<UiMsg>,width:f32,base:ui.Style,
+                muted:ui.Color,idle:ui.StyleId,active:ui.StyleId,field:ui.StyleId) {
+    let results = search_back(d) && d.song_origins.is_empty()
+    let back = results || d.model.detail
+    let filter = d.pod.active && d.pod.comparing && d.place.section == "Songs"
+    let refresh = !d.pod.active && d.session.live && d.core.section != "Collection" && d.core.section != "On My Mac"
+    let room = width-48.0-(if refresh { 52.0f32 } else if filter { 157.0f32 } else { 0.0f32 })
+    let label = if results { "Back to Results" } else { "Back to ${d.model.back}" }
+    let back_width = if room < 340.0 { 40.0f32 }
+        else { (label.len().to_f32()*7.0+44.0).max(148.0).min(280.0).min(room-182.0) }
+    let remaining = room-if back { back_width+12.0 } else { 0.0f32 }
+    let mode = d.pod.active && remaining >= 340.0
+    let search_width = (remaining-if mode { 167.0f32 } else { 0.0f32 }).min(290.0)
+    v.row("toolbar",ui.Box { h:.Fixed(54.0),gap:12.0,align:.Center }.with_pad_xy(24.0,8.0)) { mut v =>
+        if showing_results(d.find) {
+            canvas_label(mut v,"results","Search Results",width-144.0,36.0,24.0,ui.FACE_BOLD,0x202024)
+            v.button_box("done","Done",.Fixed(84.0),.Fixed(32.0),idle,.Action("find",""))
+        } else {
+            if back {
+                let action = if results { "findBack" } else { "back" }
+                canvas_button(mut v,"back",label,.Action(move action,""),back_width,32.0)
+            }
+            v.row("searchBar",ui.Box { w:.Fixed(search_width),h:.Fixed(34.0),style:field,align:.Center,gap:6.0 }) { mut v =>
+                v.system_symbol("icon","magnifyingglass",16.0,13.0,1u8,.Color { color:muted })
+                let input = v.style(base.with_bg(ui.Color.clear()))
+                let query = d.session.query ?? d.place.query
+                let prompt = if d.place.section == "On My Mac" { "Search Playlist" } else { "Search ${d.place.section}" }
+                v.field("search",prompt,query,ui.FieldSpec { h:.Fixed(22.0),style:input },
+                    |move q| .Action("search",move q))
+                if !query.is_empty() {
+                    v.stack("clearSearch",ui.Box { w:.Fixed(22.0),h:.Fixed(22.0) }) { mut v =>
+                        v.system_symbol("icon","xmark.circle.fill",22.0,15.0,1u8,.Color { color:muted })
+                        let hit = v.style(ui.Style { radius:11.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                            hover_bg:.Some(ui.Color.from_rgb(0x25252b,0.08)) })
+                        v.button_box("clear","Clear search",.Fill,.Fill,hit,.Action("search",""))
+                    }
+                }
+            }
+            if mode {
+                canvas_label(mut v,"mode",if d.pod.writable { "Select for removal" } else { "Read only" },
+                    155.0,28.0,13.0,ui.FACE_MEDIUM,0x68686f)
+            }
+            if filter {
+                v.button_box("filter",if d.pod.unmatched { "Show All Songs" } else { "No Plex Match" },
+                    .Fixed(145.0),.Fixed(32.0),if d.pod.unmatched { active } else { idle },.Action("podFilter",""))
+            } else if refresh {
+                deck_button(mut v,"refresh","Refresh from Plex","arrow.clockwise",15.0,
+                    if d.remote.members == 0 && d.remote.play_job == 0 { .Normal } else { .Disabled })
+            }
+        }
+    }
+}
+
+fn draw_browser(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
+    let notes = album_notes(d,width)
+    v.stack("content",ui.Box { h:.Fixed(height) }) { mut v =>
+        if d.signin.active && !account_open(d) { draw_signin(d,mut v,width,height) }
+        else if showing_results(d.find) {
+            draw_search(d,mut v,width,height)
+            if d.menu is .Some(i) && i < d.find.songs.len() { song_options(d,mut v,i,width,height) }
+        } else {
+            let highlight = if d.picker.dragging { "${d.picker.source}" }
+                else if d.menu is .Some(row) { "$row" } else { d.selected.clone() }
+            draw_with_covers(d.model,mut v,d.place.y,highlight,width,height,d.covers,notes,
+                playlist_duplicate_offered(d),d.session.live && !d.pod.active,
+                if d.picker.reorder_title.is_empty() { .None } else { .Some(d.picker.source) })
+            draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
+            if d.menu is .Some(i) {
+                if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
+            }
         }
     }
 }
@@ -342,7 +366,6 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
     if action == "localPlaylist" { open_local_playlist(mut d,arg); return }
     if action == "playlistSync" { playlist_sync_toggle(mut d); return }
     if action == "demo" && !d.copy_status.is_empty() { return }
-    if action == "more" || action == "info" { d.drawer.open = false }
     if action.starts_with("queue") {
         if !d.signin.active { queue_action(mut d,action,arg) }
         return
@@ -713,7 +736,7 @@ fn run_desktop(config:Launch) -> u8
                 if adding && !pod_copying(d.pod) { pod_collection(mut d.pod,previous) }
             }
             if !d.pod.busy && d.pod.page == "Library" {
-                let width = (scene.slab.v.vw-205.0).max(695.0)
+                let width = browser_width(d,scene.slab.v.vw)
                 let height = (scene.slab.v.vh-130.0).max(430.0)
                 if d.session.viewport_dirty || cover_ready(d.covers) || last_width != width || last_height != height {
                     last_width = width
@@ -765,7 +788,7 @@ fn run_desktop(config:Launch) -> u8
                     scene.invalidate()
                 }
             }
-            let width = (scene.slab.v.vw-205.0).max(695.0)
+            let width = browser_width(d,scene.slab.v.vw)
             let height = (scene.slab.v.vh-130.0).max(430.0)-transfer_height(d)
             let ready = cover_ready(d.covers)
             if ready { scene.invalidate() }

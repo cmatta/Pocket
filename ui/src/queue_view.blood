@@ -275,14 +275,25 @@ priv fn queue_body(d:Desktop,mut v:ui.View<UiMsg>,h:f32) {
     }
 }
 
-fn draw_queue(d:Desktop,mut v:ui.View<UiMsg>) {
-    let h = v.height()-76.0-transfer_height(d)
+const QUEUE_WIDTH:f32 = 344.0
+
+// Reserve exactly the visible part of the sliding panel. Geometry for
+// drawing, paging, context clicks and playlist drags must agree mid-slide.
+fn queue_width(d:Desktop) -> f32 {
+    if d.session.closing || d.signin.active || (d.pod.active && d.pod.page != "Library") { return 0.0 }
     let t = d.drawer.slide
-    let left = v.width()-344.0*t*t*(3.0-2.0*t)
+    QUEUE_WIDTH*t*t*(3.0-2.0*t)
+}
+
+fn browser_width(d:Desktop,window:f32) -> f32 {
+    (window-205.0-queue_width(d)).max(220.0)
+}
+
+fn draw_queue(d:Desktop,mut v:ui.View<UiMsg>,width:f32,h:f32) {
     let clip = v.style(ui.Style { clip_children:true })
     let panel = v.style(ui.Style { bg:.Some(canvas_rgb(0xffffff)),border_w:1.0,border:.Some(canvas_rgb(0xe2e2e7)) })
-    v.row("queuePanel",ui.Box { h:.Fixed(h),style:clip,pad:ui.Insets { left } }) { mut v =>
-        v.stack("surface",ui.Box { w:.Fixed(344.0),h:.Fill,style:panel }) { mut v =>
+    v.row("queuePanel",ui.Box { w:.Fixed(width),h:.Fixed(h),style:clip }) { mut v =>
+        v.stack("surface",ui.Box { w:.Fixed(QUEUE_WIDTH),h:.Fill,style:panel }) { mut v =>
             let blocker = v.style(ui.Style { bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear()) })
             v.button_box("background","Queue",.Fill,.Fill,blocker,.Action("queueBackground",""))
             v.col("contents",ui.Box { h:.Fill,pad:ui.Insets.xy(16.0,0.0) }) { mut v =>

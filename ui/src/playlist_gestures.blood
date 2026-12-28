@@ -109,7 +109,7 @@ fn playlist_drag(mut d:Desktop,i:u64,ev:ui.DragEvent,width:f32,height:f32) {
 // A short dwell keeps the first and last visible destinations easy to drop on.
 fn playlist_drag_tick(mut d:Desktop,width:f32,height:f32,now:u64) -> bool {
     if !d.picker.dragging { return false }
-    let reorder = !d.picker.reorder_title.is_empty() && d.picker.x > 254.0
+    let reorder = !d.picker.reorder_title.is_empty() && d.picker.x > 254.0 && d.picker.x < width-queue_width(d)
     let bottom = height-76.0-transfer_height(d)
     let edge = if !reorder { playlist_edge(d,width,height) }
         else if d.picker.y >= 54.0 && d.picker.y < 82.0 { -2.0f32 }
@@ -123,7 +123,7 @@ fn playlist_drag_tick(mut d:Desktop,width:f32,height:f32,now:u64) -> bool {
     let delta = std.num.min(50u64,now-d.picker.last).to_f32()*0.32
     d.picker.last = now
     if reorder {
-        let limit = library_max_scroll(d.model,width-205.0,bottom-54.0)
+        let limit = library_max_scroll(d.model,browser_width(d,width),bottom-54.0)
         let y = (d.place.y.min(limit)+edge*delta*0.5).max(0.0).min(limit)
         if y == d.place.y { return false }
         d.place.y = y
@@ -156,11 +156,10 @@ fn playlist_pointer(mut d:Desktop,kind:str,x:f32,y:f32,width:f32,height:f32) -> 
         return true
     }
     if local_menu_open(mut d,x,y,width,height) { return true }
-    let w = width-205.0
+    let w = browser_width(d,width)
     let h = height-130.0-transfer_height(d)
     let pos = y-54.0
-    if x < 229.0 || x >= width-24.0 || pos < 0.0 || pos >= h ||
-        (d.drawer.slide > 0.0 && x >= width-344.0) { return false }
+    if x < 229.0 || x >= width-queue_width(d)-24.0 || pos < 0.0 || pos >= h { return false }
     let row = std.u64.MAX
     if showing_results(d.find) {
         let layout = search_layout(d,w)
@@ -187,7 +186,7 @@ fn playlist_pointer(mut d:Desktop,kind:str,x:f32,y:f32,width:f32,height:f32) -> 
 fn draw_local_insertion(d:Desktop,mut v:ui.View<UiMsg>) {
     let .Some(boundary) = d.picker.insertion else { return }
     if d.model.rows.is_empty() || boundary < d.model.rows[0].index { return }
-    let w = v.width()-205.0
+    let w = browser_width(d,v.width())
     let h = v.height()-130.0-transfer_height(d)
     let g = library_geometry(d.model,w)
     let y = 54.0+g.top+(boundary-d.model.rows[0].index).to_f32()*g.stride-
