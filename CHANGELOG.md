@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.8
+
+- Avoid unnecessary file cleanup and memory use when skipping quickly through songs on an iPod.
+
 ## 0.5.0-beta.7
 
 - Reduce memory use during long Plex listening sessions by releasing temporary audio buffers as soon as the player has received them.

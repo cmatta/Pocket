@@ -81,12 +81,16 @@ fn retire_audio(mut d: Desktop) {
     // Only download jobs write files. Late resource replies must never
     // discard a local fallback that shares this media generation.
     let resource = d.playback.resource.job != 0
-    if d.playback.job != 0 {
+    // pod_step starts just the latest selection after processing input.
+    // Earlier selections from the same burst have no file or future reply.
+    let unstarted = d.pod.active && d.playback.job != 0 &&
+        (!(d.pod.running is .Audio) || d.pod.request != d.playback.job)
+    if !unstarted && d.playback.job != 0 {
         let id = d.playback.job
         if !resource { d.playback.cancelled.insert(id,d.playback.path.clone()) }
         cancel(mut d,id)
     }
-    if !resource && !d.playback.path.is_empty() { d.playback.discard.push(d.playback.path.clone()) }
+    if !unstarted && !resource && !d.playback.path.is_empty() { d.playback.discard.push(d.playback.path.clone()) }
     d.playback.source = .Original
     d.playback.resource.retire()
     d.playback.media = Playback { request:d.playback.media.request+1,loading:0,playing:0 }

@@ -109,6 +109,34 @@ test "a rejected resource falls back once and a failed listen ends the attempt" 
     }
 }
 
+test "rapid iPod skips only await the read that actually started" {
+    provide { std.sys.MemFs,DeckAudio,AssetLoader } {
+        let d = preview_state()
+        d.scratch = "/"
+        d.pod.active = true
+        d.core.lib.tracks[0].id = "22"
+        d.core.repeat = "all"
+        play_indices(mut d,[0,0],"play",0)
+        let first = d.playback.job
+        let path = d.playback.path.clone()
+        d.pod.running = .Audio
+        d.pod.request = first
+        for _ in 0..128 { playback_action(mut d,"next","") }
+        assert d.playback.cancelled.len() == 1 && d.playback.discard.len() == 1
+        assert d.session.pending.is_empty() && d.core.position == 0
+        let current = d.playback.job
+        assert current != first && playback_step(mut d)
+        std.sys.Fs.write_atomic(path,"late device copy")?
+        assert playback_reply(mut d,first,"")
+        let _ = playback_step(mut d)
+        assert !std.sys.Fs.exists(path)? && d.playback.cancelled.is_empty()
+        assert d.playback.job == current && d.playback.track.is_some()
+        d.pod.running = .Idle
+        playback_action(mut d,"stop","")
+        assert d.playback.cancelled.is_empty() && d.playback.discard.is_empty()
+    }
+}
+
 test "a late cancelled listen only cleans its own scratch file" {
     provide { std.sys.MemFs,DeckAudio,AssetLoader } {
         let d = preview_state()
