@@ -1,5 +1,11 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.15
+
+- Browse Plex and local playlists together in Playlists. On My Mac now opens local playlists in the main window.
+- Right-click a Plex album to play it, shuffle it, play it next, add it to a playlist, get info or show it in the library.
+- Center the Back button text and distinguish Pocket’s volume from AirPlay speaker controls.
+
 ## 0.5.0-beta.14
 
 - Plex audio now downloads in the background while Pocket plays it. Resizing the window no longer holds up audio requests, and seeking back can reuse downloaded audio.

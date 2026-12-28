@@ -143,7 +143,9 @@ The AirPlay button beside Queue opens the system picker for the desktop
 player. Pocket uses one AVPlayer for Plex ranges, iPod copies and converted
 files. macOS supplies the device list and its icons. Use the slider at the
 right of the player to adjust Pocket’s volume, or click the speaker to mute
-and unmute. The receiving device may have a separate volume control.
+and unmute. For speaker volume, open **AirPlay** and use the controls macOS
+provides for the receiver, or use the receiver’s own controls. The system
+picker does not expose individual speaker volumes or a speaker count to Pocket.
 See [AirPlay verification](../docs/airplay.md) for receiver checks
 that require a physical speaker.
 
@@ -161,6 +163,11 @@ cancels pending conversion. The original on Plex stays untouched. See the
 
 Click the player artwork to open the current album without interrupting
 playback. Click the artist name on an album to browse that artist’s records.
+Right-click an album in Plex, including in search results or on the album
+cover in its detail view. Choose **Play**, **Shuffle**, **Play Next**,
+**Get Info**, **Show Album in Library** or **Add to Playlist**. Local lists
+skip songs already present. Plex adds one song at a time; if an addition
+fails, check the playlist before trying again.
 The list button beside AirPlay opens **Queue** alongside the library.
 Play an album to queue
 the whole record, or start on any song for the rest of the album. Use **Play
@@ -185,12 +192,12 @@ You can also drag a song from an album, search results, or a song list to the
 playlist panel on the left. Release over a highlighted destination to add it.
 Hold near the top or bottom to scroll, or press Escape to cancel.
 
-- **Playlists** lists playlists on Plex. Saving to Plex creates a new playlist;
-  it never replaces a server playlist. If a request times out, check Plex
+- **Playlists** shows Plex and local playlists together, labeled by source.
+  Saving a new playlist to Plex never replaces a server playlist. If a request times out, check Plex
   before submitting again. Pocket doesn't automatically repeat the write.
   Open a playlist and choose **Duplicate on My Mac** to review a local copy
   of its available songs without changing playback.
-- **On My Mac** lists local playlists. Click a name to browse its songs in the
+- **On My Mac** shows only local playlists in the main view. Click a name to browse its songs in the
   main window without changing playback or the queue. Choose **Play**, **Shuffle**,
   or double-click a song to start playback. Clear the playlist search and
   drag a song up or down to reorder it. The dark line shows where it will land.
