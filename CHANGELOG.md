@@ -1,5 +1,10 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.16
+
+- Open Playlists to see Plex and On My Mac in separate sections. Expand the sidebar arrow to browse either source on its own.
+- Show the AirPlay icon without a text label underneath.
+
 ## 0.5.0-beta.15
 
 - Browse Plex and local playlists together in Playlists. On My Mac now opens local playlists in the main window.
