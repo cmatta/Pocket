@@ -2,7 +2,41 @@
 
 AVPlayer *PocketPlayer(void);
 
+// Blood's transparent, full-size title bar passes clicks through to Metal.
+// Keep the empty top of the sidebar in AppKit's input path.
+@interface PocketTitleBar : NSView
+@property NSRect beforeFill;
+@end
+
+@implementation PocketTitleBar
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+
+- (void)mouseDown:(NSEvent *)event {
+    if (event.clickCount != 2) {
+        [self.window performWindowDragWithEvent:event];
+        return;
+    }
+    NSString *action = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+    if ([action isEqualToString:@"Fill"]) {
+        NSWindow *window = self.window;
+        NSScreen *screen = window.screen;
+        if (!screen || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
+        NSRect target = screen.visibleFrame;
+        if (NSEqualRects(window.frame, target)) {
+            if (NSIsEmptyRect(self.beforeFill)) return;
+            target = [window constrainFrameRect:self.beforeFill toScreen:screen];
+            self.beforeFill = NSZeroRect;
+        } else {
+            self.beforeFill = window.frame;
+        }
+        [window setFrame:target display:YES];
+    } else if ([action isEqualToString:@"Minimize"]) [self.window performMiniaturize:self];
+    else if (![action isEqualToString:@"None"]) [self.window performZoom:self];
+}
+@end
+
 // One desktop window, updated on the AppKit main thread.
+static PocketTitleBar *titleBar;
 static AVRoutePickerView *picker;
 static id resizeObserver;
 
@@ -19,6 +53,8 @@ static void layoutPicker(NSView *root) {
 }
 
 void pocket_airplay_uninstall(void) {
+    [titleBar removeFromSuperview];
+    titleBar = nil;
     if (resizeObserver) [NSNotificationCenter.defaultCenter removeObserver:resizeObserver];
     resizeObserver = nil;
     [picker removeFromSuperview];
@@ -27,27 +63,27 @@ void pocket_airplay_uninstall(void) {
 }
 
 void pocket_airplay_update(int32_t visible) {
-    if (picker) {
-        AVPlayer *current = PocketPlayer();
-        if (picker.player != current) picker.player = current;
+    if (!titleBar.window) {
+        pocket_airplay_uninstall();
+        // The first present can precede assignment of the main/key window.
+        for (NSWindow *window in NSApp.windows) {
+            if (![window.title isEqualToString:@"Pocket"]) continue;
+            NSView *root = window.contentView;
+            if (!root) continue;
+            NSButton *zoom = [window standardWindowButton:NSWindowZoomButton];
+            CGFloat x = NSMaxX([root convertRect:zoom.bounds fromView:zoom]);
+            // The sidebar ends at 205; Back to Plex starts 36 pt down.
+            NSRect frame = NSMakeRect(x, NSMaxY(root.bounds) - 32, MAX(0, 205 - x), 32);
+            titleBar = [[PocketTitleBar alloc] initWithFrame:frame];
+            titleBar.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
+            [root addSubview:titleBar positioned:NSWindowAbove relativeTo:nil];
+            break;
+        }
     }
-    if (!visible) {
-        if (!picker.hidden) picker.hidden = YES;
-        return;
-    }
-    if (picker.window) {
-        if (picker.hidden) picker.hidden = NO;
-        return;
-    }
-    if (picker) pocket_airplay_uninstall();
-
-    // The first present can precede assignment of the main/key window.
-    for (NSWindow *window in NSApp.windows) {
-        if (![window.title isEqualToString:@"Pocket"]) continue;
-        NSView *root = window.contentView;
-        if (!root) continue;
+    NSView *root = titleBar.superview;
+    if (!root) return;
+    if (visible && !picker) {
         picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 40, 40)];
-        picker.player = PocketPlayer();
         picker.routePickerButtonBordered = NO;
         // AVKit supplies a localized accessibility label and the button action.
         picker.toolTip = @"AirPlay";
@@ -59,6 +95,10 @@ void pocket_airplay_update(int32_t visible) {
         resizeObserver = [NSNotificationCenter.defaultCenter
             addObserverForName:NSViewFrameDidChangeNotification object:root queue:nil
             usingBlock:^(NSNotification *note) { layoutPicker(note.object); }];
-        return;
+    }
+    if (picker) {
+        AVPlayer *current = PocketPlayer();
+        if (picker.player != current) picker.player = current;
+        if (picker.hidden != !visible) picker.hidden = !visible;
     }
 }
