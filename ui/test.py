@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory() as folder:
     manifest.write_text(caps.replace("caps: [", "caps: [.Stdio, "))
     shell = package / "src/shell.blood"
     source = shell.read_text()
-    assert source.count("AssetLoader, NowPlaying,") == 2
+    assert source.count("AssetLoader, NowPlaying,") == 3
     source = source.replace("AssetLoader, NowPlaying,", "AssetLoader, NowPlaying, TestRemote,")
     if os.environ.get("POCKET_VISIBLE_TESTS") != "1":
         # Keep the normal event loop and mock devices, without activating a window.
@@ -122,13 +122,16 @@ with tempfile.TemporaryDirectory() as folder:
         source = source.replace(mode, ".Headless {}")
         # Dispatch AVFoundation events normally handled by the AppKit loop.
         (package / "src/deck_loop_tests.blood").rename(package / "src/deck_loop.blood")
-        source = source.replace("ResizeCallback, AirPlay }", "ResizeCallback, AirPlay, DeckTestLoop }")
+        source = source.replace("ResizeCallback, AirPlay", "ResizeCallback, AirPlay, DeckTestLoop")
+    assert source.count("needs { ui.WindowHost, std.sys.Process,") == 2
+    source = source.replace("needs { ui.WindowHost, std.sys.Process,",
+                            "needs { std.sys.Env, std.sys.Stdio, ui.WindowHost, std.sys.Process,")
+    if os.environ.get("POCKET_VISIBLE_TESTS") != "1":
         source = source.replace("let quit = false", """DeckTestLoop.run_until(
             DeckTestLoop.main_loop(DeckTestLoop.loops()),DeckTestLoop.after(DeckTestLoop.dates(),0.001))
         let quit = false""")
     for before, after in (
-        ("needs { ui.WindowHost, std.sys.Process,", "needs { std.sys.Env, std.sys.Stdio, ui.WindowHost, std.sys.Process,"),
-        ("let result = 0u8", "let result = 0u8\n    let stage = 0u64"),
+        ("let audio_driver = AudioDriver {}", "let audio_driver = AudioDriver {}\n    let stage = 0u64"),
         ("if !alive {", """let pause_test = std.sys.Env.var_non_empty("PAUSE_COPY").is_some() &&
             stage == 5 && background is .Some(copy) && pod_preparing(copy.pod) &&
             copy.pod.prep.staged+2 == copy.pod.additions.len() && copy.pod.prep.ready.is_empty()
@@ -262,11 +265,12 @@ exec "$MOCK_CLI" "$command" "$MOCK_DIR/disk" "$@"
             assert legacy.read_bytes() == previous and not (tmp / "preview/state").exists()
         stage = dict(MOCK_REQUIRE_APPROVAL="1", RESTORE="1") if restore else {}
         subprocess.run([binary], env={**env, **stage}, check=True, timeout=30)
-        assert (tmp / "preview/state.loads").read_bytes() == (b"..." if restore else b".")
+        # One silent audio worker alongside the library worker, reused on repeat.
+        assert (tmp / "preview/state.loads").read_bytes() == (b"...." if restore else b"..")
         assert set(json.loads((tmp / "preview/state").read_bytes())) == {"client", "scope", "server"}
         assert not (tmp / "preview/legacy").exists()
     subprocess.run([binary], env={**env, **stage, "SILENT_RESTORE":"1"}, check=True, timeout=30)
-    assert (tmp / "preview/state.loads").read_bytes() == b"...."
+    assert (tmp / "preview/state.loads").read_bytes() == b"....."
     # Deny the range probe but allow the ordinary full-file response. A
     # mistaken fallback would start playing the synthetic FLAC.
     denied_stream = routes()

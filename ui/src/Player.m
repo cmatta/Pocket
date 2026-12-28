@@ -4,12 +4,13 @@
 
 // Main-thread adapter. The route picker keeps its binding across item changes.
 static AVPlayer *player;
-static id endObserver, failureObserver;
+static id endObserver, failureObserver, stallObserver;
 static uint64_t loadID, timelineID;
 static BOOL seeking, ended, failed;
 static float gain = 1.0f;
 static BOOL muted;
 static BOOL awaitingMix, playAfterMix;
+static BOOL stalled, playRequested;
 
 // Only fixed event labels and session-local request numbers go to Console.
 void pocket_player_event(uint64_t event, uint64_t request) {
@@ -96,6 +97,14 @@ int32_t pocket_player_state(void) {
     if (awaitingMix && item.status == AVPlayerItemStatusReadyToPlay) applyGain();
     if (seeking || item.status == AVPlayerItemStatusUnknown) return 1;
     if (ended) return 4;
+    if (stalled && playRequested) {
+        if (item.playbackBufferEmpty) return 1;
+        stalled = NO;
+        if (player.timeControlStatus == AVPlayerTimeControlStatusPaused) {
+            [player play];
+            return 1;
+        }
+    }
     switch (player.timeControlStatus) {
         case AVPlayerTimeControlStatusPlaying: return 2;
         case AVPlayerTimeControlStatusPaused: return 3;
@@ -115,10 +124,20 @@ static void resetTimeline(AVPlayerItem *item) {
     uint64_t timeline = ++timelineID;
     ended = NO;
     seeking = NO;
+    stalled = NO;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     if (endObserver) [center removeObserver:endObserver];
+    if (stallObserver) [center removeObserver:stallObserver];
+    stallObserver = nil;
     endObserver = nil;
     if (!item) return;
+    stallObserver = [center addObserverForName:AVPlayerItemPlaybackStalledNotification
+        object:item queue:nil usingBlock:^(NSNotification *note) {
+            onMain(^{
+                if (timeline == timelineID && note.object == player.currentItem &&
+                    playRequested && !player.automaticallyWaitsToMinimizeStalling) stalled = YES;
+            });
+        }];
     endObserver = [center addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
         object:item queue:nil usingBlock:^(NSNotification *note) {
             onMain(^{
@@ -129,6 +148,7 @@ static void resetTimeline(AVPlayerItem *item) {
 }
 
 void PocketPlayerLoad(AVPlayerItem *item) {
+    playRequested = NO;
     playAfterMix = NO;
     uint64_t load = ++loadID;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -152,9 +172,10 @@ void PocketPlayerLoad(AVPlayerItem *item) {
                 });
             }];
         PocketPlayer();
-        // Let AVPlayer wait for data after a seek. Disabling automatic waiting
-        // makes a cold range miss indistinguishable from an external pause.
-        player.automaticallyWaitsToMinimizeStalling = YES;
+        // AVFoundation's network predictions don't see client-supplied bytes.
+        // Only a confirmed stall permits automatic resumption after a pause.
+        AVURLAsset *asset = [item.asset isKindOfClass:AVURLAsset.class] ? (AVURLAsset *)item.asset : nil;
+        player.automaticallyWaitsToMinimizeStalling = ![asset.URL.scheme isEqual:@"pocket-audio"];
     }
     [player replaceCurrentItemWithPlayerItem:item];
     applyGain();
@@ -177,12 +198,15 @@ int32_t pocket_player_open(const uint8_t *path, size_t length) {
 }
 
 void pocket_player_play(void) {
+    playRequested = player.currentItem != nil;
     // Don't lose the first samples while the new track IDs become available.
     if (awaitingMix) playAfterMix = YES;
     else if (player.currentItem) [player play];
 }
 
 void pocket_player_pause(void) {
+    playRequested = NO;
+    stalled = NO;
     playAfterMix = NO;
     [player pause];
 }

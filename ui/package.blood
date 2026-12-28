@@ -1,5 +1,5 @@
 Package {
-    caps: [.Fs, .Process, .Env, .Clock]
+    caps: [.Fs, .Process, .Env, .Clock, .Scheduler]
     name: "pocket"
     entry: "pocket.main"
     ffi: Ffi {

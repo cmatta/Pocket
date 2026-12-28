@@ -229,6 +229,9 @@ fn send_pending(mut d:Desktop,mut link:Connection) {
                 flush_worker(mut link)
             },
             .Send(id,command) => {
+                // The audio task owns a dedicated authenticated pipe. It
+                // takes the latest selection, coalescing rapid skips.
+                if command is .Resource { .. } { continue }
                 if !send_request(mut link,id,worker_args(move command,d.scratch)) { break }
             }
         }

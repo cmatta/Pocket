@@ -4,6 +4,7 @@ namespace pocket
 struct ResourceRange { offset:u64,length:u64 }
 
 struct ResourceSession {
+    file:u64=0,
     job:u64=0,
     total:u64=0,
     failed:bool=false,

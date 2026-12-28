@@ -3,6 +3,7 @@ namespace pocket
 // AVFoundation owns the loading requests. Deliver one validated reply and
 // drain cancellation before issuing the next read on the verified pipe.
 extern service AssetLoader {
+    fn cached(key:u64,ext:[u8],total:u64) -> i32 = "pocket_file_open";
     fn open(job:u64, ext:[u8], total:u64) -> i32 = "pocket_resource_open";
     fn close() = "pocket_resource_close";
     fn kind() -> u64 = "pocket_resource_kind";
@@ -38,7 +39,8 @@ fn resource_pump(mut s:ResourceSession,mut pending:Vec<Outgoing>) -> bool needs 
     if s.take() is .Some(reply) {
         match reply {
             .Ready { ext,total } => {
-                opened = AssetLoader.open(s.job,ext,total) == 1
+                opened = if s.file != 0 { AssetLoader.cached(s.file,ext,total) == 1 }
+                    else { AssetLoader.open(s.job,ext,total) == 1 }
                 if !opened { s.failed = true }
             },
             .Bytes { seq,offset,data } => {

@@ -1,0 +1,45 @@
+namespace pocket
+
+test "preload follows queue edits only in the last three seconds of playback" {
+    let d = preview_state()
+    d.core.queue = [0,1,2]
+    d.deck.running = true
+    d.deck.total = 60000
+    d.deck.elapsed = 56999
+    assert preload_id(d).is_empty()
+    d.deck.elapsed = 57000
+    assert preload_id(d) == d.core.lib.tracks[1].id
+    d.core.queue = [0,2,1]
+    assert preload_id(d) == d.core.lib.tracks[2].id
+    d.core.repeat = "song"
+    assert preload_id(d).is_empty()
+    d.core.position = 2
+    d.core.repeat = "all"
+    assert preload_id(d) == d.core.lib.tracks[0].id
+    d.deck.running = false
+    assert preload_id(d).is_empty()
+}
+
+test "progressive notices cannot open stale items or retry a denied selection" {
+    let plans = std.sync.Channel.new<AudioPlan>(0)
+    let notices = std.sync.Channel.new<AudioNotice>(0)
+    defer std.sync.Channel.release(move plans)
+    defer std.sync.Channel.release(move notices)
+    let driver = AudioDriver {}
+    let d = preview_state()
+    d.session.live = true
+    d.scratch = "/mock"
+    d.core.lib.tracks[0].id = "duplicate"
+    play_indices(mut d,[0,0],"play",0)
+    assert !audio_sync(mut driver,mut d,plans,notices)
+    let old = driver.serial
+    playback_action(mut d,"next","")
+    let _ = notices.send(AudioNotice { serial:old,file:5,total:99,ext:"wav" })
+    assert !audio_sync(mut driver,mut d,plans,notices)
+    assert driver.serial != old && d.playback.resource.file == 0
+    let _ = notices.send(AudioNotice { serial:driver.serial,denied:true })
+    assert audio_sync(mut driver,mut d,plans,notices)
+    assert d.playback.track.is_none() && d.status == "Plex denied playback."
+    assert d.core.position == 1 && d.core.queue == [0,0]
+    for entry in d.session.pending { assert !(entry is .Send(_, .Audio { .. })) }
+}

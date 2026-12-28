@@ -10,6 +10,12 @@ uint64_t pocket_resource_offset(void);
 uint64_t pocket_resource_length(void);
 void pocket_resource_pop(void);
 int32_t pocket_resource_supply(uint64_t, uint64_t, uint64_t, const uint8_t *, size_t);
+int32_t pocket_file_begin(uint64_t, uint64_t);
+void pocket_file_end(uint64_t);
+uint64_t pocket_file_gap(uint64_t, uint64_t);
+uint64_t pocket_file_demand(uint64_t);
+int32_t pocket_file_open(uint64_t, const uint8_t *, size_t, uint64_t);
+int32_t pocket_file_put(uint64_t, uint64_t, const uint8_t *, size_t);
 
 static AVPlayerItem *loaded;
 static AVPlayer *player;
@@ -165,6 +171,55 @@ static void waitUntil(BOOL (^done)(void), uint64_t generation) {
     }
 }
 
+static void exerciseFile(void) {
+    assert(pocket_file_begin(11, sizeof wav));
+    assert(!pocket_file_begin(11, sizeof wav));
+    assert(pocket_file_begin(12, sizeof wav));
+    assert(!pocket_file_begin(13, sizeof wav));
+    assert(!pocket_file_open(11, ext, 3, sizeof wav - 1));
+    assert(pocket_file_open(11, ext, 3, sizeof wav));
+    AVAssetResourceLoader *loader = ((AVURLAsset *)loaded.asset).resourceLoader;
+    assert(loader.delegateQueue && loader.delegateQueue != dispatch_get_main_queue());
+    RangeRequest *front = [RangeRequest new], *tail = [RangeRequest new];
+    front.requestedLength = 131073;
+    tail.requestedOffset = tail.currentOffset = sizeof wav - 44;
+    tail.requestsAllDataToEndOfResource = YES;
+    dispatch_sync(loader.delegateQueue, ^{
+        assert(enqueue(loader, front) && enqueue(loader, tail));
+    });
+    assert(pocket_file_demand(11) == sizeof wav - 44);
+    assert(!pocket_file_put(11, 1, wav, 131072));
+    assert(!pocket_file_put(11, 0, wav, 131071));
+    assert(pocket_file_put(11, sizeof wav - 44, wav + sizeof wav - 44, 44));
+    assert(tail.finished && !front.finished && front.currentOffset == 0);
+    assert(pocket_file_gap(11, 0) == 0 && pocket_file_demand(11) == 0);
+    // Block this main thread until production and consumption both finish.
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        assert(pocket_file_put(11, 0, wav, 131072));
+        assert(pocket_file_put(11, 131072, wav+131072, 131072));
+        dispatch_async(loader.delegateQueue, ^{
+            assert(front.finished && !front.error && front.currentOffset == 131073);
+            dispatch_semaphore_signal(done);
+        });
+    });
+    assert(!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)));
+    assert(pocket_file_gap(11, 0) == 262144 && pocket_file_gap(12, 0) == 0);
+    RangeRequest *back = [RangeRequest new], *hole = [RangeRequest new];
+    back.requestedLength = 44;
+    hole.requestedOffset = hole.currentOffset = 300000;
+    hole.requestedLength = 50;
+    dispatch_sync(loader.delegateQueue, ^{
+        assert(enqueue(loader, back) && back.finished && !back.error);
+        assert(enqueue(loader, hole) && !hole.finished);
+    });
+    pocket_resource_close();
+    pocket_file_end(11);
+    assert(hole.error.code == NSURLErrorCancelled);
+    assert(!pocket_file_put(11, 262144, wav+262144, 131072));
+    pocket_file_end(12);
+}
+
 static void exercisePlayer(void) {
     player = [AVPlayer new];
     player.muted = YES;
@@ -192,6 +247,7 @@ static void exercisePlayer(void) {
 int main(void) {
     @autoreleasepool {
         exerciseDelegate();
+        exerciseFile();
         exercisePlayer();
     }
     return 0;

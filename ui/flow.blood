@@ -208,7 +208,7 @@ fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.E
     false
 }
 
-fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,TestRemote} {
+fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,TestRemote,AudioFile,std.sys.Clock} {
     if std.sys.Env.var_non_empty("PLAYLIST_COPY").is_some() {
         if stage == 0 {
             if !d.session.live || !d.core.loaded || d.device_name.is_empty() { return false }
@@ -398,12 +398,22 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,Te
         assert d.session.message == "Signed out of Plex." && !d.deck.playing
         return true
     } else if stage == 4 {
+        if d.playback.resource.file != 0 && d.playback.resource.total == 705644 {
+            // No UI polling or reply dispatch while the background task
+            // finishes this six-block WAV through the mock Plex broker.
+            let timer = std.time.Timer.start()
+            while AudioFile.gap(d.playback.resource.file,0) < d.playback.resource.total {
+                assert timer.elapsed_ms() < 5000
+            }
+            assert AudioFile.gap(d.playback.resource.file,0) == d.playback.resource.total
+        }
         if d.playback.media.loading != 0 || d.playback.reset { return false }
         if std.sys.Env.var_non_empty("DECODE_TEST").is_some() {
             if d.playback.source is .Original || d.deck.total == 0 { return false }
             assert d.playback.source is .Converted
         } else {
             assert d.playback.source is .Streaming
+            assert d.playback.resource.file != 0
         }
         assert d.deck.playing && d.deck.total > 0
         if d.deck.elapsed == 0 { return false }

@@ -1,0 +1,220 @@
+namespace pocket
+
+// Only the file adapter is shared. AVPlayer, the queue and user intent stay
+// on the desktop thread; the download task exclusively owns its worker pipe.
+shareable extern service AudioFile {
+    fn begin(key:u64,total:u64) -> i32 = "pocket_file_begin";
+    fn end(key:u64) = "pocket_file_end";
+    fn demand(key:u64) -> u64 = "pocket_file_demand";
+    fn gap(key:u64,start:u64) -> u64 = "pocket_file_gap";
+    fn put(key:u64,offset:u64,data:[u8]) -> i32 = "pocket_file_put";
+}
+
+struct AudioPlan { serial:u64=0, track:str="", next:str="" }
+struct AudioNotice { serial:u64, file:u64=0, total:u64=0, ext:str="", denied:bool=false, approval:bool=false }
+struct AudioDriver { serial:u64=0, job:u64=0, next:str="" }
+
+fn preload_id(d:Desktop) -> str {
+    if !d.deck.running || d.deck.total == 0 || d.deck.elapsed+3000 < d.deck.total ||
+        d.core.repeat == "song" || d.core.position >= d.core.queue.len() { return "" }
+    let slot = d.core.position+1
+    if slot == d.core.queue.len() && d.core.repeat == "all" { slot = 0 }
+    let index = d.core.queue.get(slot) ?? std.u64.MAX
+    if index >= d.core.lib.tracks.len() { return "" }
+    d.core.lib.tracks[index].id.clone()
+}
+
+fn audio_sync(mut driver:AudioDriver,mut d:Desktop,plans:std.sync.Channel<AudioPlan>,
+              notices:std.sync.Channel<AudioNotice>) -> bool {
+    let job = if d.session.live && !d.session.disconnect && !d.pod.active { d.playback.resource.job } else { 0u64 }
+    let next = if job != 0 { preload_id(d) } else { "" }
+    if driver.job != job || driver.next != next {
+        if driver.job != job { driver.serial += 1 }
+        driver.job = job
+        driver.next = next.clone()
+        let track = if job != 0 && d.playback.track is .Some(t) { t.id.clone() } else { "" }
+        let _ = plans.send(AudioPlan { serial:driver.serial,track:move track,next:move next })
+    }
+    let changed = false
+    while notices.try_recv() is .Ok(note) {
+        if job == 0 || note.serial != driver.serial || d.playback.resource.job != job { continue }
+        changed = true
+        if note.denied || note.approval {
+            d.playback.job = 0
+            retire_audio(mut d)
+            d.status = if note.approval { "Reconnect to Plex." } else { "Plex denied playback." }
+        } else if note.file == 0 {
+            d.playback.resource.failed = true
+        } else {
+            d.playback.resource.file = note.file
+            d.playback.resource.total = note.total
+            d.playback.resource.pending = .Some(.Ready { ext:note.ext.clone(),total:note.total })
+        }
+    }
+    changed
+}
+
+struct Download {
+    track:str="", stream:ResourceSession=ResourceSession {}, ext:str="",
+    prefix:u64=0, cursor:u64=0, seq:u64=0, denied:bool=false, approval:bool=false,
+    announced:bool=false, done:bool=false
+}
+
+fn Download.close(mut f:Download,mut link:Connection) needs { AudioFile } {
+    if f.stream.job != 0 {
+        if !f.done { cancel_request(mut link,f.stream.job) }
+        AudioFile.end(f.stream.job)
+    }
+    f = Download {}
+}
+
+fn Download.start(mut f:Download,mut link:Connection,id:u64,track:str) {
+    f.track = track.clone()
+    f.stream.begin(id)
+    if !send_request(mut link,id,["resource",track.clone()]) { f.stream.failed = true }
+}
+
+fn Download.accept(mut f:Download,env:Envelope,line:str) needs { AudioFile } {
+    if f.done || f.stream.failed || env.id != f.stream.job { return }
+    if !env.ok {
+        f.approval = env.needsApproval
+        f.denied = env.requestStatus == 401 || env.requestStatus == 403
+        f.stream.failed = true
+        return
+    }
+    f.stream.receive(env.id,line)
+    let .Some(reply) = f.stream.take() else { return }
+    match reply {
+        .Ready { ext,total } => {
+            if AudioFile.begin(env.id,total) != 1 { f.stream.failed = true; return }
+            f.ext = ext.clone()
+        },
+        .Bytes { offset,data,.. } => {
+            if AudioFile.put(env.id,offset,data.view_of()) != 1 { f.stream.failed = true; return }
+            if offset == f.prefix { f.prefix = AudioFile.gap(env.id,offset) }
+            f.cursor = offset+data.len()
+        },
+        .Invalid => f.stream.failed = true,
+    }
+}
+
+// AVFoundation may probe the tail for metadata, or seek across a hole.
+// Satisfy that block first, then continue forward and wrap to the first gap.
+fn Download.fill(mut f:Download,mut link:Connection,preload:bool) needs { AudioFile } {
+    let job = f.stream.job
+    let total = f.stream.total
+    if job == 0 || f.done || f.stream.failed || total == 0 { return }
+    if f.prefix == total {
+        f.done = true
+        cancel_request(mut link,job)
+        return
+    }
+    if preload && f.prefix >= 4194304 { return }
+    let wanted = AudioFile.demand(job)
+    if f.stream.active is .Some(active) {
+        if wanted >= total || wanted == active.offset { return }
+        if f.stream.drop_read(f.seq) is .Some(drop) {
+            link.outgoing.push_str(drop)
+            link.outgoing.push_str("\n")
+        }
+    }
+    let offset = if wanted < total { wanted } else { AudioFile.gap(job,f.cursor) }
+    if offset >= total { offset = f.prefix }
+    f.seq += 1
+    if f.stream.read(f.seq,offset,std.num.min(131072u64,total-offset)) is .Some(line) {
+        link.outgoing.push_str(line)
+        link.outgoing.push_str("\n")
+        flush_worker(mut link)
+    }
+}
+
+fn audio_worker(helper:str,plans:std.sync.Channel<AudioPlan>,notices:std.sync.Channel<AudioNotice>)
+    needs { std.sys.Process,std.tasks.Tasks,AudioFile } {
+    let serial = 0u64
+    let key = 0u64
+    let plan = AudioPlan {}
+    while true {
+        if plan.track.is_empty() {
+            plan = try { plans.recv()? } catch { std.sync.ChannelClosed {} => return }
+            if plan.track.is_empty() { continue }
+        }
+        let link = try { connect_worker(helper,false)? } catch {
+            std.sys.IoError { .. } => {
+                let _ = notices.send(AudioNotice { serial:plan.serial })
+                plan = AudioPlan {}
+                continue
+            }
+        }
+        let active = Download {}
+        let next = Download {}
+        serial = 0
+        let closing = false
+        while true {
+            while true {
+                match plans.try_recv() {
+                    .Ok(newer) => plan = newer.clone(),
+                    .Err(.Closed) => { closing = true; break },
+                    .Err(.Empty) => break,
+                }
+            }
+            if closing || plan.track.is_empty() { break }
+            if serial != plan.serial {
+                serial = plan.serial
+                active.close(mut link)
+                if next.track == plan.track {
+                    active = std.mem.replace(mut next,Download {})
+                } else {
+                    next.close(mut link)
+                    key += 1
+                    active.start(mut link,key,plan.track)
+                }
+            }
+            if next.track != plan.next { next.close(mut link) }
+            for line in poll_replies(mut link) {
+                let env = try { std.json.decode<Envelope>(line)? } catch {
+                    std.json.Bad { .. } => { link.disconnected = true; break }
+                }
+                if env.id == active.stream.job { active.accept(env,line) }
+                else if env.id == next.stream.job { next.accept(env,line) }
+            }
+            if link.disconnected { active.stream.failed = true }
+            if active.stream.failed {
+                let _ = notices.send(AudioNotice { serial,denied:active.denied,approval:active.approval })
+                // Let the desktop consume a denial before invalidating the
+                // file. Otherwise a cancelled AV request could start fallback.
+                while plan.serial == serial {
+                    plan = try { plans.recv()? } catch {
+                        std.sync.ChannelClosed {} => { closing = true; break }
+                    }
+                }
+                break
+            }
+            if !active.announced && active.stream.total != 0 {
+                let _ = notices.send(AudioNotice { serial,file:active.stream.job,
+                    total:active.stream.total,ext:active.ext.clone() })
+                active.announced = true
+            }
+            active.fill(mut link,false)
+            if active.done && !plan.next.is_empty() {
+                if next.track.is_empty() {
+                    key += 1
+                    next.start(mut link,key,plan.next)
+                }
+                next.fill(mut link,true)
+            }
+            if active.done && (next.track.is_empty() || next.done || next.stream.failed || next.prefix >= 4194304) {
+                plan = try { plans.recv()? } catch {
+                    std.sync.ChannelClosed {} => { closing = true; break }
+                }
+                continue
+            }
+            try { std.tasks.sleep(std.time.millis(2))? } catch {
+                std.tasks.Cancelled {} => { closing = true; break }
+            }
+        }
+        active.close(mut link)
+        next.close(mut link)
+        close_worker(move link)
+        if closing { return }
+    }
+}

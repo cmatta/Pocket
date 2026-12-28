@@ -1,5 +1,10 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.14
+
+- Plex audio now downloads in the background while Pocket plays it. Resizing the window no longer holds up audio requests, and seeking back can reuse downloaded audio.
+- When the current download is complete, Pocket can start loading the next song during the last three seconds of playback.
+
 ## 0.5.0-beta.13
 
 - Apply Pocket’s volume adjustment to the audio mix before routing it to AirPlay.

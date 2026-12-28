@@ -20,12 +20,19 @@ controls. Actual audio routing still needs a listener and a receiver.
   Blood owns queue order, repeat, shuffle, playback intent and recovery.
   Item and seek generations guard asynchronous native events.
 - The [resource loader](https://developer.apple.com/documentation/avfoundation/avassetresourceloader)
-  runs next to the desktop player. Blood sends one bounded read at a time
+  runs on a serial queue independent of AppKit. A scoped Blood task owns a
+  separate, noninteractive Plex worker. It sends one bounded read at a time
   through the existing [private worker pipes](../plex/README.md). The helper
   handles HTTPS, tokens, scoped track resolution, per-stream IDs and validator
   checks. Sequence numbers distinguish obsolete reads after a seek or skip.
   Keep credentials out of asset URLs, logs and metadata. Avoid a LAN server
   and undocumented [header options](https://developer.apple.com/forums/thread/20421).
+- The worker fills an unlinked temporary file in verified 128 KiB blocks.
+  A seek into a missing block takes priority over sequential reads. Only
+  complete blocks are available to AVFoundation, even after writing the tail
+  of a sparse file. macOS caches file pages. Once the current download is
+  complete and playback has three seconds left, the next track can preload
+  up to 4 MiB. Queue edits invalidate a mismatched preload.
 - Preserve the temporary-file fallback. Handle asynchronous item readiness
   and failures, keep files alive until detached, and discard stale events.
   Use the player timeline. Only a confirmed end advances the queue. On an

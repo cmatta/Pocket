@@ -504,7 +504,24 @@ fn prepare_quit(mut d:Desktop,home:str,deferred:bool,mut decoder:Option<std.sys.
 }
 
 fn run_desktop(config:Launch) -> u8
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AssetLoader, NowPlaying, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AssetLoader, NowPlaying, AppMenu, PlaylistInput, ResizeCallback, AirPlay, std.tasks.Tasks, AudioFile } {
+    let plans = std.sync.Channel.new<AudioPlan>(0)
+    let notices = std.sync.Channel.new<AudioNotice>(0)
+    let result = 0u8
+    let helper = config.helper.clone()
+    scope {
+        let audio = fork { audio_worker(helper,plans,notices) }
+        result = desktop_loop(config,plans,notices)
+        std.sync.Channel.close(plans)
+        let _ = std.tasks.Task.join_ok(move audio)
+    }
+    std.sync.Channel.release(move plans)
+    std.sync.Channel.release(move notices)
+    result
+}
+
+fn desktop_loop(config:Launch,plans:std.sync.Channel<AudioPlan>,notices:std.sync.Channel<AudioNotice>) -> u8
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AssetLoader, NowPlaying, AppMenu, PlaylistInput, ResizeCallback, AirPlay, AudioFile } {
     let shot = config.shot
     let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
         else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
@@ -537,6 +554,7 @@ fn run_desktop(config:Launch) -> u8
     let decoder:Option<std.sys.IoChild> = .None
     let clock = std.time.Timer.start()
     let stream_watch = ResourceWatch {}
+    let audio_driver = AudioDriver {}
     let published = NowSnapshot {}
     defer now_reset(mut published)
     let result = 0u8
@@ -575,6 +593,7 @@ fn run_desktop(config:Launch) -> u8
             d.transfer_tick = clock.elapsed_ms()
             scene.invalidate()
         }
+        if audio_sync(mut audio_driver,mut d,plans,notices) { scene.invalidate() }
         let sliding = queue_slide(mut d.drawer,clock.elapsed_ms())
         if playlist_drag_tick(mut d,scene.slab.v.vw,scene.slab.v.vh,clock.elapsed_ms()) || sliding { scene.invalidate() }
         // Both the iPod and Plex branches return here after servicing playback.
@@ -879,7 +898,7 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, AssetLoader, NowPlaying, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, AssetLoader, NowPlaying, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback, AirPlay, std.tasks.PoolTasks, AudioFile } {
         let mode = SessionKeychain.dispatch()
         if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
         let config = try { prepare_desktop(mode == -2)? } catch {
