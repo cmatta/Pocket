@@ -94,6 +94,13 @@ with tempfile.TemporaryDirectory() as folder:
     shutil.copytree(root / "ui/src", package / "src")
     adapter = package / "src/Keychain.m"
     adapter.write_text("#define POCKET_KEYCHAIN_TEST 1\n" + adapter.read_text())
+    # Exercise the full media adapter without taking over system media keys
+    # or publishing the simulated library to a real Now Playing center.
+    now = package / "src/NowPlaying.m"
+    now.rename(now.with_name("NowPlaying.inc"))
+    fake = (root / "tests/now_playing.m").read_text()
+    assert fake.count('#include "NowPlaying.m"') == 1
+    now.write_text("#define POCKET_TEST_DESKTOP 1\n" + fake.replace('"NowPlaying.m"', '"NowPlaying.inc"'))
     for source in (root / "src").glob("*.blood"):
         if not source.name.endswith("_tests.blood"):
             shutil.copy(source, package / "src")
@@ -106,6 +113,8 @@ with tempfile.TemporaryDirectory() as folder:
     manifest.write_text(caps.replace("caps: [", "caps: [.Stdio, "))
     shell = package / "src/shell.blood"
     source = shell.read_text()
+    assert source.count("AssetLoader, NowPlaying,") == 2
+    source = source.replace("AssetLoader, NowPlaying,", "AssetLoader, NowPlaying, TestRemote,")
     if os.environ.get("POCKET_VISIBLE_TESTS") != "1":
         # Keep the normal event loop and mock devices, without activating a window.
         mode = ".Standard { min_w_pt:900.0,min_h_pt:560.0 }"

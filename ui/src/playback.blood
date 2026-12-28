@@ -76,6 +76,7 @@ fn ResourceSession.retire(mut s:ResourceSession) {
 }
 
 fn retire_audio(mut d: Desktop) {
+    d.deck.clear_observation()
     if d.playback.source is .Decoding { d.playback.discard.push("${d.playback.path}.m4a") }
     // Only download jobs write files. Late resource replies must never
     // discard a local fallback that shares this media generation.
@@ -179,6 +180,7 @@ fn playback_action(mut d: Desktop, action: str, arg: str) {
     } else if action == "pause" {
         if d.playback.track.is_some() {
             d.playback.media.playing = 1 - d.playback.media.playing
+            if d.playback.media.playing == 0 { d.deck.clear_observation() }
         } else if !d.core.queue.is_empty() {
             load_current(mut d)
         } else {
@@ -194,6 +196,7 @@ fn playback_action(mut d: Desktop, action: str, arg: str) {
     } else {
         let n = try { number(arg)? } catch { std.json.Bad { .. } => return }
         if action == "seek" {
+            d.deck.clear_observation()
             d.playback.seek = .Some(n)
         } else if action == "jump" && n < d.core.queue.len() {
             d.core.position = n
@@ -246,7 +249,16 @@ fn close_deck(mut deck: Deck) needs { DeckAudio,AssetLoader } {
 fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio,AssetLoader } {
     match tick {
         .Steady => return false,
-        .Ended => playback_action(mut d,"ended",""),
+        .Ended => {
+            if d.deck.looping && d.deck.attached {
+                // A preceding interruption cleared both the deck and queue
+                // intent. Restore both only after a confirmed end.
+                d.deck.seek(0)
+                let _ = d.deck.play()
+                d.playback.media.playing = 1
+                d.status = if d.playback.source is .Streaming { "Streaming" } else { "Playing" }
+            } else { playback_action(mut d,"ended","") }
+        },
         .Interrupted => {
             d.playback.media.playing = 0
             d.status = "Playback interrupted."
@@ -365,6 +377,7 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,AssetLoader,std.sys.F
     }
     let before = d.deck.elapsed
     let total = d.deck.total
+    let running = d.deck.running
     let tick = d.deck.tick()
     if streaming && d.playback.media.loading != 0 && d.deck.total > 0 {
         d.playback.media.loading = 0
@@ -374,7 +387,8 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,AssetLoader,std.sys.F
         d.status = if !autoplay { "Paused" } else if !streaming { "Playing" }
             else if d.playback.media.loading != 0 { "Loading audio…" } else { "Streaming" }
     }
-    playback_tick(mut d,tick) || changed || total != d.deck.total || before/100 != d.deck.elapsed/100
+    playback_tick(mut d,tick) || changed || running != d.deck.running ||
+        total != d.deck.total || before/100 != d.deck.elapsed/100
 }
 
 fn stop_playback(mut d: Desktop) needs { DeckAudio,AssetLoader,std.sys.Fs } {

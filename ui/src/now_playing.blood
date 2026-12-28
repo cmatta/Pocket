@@ -1,0 +1,92 @@
+namespace pocket
+
+extern service NowPlaying {
+    fn update(generation:u64,title:[u8],artist:[u8],album:[u8],elapsed:u64,total:u64,flags:u64) = "pocket_now_update";
+    fn clear() = "pocket_now_clear";
+    fn command() -> u64 = "pocket_now_command";
+    fn position() -> u64 = "pocket_now_position";
+    fn pop() = "pocket_now_pop";
+}
+
+struct NowSnapshot {
+    request:u64=0, flags:u64=0, total:u64=0, elapsed:u64=0
+}
+
+fn now_flags(d:Desktop) -> u64 {
+    let flags = if d.deck.running { 1u64 } else { 0u64 }
+    if !d.core.queue.is_empty() {
+        flags += 2
+        if d.core.position+1 < d.core.queue.len() || d.core.repeat == "all" { flags += 4 }
+    }
+    if d.deck.total > 0 { flags += 8 }
+    flags
+}
+
+// The native adapter invalidates queued commands when the item changes.
+// Recheck the generation here as a UI action may already have advanced it.
+fn now_action(mut d:Desktop,request:u64,command:u64,position:u64) -> bool {
+    if request == 0 || request != d.playback.media.request || d.playback.track.is_none() ||
+       d.session.disconnect || d.session.closing { return false }
+    let flags = now_flags(d)
+    match command {
+        1 | 2 | 3 => {
+            let playing = d.playback.media.playing != 0
+            if (command == 1 && playing) || (command == 2 && !playing) { return false }
+            playback_action(mut d,"pause","")
+        },
+        4 => {
+            if (flags & 2) == 0 { return false }
+            playback_action(mut d,"previous","")
+        },
+        5 => {
+            if (flags & 4) == 0 { return false }
+            playback_action(mut d,"next","")
+        },
+        6 => {
+            if (flags & 8) == 0 || d.playback.reset || d.playback.media.loading != 0 { return false }
+            playback_action(mut d,"seek","${std.num.min(position,d.deck.total)}")
+        },
+        _ => return false
+    }
+    true
+}
+
+fn now_input(mut d:Desktop,s:NowSnapshot) -> bool needs { NowPlaying } {
+    let changed = false
+    let request = s.request
+    // Consume an accepted burst in order. A skip changes the target of
+    // subsequent transport commands, but a seek belongs to its original item.
+    for _ in 0..32 {
+        let command = NowPlaying.command()
+        if command == 0 { break }
+        let position = NowPlaying.position()
+        NowPlaying.pop()
+        if command == 6 && request != s.request { continue }
+        if now_action(mut d,request,command,position) {
+            changed = true
+            request = d.playback.media.request
+        }
+    }
+    changed
+}
+
+fn now_reset(mut s:NowSnapshot) needs { NowPlaying } {
+    if s.request != 0 { NowPlaying.clear(); s = NowSnapshot {} }
+}
+
+fn now_publish(d:Desktop,mut s:NowSnapshot) needs { NowPlaying } {
+    let .Some(track) = d.playback.track else { now_reset(mut s); return }
+    let request = d.playback.media.request
+    if request == 0 || d.playback.reset || d.playback.media.loading != 0 || d.session.closing {
+        now_reset(mut s)
+        return
+    }
+    let flags = now_flags(d)
+    let elapsed = d.deck.elapsed
+    let total = d.deck.total
+    // The system extrapolates normal playback between updates.
+    if request == s.request && flags == s.flags && total == s.total &&
+        elapsed >= s.elapsed && elapsed-s.elapsed < 1000 && (elapsed == s.elapsed || d.deck.running) { return }
+    NowPlaying.update(request,track.title,track.artist,track.album,elapsed,total,flags)
+    s = NowSnapshot { request,flags,total,elapsed }
+}

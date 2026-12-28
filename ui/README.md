@@ -138,6 +138,12 @@ player. Pocket uses one AVPlayer for Plex ranges, iPod copies and converted
 files. See [AirPlay verification](../docs/airplay.md) for receiver checks
 that require a physical speaker.
 
+While a track is loaded, Pocket publishes title, artist, album, elapsed
+time, duration and play state to macOS Now Playing. Connected devices may
+display that information. System play, pause, previous, next and seek
+commands use the same queue as the playback bar. Stopping playback clears
+Pocket’s metadata and removes its command handlers.
+
 Playing a song leaves the Collection unchanged. For unsupported streams,
 Pocket downloads a temporary original. If AVPlayer rejects it, Pocket runs the bundled file-only FFmpeg
 in the background and plays a temporary 256 kbps AAC copy. Skipping a track

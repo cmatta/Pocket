@@ -27,6 +27,10 @@ void pocket_airplay_uninstall(void) {
 }
 
 void pocket_airplay_update(int32_t visible) {
+    if (picker) {
+        AVPlayer *current = PocketPlayer();
+        if (picker.player != current) picker.player = current;
+    }
     if (!visible) {
         if (!picker.hidden) picker.hidden = YES;
         return;

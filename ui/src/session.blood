@@ -25,6 +25,9 @@ struct Session {
 }
 
 fn request(mut d:Desktop, move command:WorkerRequest) -> u64 {
+    if d.session.disconnect && !d.pod.active && (command is .Resource { .. } || command is .Audio { .. }) {
+        return 0
+    }
     let id = d.session.next
     d.session.next = id+1
     // Local jobs use the same generation IDs but never enter the Plex pipe.

@@ -12,6 +12,10 @@ uint64_t pocket_player_elapsed(void);
 uint64_t pocket_player_duration(void);
 int32_t pocket_player_state(void);
 
+#ifdef POCKET_PLAYER_TEST
+AVPlayer *PocketTestFailedPlayer;
+#endif
+
 static void waitForState(int32_t expected) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
     while (pocket_player_state() != expected && deadline.timeIntervalSinceNow > 0) {
@@ -82,6 +86,36 @@ static void exercise(NSURL *url) {
     assert([[@"invalid" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:url atomically:YES]);
     assert(pocket_player_open(path, length));
     waitForState(5);
+    assert(player.currentItem.status == AVPlayerItemStatusFailed && player.status != AVPlayerStatusFailed);
+    assert([[NSData dataWithBytes:wav length:sizeof wav] writeToURL:url atomically:YES]);
+    assert(pocket_player_open(path, length));
+    assert(PocketPlayer() == player);
+    waitForState(3);
+
+#ifdef POCKET_PLAYER_TEST
+    // Simulate a terminal transport failure without touching an output route.
+    for (int stopFirst = 0; stopFirst <= 1; ++stopFirst) {
+        AVPlayerItem *oldItem = player.currentItem;
+        PocketTestFailedPlayer = player;
+        assert(PocketPlayer() == player && pocket_player_state() == 5);
+        assert(!pocket_player_open(NULL, 0));
+        assert(PocketPlayer() == player && pocket_player_state() == 5);
+        if (stopFirst) {
+            pocket_player_stop();
+            assert(PocketPlayer() == player && !player.currentItem && pocket_player_state() == 0);
+        }
+        PocketPlayerLoad([AVPlayerItem playerItemWithURL:url]);
+        assert(PocketPlayer() != player && !player.currentItem);
+        player = PocketPlayer();
+        player.muted = YES;
+        assert(player.actionAtItemEnd == AVPlayerActionAtItemEndPause);
+        assert(player.automaticallyWaitsToMinimizeStalling);
+        [center postNotificationName:AVPlayerItemFailedToPlayToEndTimeNotification object:oldItem];
+        waitForState(3);
+        assert(PocketPlayer() == player && pocket_player_duration() == 2000);
+    }
+    PocketTestFailedPlayer = nil;
+#endif
     pocket_player_stop();
     assert(PocketPlayer() == player && !player.currentItem && pocket_player_state() == 0);
     assert(!pocket_player_elapsed() && !pocket_player_duration());

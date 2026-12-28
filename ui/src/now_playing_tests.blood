@@ -1,0 +1,49 @@
+namespace pocket
+
+test "remote commands honor playback intent and reject stale and unavailable actions" {
+    let d = preview_state()
+    d.core.queue = [0]
+    d.playback.media.request = 9
+    d.playback.track = .Some(d.core.lib.tracks[0].clone())
+    d.playback.media.playing = 1
+    d.deck.playing = true
+    assert now_flags(d) == 2
+    d.deck.running = true
+    assert now_flags(d) == 3
+    assert !now_action(mut d,8,2,0)
+    assert !now_action(mut d,9,1,0)
+    assert !now_action(mut d,9,5,0)
+    assert !now_action(mut d,9,6,1000)
+    assert now_action(mut d,9,2,0) && d.playback.media.playing == 0
+    assert !now_action(mut d,9,2,0)
+    assert now_action(mut d,9,3,0) && d.playback.media.playing == 1
+    d.deck.total = 10000
+    assert now_action(mut d,9,6,20000) && d.playback.seek == .Some(10000)
+    d.core.repeat = "all"
+    assert now_flags(d) == 14
+    d.deck.running = true
+    assert now_flags(d) == 15
+    d.session.closing = true
+    assert !now_action(mut d,9,5,0)
+    d.session.closing = false
+    d.playback.reset = true
+    assert !now_action(mut d,9,6,1000)
+    assert now_action(mut d,9,2,0)
+    assert d.playback.media.playing == 0 && d.core.position == 0
+}
+
+test "remote skips and pause act in order before loading the next item" {
+    let d = preview_state()
+    d.scratch = "/mock"
+    for i in 0..3 { d.core.lib.tracks[i].id = "track-$i" }
+    play_indices(mut d,[0,1,2],"play",0)
+    let first = d.playback.media.request
+    assert now_action(mut d,first,5,0)
+    let second = d.playback.media.request
+    assert !now_action(mut d,first,6,3000)
+    assert now_action(mut d,second,5,0)
+    let third = d.playback.media.request
+    assert now_action(mut d,third,2,0)
+    assert d.core.position == 2 && d.playback.media.playing == 0
+    assert d.playback.seek.is_none() && !now_action(mut d,first,1,0)
+}

@@ -32,7 +32,7 @@ tests/playback.sh
   clang -fobjc-arc -Wall -Wextra -Werror tests/playlist_input.m ui/src/PlaylistInput.m -framework AppKit -o "$work/playlist-input"
   "$work/playlist-input"
   echo "Playlist secondary-click routing passed."
-  clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror ui/src/Player.m tests/player.m \
+  clang -mmacosx-version-min=26.0 -DPOCKET_PLAYER_TEST -fobjc-arc -Wall -Wextra -Werror ui/src/Player.m tests/player.m \
     -framework Foundation -framework AVFoundation -framework CoreMedia -o "$work/player"
   TMPDIR="$work/" "$work/player"
   echo "Silent AVPlayer item replacement, interruption and seek checks passed."
@@ -44,6 +44,10 @@ tests/playback.sh
     -framework AVFoundation -framework Foundation -framework CoreMedia -framework UniformTypeIdentifiers -o "$work/resource-loader"
   "$work/resource-loader"
   echo "Silent AVFoundation resource loading and cancellation checks passed."
+  clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror -Iui/src tests/now_playing.m \
+    -framework Foundation -framework MediaPlayer -o "$work/now-playing"
+  "$work/now-playing"
+  echo "Mock Now Playing metadata and remote command checks passed."
 )
 python3 tests/pipeline.py
 if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then

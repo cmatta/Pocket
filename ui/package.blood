@@ -9,9 +9,9 @@ Package {
             "CGBitmapContextCreate","CGContextDrawImage",
             "NSRunLoop","mainRunLoop","NSDate","dateWithTimeIntervalSinceNow:","runUntilDate:"]
         macos: Link {
-            c_sources: ["src/Keychain.m","src/About.m","src/PlaylistInput.m","src/Player.m","src/AirPlay.m","src/ResourceLoader.m"]
+            c_sources: ["src/Keychain.m","src/About.m","src/PlaylistInput.m","src/Player.m","src/AirPlay.m","src/ResourceLoader.m","src/NowPlaying.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFoundation","CoreMedia","AVKit","UniformTypeIdentifiers","Security","Foundation"]
+            frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFoundation","CoreMedia","AVKit","UniformTypeIdentifiers","MediaPlayer","Security","Foundation"]
         }
     }
     deps: [

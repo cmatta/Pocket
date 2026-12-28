@@ -159,13 +159,53 @@ test "only recognized local audio headers get a filename hint" {
 test "preparing and seeking keep playback intent and the requested timeline position" {
     let deck = Deck {}
     deck.playing = true
-    assert deck.observe(.Preparing,0,0) is .Steady && deck.playing
-    assert deck.observe(.Playing,400,1000) is .Steady
+    assert deck.observe(.Preparing,0,0) is .Steady && deck.playing && !deck.running
+    assert deck.observe(.Playing,400,1000) is .Steady && deck.running
     assert deck.observe(.Preparing,0,0) is .Steady && deck.elapsed == 400 && deck.total == 1000
+    assert deck.playing && !deck.running
     deck.playing = false
     assert deck.observe(.Preparing,700,1000) is .Steady && deck.elapsed == 400
     assert deck.observe(.Paused,700,1000) is .Steady && deck.elapsed == 700
     assert deck.observe(.Failed,0,0) is .Failed && deck.elapsed == 700
+}
+
+test "only an interrupted timeline accepts a delayed end and consumes it once" {
+    provide { DeckAudio } {
+        let d = preview_state()
+        let deck = Deck {}
+        for action in ["wait","pause","seek","replace","fail","empty"] {
+            deck.loading(d.core.lib.tracks[0],true)
+            assert !deck.running && deck.observe(.Playing,450,1000) is .Steady && deck.running
+            assert deck.observe(.Paused,0,0) is .Interrupted
+            assert !deck.playing && !deck.running && deck.elapsed == 450
+            assert deck.observe(.Preparing,0,0) is .Steady && !deck.playing
+            assert deck.observe(.Paused,0,0) is .Steady && !deck.playing
+            if action == "pause" { deck.pause() }
+            if action == "seek" { deck.seek(300) }
+            if action == "replace" { deck.loading(d.core.lib.tracks[1],false) }
+            if action == "fail" { assert deck.observe(.Failed,0,0) is .Failed }
+            if action == "empty" { assert deck.observe(.Empty,0,0) is .Steady }
+            let end = deck.observe(.Ended,0,1000)
+            if action == "wait" { assert end is .Ended }
+            else { assert end is .Steady }
+            assert deck.observe(.Ended,0,1000) is .Steady && !deck.playing && !deck.running
+        }
+    }
+}
+
+test "running follows the transport across seeks, failure and detachment" {
+    provide { DeckAudio } {
+        let deck = Deck {}
+        deck.playing = true
+        assert deck.observe(.Playing,250,1000) is .Steady && deck.running
+        deck.seek(700)
+        assert deck.playing && !deck.running
+        assert deck.observe(.Playing,700,1000) is .Steady && deck.running
+        assert deck.observe(.Failed,0,0) is .Failed && !deck.running
+        assert deck.observe(.Playing,800,1000) is .Steady && deck.running
+        deck.detach()
+        assert !deck.running
+    }
 }
 
 test "a paused asynchronous item failure requests conversion once and keeps the seek" {

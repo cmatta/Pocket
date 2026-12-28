@@ -1,5 +1,19 @@
 namespace pocket
 
+test "unsaved Collection after disconnect cannot restart Plex audio" {
+    let d = preview_state()
+    d.session.live = true
+    d.session.disconnect = true
+    d.session.dirty = true
+    d.session.saveError = true
+    d.scratch = "/mock"
+    d.core.lib.tracks[0].id = "track"
+    play_indices(mut d,[0],"play",0)
+    assert d.playback.track.is_none() && d.playback.resource.job == 0
+    assert request(mut d,.Audio { track:"track",serial:1 }) == 0
+    assert d.session.pending.is_empty() && d.session.dirty && d.session.saveError
+}
+
 fn receive_line(mut d:Desktop,line:str,home:str) needs { std.sys.Fs } {
     let _ = receive_worker_line(mut d,line,home)
 }

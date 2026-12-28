@@ -1,6 +1,11 @@
 namespace pocket
 
-fn device_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.Env} {
+extern service TestRemote {
+    fn burst() -> i32 = "pocket_test_remote_burst";
+    fn pause() -> i32 = "pocket_test_remote_pause";
+}
+
+fn device_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.Env,TestRemote} {
     if stage == 0 {
         if d.device_name.is_empty() { return false }
         assert d.device_name == "Test" && !d.pod.active
@@ -22,8 +27,14 @@ fn device_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys
         desktop_action(mut d,"play","1")
     } else if stage == 3 {
         if d.playback.media.loading != 0 || d.playback.reset { return false }
+        if !d.deck.running { return false }
         assert d.deck.playing && d.core.position == 1
-        desktop_action(mut d,"pause","")
+        assert TestRemote.pause() == 1
+        stage = 20
+        return false
+    } else if stage == 20 {
+        assert !d.deck.playing && d.playback.media.playing == 0 && d.core.position == 1
+        stage = 3
         desktop_action(mut d,"track","1")
         assert d.core.chosen.len() == 1
         desktop_action(mut d,"podReview","")
@@ -169,7 +180,7 @@ fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.E
     false
 }
 
-fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
+fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio,TestRemote} {
     if std.sys.Env.var_non_empty("PLAYLIST_COPY").is_some() {
         if stage == 0 {
             if !d.session.live || !d.core.loaded || d.device_name.is_empty() { return false }
@@ -362,10 +373,16 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         desktop_action(mut d,"seek","${d.deck.total-200}")
     } else if stage == 6 {
         if d.playback.media.request <= 1 { assert d.status != "Playback interrupted."; return false }
-        if d.playback.media.loading != 0 || d.playback.reset || d.deck.elapsed == 0 { return false }
+        if d.playback.media.loading != 0 || d.playback.reset || d.deck.elapsed == 0 || !d.deck.running { return false }
         assert d.deck.playing && !d.deck.looping
         desktop_action(mut d,"repeat","")
-        desktop_action(mut d,"pause","")
+        assert TestRemote.burst() == 1
+        stage = 60
+        return false
+    } else if stage == 60 {
+        assert d.playback.media.playing == 1 && d.deck.playing
+        assert TestRemote.pause() == 1
+        stage = 6
     } else if stage == 7 {
         assert !d.deck.playing && d.deck.elapsed > 0
         desktop_action(mut d,"playlistShortcut","")

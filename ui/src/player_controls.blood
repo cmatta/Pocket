@@ -24,10 +24,19 @@ fn deck_state() -> DeckState needs { DeckAudio } {
 pub struct Deck {
     priv attached: bool = false,
     priv track: Option<Track> = .None,
-    playing: bool = false, elapsed: u64 = 0, total: u64 = 0, looping:bool = false
+    priv interrupted: bool = false,
+    // Playback intent can stay on while AVPlayer prepares or buffers.
+    playing: bool = false, running: bool = false,
+    elapsed: u64 = 0, total: u64 = 0, looping:bool = false
+}
+
+fn Deck.clear_observation(mut d: Deck) {
+    d.running = false
+    d.interrupted = false
 }
 
 fn Deck.detach(mut d: Deck) needs { DeckAudio } {
+    d.clear_observation()
     if d.attached { DeckAudio.stop(); d.attached = false }
 }
 
@@ -37,6 +46,7 @@ pub fn Deck.stop(mut d: Deck) needs { DeckAudio } {
 }
 
 fn Deck.loading(mut d: Deck, track: Track, autoplay: bool) {
+    d.clear_observation()
     d.track = .Some(track.clone())
     d.playing = autoplay
 }
@@ -58,20 +68,25 @@ fn Deck.attach(mut d: Deck, track: Track, autoplay: bool) needs { DeckAudio } {
 
 pub fn Deck.play(mut d: Deck) -> bool needs { DeckAudio } {
     if !d.attached { return false }
+    // Seeking during an interruption would invalidate a pending end notification.
+    // Restore a reset transport only when the user actually resumes.
     if deck_state() is .Ended { d.seek(0) }
+    else if d.interrupted && d.elapsed > 0 && DeckAudio.elapsed() == 0 { d.seek(d.elapsed) }
+    d.interrupted = false
     DeckAudio.play()
     d.playing = true
     true
 }
 
 pub fn Deck.pause(mut d: Deck) needs { DeckAudio } {
-    if !d.attached { return }
-    DeckAudio.pause()
+    d.clear_observation()
     d.playing = false
+    if d.attached { DeckAudio.pause() }
 }
 
 // The seek action carries absolute milliseconds.
 pub fn Deck.seek(mut d: Deck, ms: u64) needs { DeckAudio } {
+    d.clear_observation()
     if !d.attached { return }
     d.elapsed = if d.total == 0 { ms } else { std.num.min(ms,d.total) }
     DeckAudio.seek(d.elapsed)
@@ -81,16 +96,26 @@ pub fn Deck.seek(mut d: Deck, ms: u64) needs { DeckAudio } {
 enum DeckTick { Steady, Ended, Interrupted, Failed }
 
 fn Deck.observe(mut d: Deck, state: DeckState, ms: u64, total: u64) -> DeckTick {
+    d.running = state is .Playing
     // An accepted item can fail before the first play, even when opened paused.
-    if state is .Failed { return .Failed }
+    if state is .Failed { d.interrupted = false; return .Failed }
+    if state is .Empty { d.interrupted = false }
+    // AVPlayer can pause before it posts the end for this timeline. An
+    // interruption permits that confirmation once; an explicit pause does not.
+    if state is .Ended && !d.playing && !d.interrupted { return .Steady }
     if total > 0 { d.total = total }
     if state is .Preparing { return .Steady }
     if state is .Playing || ms != 0 {
         d.elapsed = if d.total == 0 { ms } else { std.num.min(ms,d.total) }
     }
+    if state is .Ended {
+        d.playing = false
+        d.interrupted = false
+        return .Ended
+    }
     if !d.playing || state is .Playing { return .Steady }
     d.playing = false
-    if state is .Ended { return .Ended }
+    d.interrupted = state is .Paused
     .Interrupted
 }
 
@@ -99,16 +124,9 @@ fn Deck.tick(mut d: Deck) -> DeckTick needs { DeckAudio } {
     let state = deck_state()
     let ms = DeckAudio.elapsed()
     let result = d.observe(state,ms,DeckAudio.duration())
-    if result is .Interrupted {
+    if result is .Interrupted || (!d.playing && state is .Playing) {
         DeckAudio.pause()
-        if ms == 0 && d.elapsed > 0 { d.seek(d.elapsed) }
-    } else if result is .Ended && d.looping {
-        d.seek(0)
-        DeckAudio.play()
-        d.playing = true
-        return .Steady
-    } else if !d.playing && state is .Playing {
-        DeckAudio.pause()
+        d.running = false
     }
     result
 }

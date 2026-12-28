@@ -44,12 +44,21 @@ int main(void) {
         NSCAssert([picker.accessibilityRole isEqual:NSAccessibilityButtonRole] &&
                   picker.accessibilityLabel.length, @"Missing native accessible button");
         checkSlot(picker, host, 786.1);
+        player = [AVPlayer new];
+        player.muted = YES;
+        pocket_airplay_update(1);
+        NSCAssert(picker.player == player && root.subviews.lastObject == picker &&
+                  root.subviews.count == 2, @"Rebind the existing picker after player failure");
 
         // Resize without another desktop update, as in AppKit's modal drag loop.
         [window setContentSize:NSMakeSize(900, 560)];
         checkSlot(picker, host, 657);
         pocket_airplay_update(0);
         NSCAssert(picker.hidden && [root hitTest:NSMakePoint(677, 38)] == host, @"Overlay must receive input");
+        player = [AVPlayer new];
+        player.muted = YES;
+        pocket_airplay_update(0);
+        NSCAssert(picker.hidden && picker.player == player, @"Rebinding must preserve the overlay");
         [window setContentSize:NSMakeSize(1380, 800)];
         pocket_airplay_update(1);
         checkSlot(picker, host, 1044);

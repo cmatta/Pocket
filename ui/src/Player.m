@@ -7,6 +7,14 @@ static id endObserver, failureObserver;
 static uint64_t loadID, timelineID;
 static BOOL seeking, ended, failed;
 
+static BOOL playerFailed(void) {
+#ifdef POCKET_PLAYER_TEST
+    extern AVPlayer *PocketTestFailedPlayer;
+    if (player && player == PocketTestFailedPlayer) return YES;
+#endif
+    return player.status == AVPlayerStatusFailed;
+}
+
 AVPlayer *PocketPlayer(void) {
     if (!player) {
         player = [AVPlayer new];
@@ -32,7 +40,7 @@ uint64_t pocket_player_duration(void) {
 int32_t pocket_player_state(void) {
     AVPlayerItem *item = player.currentItem;
     if (!item) return 0;
-    if (failed || item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed) return 5;
+    if (failed || item.status == AVPlayerItemStatusFailed || playerFailed()) return 5;
     if (seeking || item.status == AVPlayerItemStatusUnknown) return 1;
     if (ended) return 4;
     switch (player.timeControlStatus) {
@@ -77,6 +85,12 @@ void PocketPlayerLoad(AVPlayerItem *item) {
     [player.currentItem cancelPendingSeeks];
     resetTimeline(item);
     if (item) {
+        // Only a failed AVPlayer is terminal. Keep it observable through
+        // picker updates and stop; recover when the next item arrives.
+        if (playerFailed()) {
+            [player replaceCurrentItemWithPlayerItem:nil];
+            player = nil;
+        }
         failureObserver = [center addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification
             object:item queue:nil usingBlock:^(NSNotification *note) {
                 onMain(^{

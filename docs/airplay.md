@@ -48,13 +48,18 @@ route survives these transitions before migrating production playback.
 2. **Beta 2:** Route authenticated Plex, converted audio and iPod copies
    through the same player. Test silent mock streams, cancellation, failed
    ranges, repeated queue items, fallback and cleanup offscreen.
-3. **Beta 3:** Test disconnect recovery. Add `MPNowPlayingInfoCenter` and
-   `MPRemoteCommandCenter` if ready; publish only current track metadata and
-   clear it on stop. SDK checks exclude `MPNowPlayingSession` on native macOS.
+3. **Beta 3:** `MPNowPlayingInfoCenter` publishes the current title, artist,
+   album and timeline. `MPRemoteCommandCenter` forwards controls to Blood.
+   The observed playback rate drops to zero while waiting for a range.
+   Stop clears metadata and unregisters Pocket's handlers. The desktop test
+   uses fake centers for command bursts, playback and cleanup. SDK checks
+   exclude `MPNowPlayingSession` on native macOS.
 4. **Release candidate:** With permission, test on macOS 26 and 27 with a
    receiving Mac, HomePod and Apple TV where available. Record receiver OS,
    discovery, pairing refusal, actual audible output, latency, track changes,
    network loss and return to local output. Check other apps' audio separately.
+   Verify Control Center and keyboard commands while playing and paused,
+   and confirm Pocket releases the controls after stop, sign-out and quit.
    Confirm grouping on real receivers before advertising multiroom or speaker
    names. Run full verification and notarize the release.
 
