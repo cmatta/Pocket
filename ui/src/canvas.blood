@@ -70,7 +70,11 @@ priv fn canvas_button(mut v: ui.View<UiMsg>, key:str, label:str, move msg:UiMsg,
     v.stack(key,ui.Box { w:.Fixed(w),h:.Fixed(h),style }) { mut v =>
         v.row("face",ui.Box { h:.Fill,justify:.Center,align:.Center,gap:5.0 }) { mut v =>
             v.system_symbol("icon",icon,20.0,if primary { 14.0 } else { 15.0 },1u8,.Color { color:ink })
-            if w >= 84.0 {
+            if key == "back" && w >= 84.0 {
+                let text = v.style(ui.Style { color:.Some(ink),font:ui.Font.sized(13.0,ui.FACE_SEMIBOLD),
+                    clip_children:true })
+                v.text_box("label",label,.Fixed(w-40.0),.Fixed(h),text)
+            } else if w >= 84.0 {
                 let text = v.style(ui.Style { color:.Some(ink),font:ui.Font.sized(13.0,ui.FACE_SEMIBOLD) })
                 v.text("label",label,text)
             }
@@ -164,7 +168,14 @@ fn canvas_detail(mut v: ui.View<UiMsg>, s:Screen, width:f32, covers:Covers, dupl
         if width >= 380.0 { draw_sleeve(mut v,row,d,s.grid,covers) }
         v.col("summary",ui.Box { pad:ui.Insets { top:12.0 } }) { mut v =>
             canvas_label(mut v,"title",row.title,area,42.0,29.0,ui.FACE_BOLD,ink)
-            canvas_label(mut v,"subtitle",row.subtitle,area,28.0,19.0,ui.FACE_MEDIUM,if album { ink } else { 0xd62246 })
+            if album && !s.rows.is_empty() && !row.subtitle.trim().is_empty() {
+                let link = v.style(ui.Style { font:ui.Font.aligned(19.0,ui.FACE_MEDIUM,.Left),
+                    color:.Some(canvas_rgb(ink)),bg:.Some(ui.Color.clear()),clip_children:true,
+                    hover_bg:.Some(ui.Color.from_rgb(ink,0.08)),pressed_opacity:.Some(0.7),radius:4.0 })
+                v.button_box("subtitle",row.subtitle,.Fixed(area),.Fixed(28.0),link,.Action("albumArtist",row.subtitle.clone()))
+            } else {
+                canvas_label(mut v,"subtitle",row.subtitle,area,28.0,19.0,ui.FACE_MEDIUM,if album { ink } else { 0xd62246 })
+            }
             let unit = if s.grid { "album" } else { "song" }
             let suffix = if s.total == 1 { "" } else { "s" }
             let info = if album { if s.year > 0 { "Album  ·  ${s.year}" } else { "Album" } } else { "${s.total} $unit$suffix" }

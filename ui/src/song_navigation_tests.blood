@@ -1,5 +1,120 @@
 namespace pocket
 
+test "album artist click opens records and Back unwinds an iPod playlist and artist drilldown" {
+    let d = test_pod(true)
+    desktop_action(mut d,"section","Playlists")
+    desktop_action(mut d,"open","0")
+    d.core.queue = [1,0,1]
+    d.core.position = 1
+    desktop_action(mut d,"more","1")
+    desktop_action(mut d,"songAlbum","1")
+    assert d.model.back == "Favorites"
+    desktop_action(mut d,"page","1")
+    assert d.model.page == 1 && d.model.back == "Favorites"
+    let w = ui.Scene.open<UiMsg>(8192,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:448.0,y:178.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:448.0,y:178.0 },desktop_draw,route_desktop)
+    assert d.model.grid && d.model.header.title == "Band"
+    desktop_action(mut d,"open","0")
+    assert album_detail(d.model)
+    desktop_action(mut d,"back","")
+    assert d.model.grid && d.model.header.title == "Band"
+    desktop_action(mut d,"back","")
+    assert album_detail(d.model) && d.model.page == 1 && d.model.back == "Favorites"
+    desktop_action(mut d,"back","")
+    assert d.model.header.title == "Favorites" && d.core.results == [1,0,1]
+    assert d.core.queue == [1,0,1] && d.core.position == 1 && d.core.chosen.is_empty()
+}
+
+test "Plex playlist name survives artist and album navigation and Back restores the selected occurrence" {
+    let d = remote_fixture()
+    d.session.live = true
+    desktop_action(mut d,"section","Playlists")
+    remote_answer(mut d,1,[Node { kind:"playlist",id:"list",title:"Sunday Mix" }],[])
+    desktop_action(mut d,"open","0")
+    let t = sample().tracks[0].clone()
+    remote_answer(mut d,2,[],[t.clone(),t.clone()])
+    d.place.y = 35.0
+    d.selected = "1"
+    let artist = Node { kind:"artist",id:"band",title:"Band" }
+    let album = Node { kind:"album",id:"record",title:"Record",subtitle:"Band" }
+    desktop_action(mut d,"more","1")
+    desktop_action(mut d,"songArtist","1")
+    remote_answer(mut d,1,[artist.clone()],[])
+    remote_answer(mut d,1,[album.clone()],[])
+    assert d.model.back == "Sunday Mix"
+    desktop_action(mut d,"open","0")
+    remote_answer(mut d,1,[],[t.clone()])
+    assert d.model.back == "Albums"
+    desktop_action(mut d,"albumArtist","Stale")
+    assert d.remote.loading == 0
+    desktop_action(mut d,"albumArtist","Band")
+    remote_answer(mut d,1,[artist.clone()],[])
+    remote_answer(mut d,1,[album.clone()],[])
+    assert d.model.grid && d.model.header.title == "Band"
+    desktop_action(mut d,"back","")
+    assert album_detail(d.model) && d.model.header.title == "Record"
+    desktop_action(mut d,"back","")
+    assert d.model.back == "Sunday Mix"
+    desktop_action(mut d,"back","")
+    assert d.model.header.title == "Sunday Mix" && d.place.y == 35.0 && d.selected == "1"
+    assert d.core.results == [0,0] && d.model.back == "Playlists"
+}
+
+test "player artwork opens the queued iPod album and Back preserves the player and removal selection" {
+    let d = test_pod(true)
+    desktop_action(mut d,"section","Songs")
+    desktop_action(mut d,"track","0")
+    d.place.y = 42.0
+    d.core.queue = [0,1,1]
+    d.core.position = 1
+    d.playback.media.request = 7
+    d.playback.track = .Some(d.core.lib.tracks[1].clone())
+    d.deck.loading(d.core.lib.tracks[1],true)
+    d.deck.elapsed = 350
+    d.drawer.open = true
+    let w = ui.Scene.open<UiMsg>(8192,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:461.0,y:702.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:461.0,y:702.0 },desktop_draw,route_desktop)
+    assert d.model.detail && d.model.header.title == "Album" && d.model.back == "Songs"
+    desktop_action(mut d,"back","")
+    assert d.place.section == "Songs" && d.place.y == 42.0 && d.core.chosen.contains("1")
+    assert d.drawer.open && d.core.queue == [0,1,1] && d.core.position == 1
+    assert d.deck.playing && d.deck.elapsed == 350 && d.playback.media.request == 7
+}
+
+test "player album ignores stale clicks and resolves a Plex song without cached album metadata" {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_answer(mut d,0,[],[])
+    let song = sample().tracks[0].clone()
+    song.album = ""
+    song.albumId = ""
+    let _ = remember(mut d.core,[song.clone()])
+    d.core.queue = [0]
+    d.playback.media.request = 3
+    desktop_action(mut d,"playerAlbum","3")
+    assert d.remote.loading == 0
+    d.playback.track = .Some(song.clone())
+    desktop_action(mut d,"playerAlbum","2")
+    assert d.remote.loading == 0
+    desktop_action(mut d,"playerAlbum","3")
+    remote_answer(mut d,0,[],[])
+    assert !d.model.detail && d.remote.loading == 0 && d.find.query.is_empty()
+    desktop_action(mut d,"playerAlbum","3")
+    remote_answer(mut d,1,[Node { kind:"album",id:"scoped",title:"Record" }],[])
+    remote_answer(mut d,1,[],[song.clone()])
+    assert d.model.header.title == "Record" && d.model.detail
+    desktop_action(mut d,"back","")
+    assert !d.model.detail && d.place.section == "Albums" && d.core.queue == [0]
+}
+
 test "a missing Plex parent opens search while a denied request stays on the source" {
     let d = remote_fixture()
     d.session.live = true
@@ -33,7 +148,7 @@ test "album navigation restores a filtered local playlist with duplicates and pr
     remote_answer(mut d,1,[Node { kind:"album",id:"scoped",title:"Record" }],[])
     assert d.model.header.title == "Walk" && d.remote.loading != 0
     remote_answer(mut d,1,[],[song.clone()])
-    assert d.model.header.title == "Record" && d.model.back == "On My Mac"
+    assert d.model.header.title == "Record" && d.model.back == "Walk"
     desktop_action(mut d,"back","")
     assert d.model.header.title == "Walk" && d.place.y == 39.0 && d.place.query == song.title
     assert d.core.results == [0,0] && d.core.queue == [0,0] && d.core.position == 1

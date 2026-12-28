@@ -348,6 +348,8 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
     if action == "mute" || action == "volume" { d.volume.action(action,arg); return }
     d.session.viewport_dirty = true
     if rename_action(mut d,action,arg) || local_menu_action(mut d,action) { return }
+    if action == "playerAlbum" { player_album(mut d,arg); return }
+    if action == "albumArtist" { album_artist_jump(mut d,arg); return }
     if action == "songArtist" || action == "songAlbum" {
         song_navigate(mut d,action,arg)
         return

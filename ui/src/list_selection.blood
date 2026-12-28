@@ -8,6 +8,7 @@ struct SongBatch {
 }
 
 fn list_header(mut d:Desktop) {
+    song_origin_label(mut d)
     if d.core.section != "Collection" || !d.core.results.is_empty() || d.core.query != d.cleared_query {
         d.cleared.clear()
     }

@@ -216,8 +216,15 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
             v.spacer("gap",.Fixed(pad),.Fixed(1.0))
             if cover {
                 if d.track is .Some(t) {
-                    draw_sleeve(mut v,Row { title:t.title.clone(),subtitle:t.artist.clone(),
-                        art:t.art.clone(),time:"",mark:0,index:0 },48.0,false,covers)
+                    v.stack("album-$request",ui.Box { w:.Fixed(48.0),h:.Fixed(48.0) }) { mut v =>
+                        draw_sleeve(mut v,Row { title:t.title.clone(),subtitle:t.artist.clone(),
+                            art:t.art.clone(),time:"",mark:0,index:0 },48.0,false,covers)
+                        if !t.id.is_empty() {
+                            let hit = v.style(ui.Style { radius:4.32,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                                hover_bg:.Some(ui.Color.from_rgb(0x25252b,0.08)),pressed_bg:.Some(ui.Color.from_rgb(0x25252b,0.18)) })
+                            v.button_box("hit","Go to Album",.Fill,.Fill,hit,.Action("playerAlbum","$request"))
+                        }
+                    }
                 } else {
                     let tile = v.style(ui.Style { bg:.Some(canvas_rgb(0xeaeaf0)),radius:6.0 })
                     v.stack("empty",ui.Box { w:.Fixed(48.0),h:.Fixed(48.0),style:tile }) { mut v =>

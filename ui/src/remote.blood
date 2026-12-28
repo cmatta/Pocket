@@ -11,7 +11,7 @@ struct RemoteFailure { error:str }
 
 // accept_page moves tracks into the shared library. Keep their stable indices
 // with each snapshot so going back never overwrites newer track metadata.
-struct RemoteView { page:Browse, indices:Vec<u64>, offsets:Vec<u64>, y:f32 }
+struct RemoteView { page:Browse, indices:Vec<u64>, offsets:Vec<u64>, y:f32, selected:str = "" }
 struct RemoteSection { current:RemoteView, history:Vec<RemoteView> }
 struct Destination {
     lookup:str = "", jump:bool = false, fallback:str = "",
@@ -68,7 +68,7 @@ fn remote_save(mut d:Desktop, push:bool) {
             return
         }
         let view = RemoteView { page:move p, indices:std.mem.take(mut d.core.results),
-            offsets:std.mem.take(mut d.remote.offsets), y:d.place.y }
+            offsets:std.mem.take(mut d.remote.offsets), y:d.place.y,selected:d.selected.clone() }
         if push { d.remote.history.push(move view) }
         else {
             d.remote.saved.insert(d.core.section.clone(),RemoteSection {
@@ -101,7 +101,7 @@ fn remote_restore(mut d:Desktop, move snapshot:RemoteView) {
     d.core.page = snapshot.page.page
     d.core.results = move snapshot.indices
     d.core.remote = .Some(move snapshot.page)
-    d.selected = ""
+    d.selected = move snapshot.selected
     d.status = ""
     remote_render(mut d)
 }
@@ -134,7 +134,9 @@ fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) 
     let cards = browse_request(remote_kind(dest.section,dest.header),dest.page).grid != 0
     let back = if !d.remote.history.is_empty() {
         let source = d.remote.history[d.remote.history.len()-1].page
-        if source.header.kind == "artist" { "Albums" } else { source.section.clone() }
+        if (source.header.kind == "local" || source.header.kind == "playlist") && !source.header.title.trim().is_empty() {
+            source.header.title.clone()
+        } else if source.header.kind == "artist" { "Albums" } else { source.section.clone() }
     } else { dest.section.clone() }
     accept_page(mut d.core,Browse { section:move dest.section, query:move dest.query, header:move dest.header,
         page:dest.page, grid:cards, total:chunk.total, rows:move chunk.rows, tracks:move chunk.tracks, back:move back })

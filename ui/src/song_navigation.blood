@@ -5,11 +5,33 @@ namespace pocket
 fn song_navigate(mut d:Desktop,action:str,arg:str) {
     let i = number(arg) ?? std.u64.MAX
     if d.menu != .Some(i) || d.signin.active || d.session.disconnect || d.picker.dragging { return }
+    let .Some(index) = playlist_song(d,i) else { return }
+    song_jump(mut d,index,action)
+}
+
+fn album_artist_jump(mut d:Desktop,arg:str) {
+    if d.signin.active || d.session.disconnect || d.picker.dragging || showing_results(d.find) ||
+        (d.pod.active && d.pod.page != "Library") || !album_detail(d.model) ||
+        arg.trim().is_empty() || arg != d.model.header.subtitle || d.model.rows.is_empty() { return }
+    // Use the song's scoped parentage, including on compilations and paged albums.
+    let index = d.core.results.get(d.model.rows[0].index) ?? std.u64.MAX
+    song_jump(mut d,index,"songArtist")
+}
+
+fn player_album(mut d:Desktop,arg:str) {
+    if d.signin.active || d.session.disconnect || d.picker.dragging ||
+        (d.pod.active && d.pod.page != "Library") || arg != "${d.playback.media.request}" { return }
+    let .Some(song) = d.playback.track else { return }
+    let index = d.core.queue.get(d.core.position) ?? std.u64.MAX
+    if song.id.is_empty() || index >= d.core.lib.tracks.len() || d.core.lib.tracks[index].id != song.id { return }
+    song_jump(mut d,index,"songAlbum")
+}
+
+fn song_jump(mut d:Desktop,index:u64,action:str) {
+    if index >= d.core.lib.tracks.len() { return }
     d.menu = .None
     d.context = .None
     d.picker = PlaylistPicker {}
-    let .Some(index) = playlist_song(d,i) else { return }
-    if index >= d.core.lib.tracks.len() { return }
     let artist = action == "songArtist"
     let section = if artist { "Artists" } else { "Albums" }
     if !d.session.live {
@@ -42,7 +64,14 @@ fn song_destination(mut d:Desktop,move dest:Destination,move data:RemoteChunk) {
 }
 
 // Device and sample libraries have complete, already grouped track indices.
-struct SongOrigin { place:Location, page:u64, selected:str, artist:bool }
+struct SongOrigin { place:Location, page:u64, selected:str, artist:bool, label:str }
+
+fn song_origin_label(mut d:Desktop) {
+    if d.session.live || d.song_origins.is_empty() || !d.model.detail { return }
+    let origin = d.song_origins[d.song_origins.len()-1]
+    if origin.artist && d.place.group.is_some() { return }
+    d.model.back = origin.label.clone()
+}
 
 fn song_local_jump(mut d:Desktop,index:u64,section:str) {
     let artist = section == "Artists"
@@ -58,7 +87,10 @@ fn song_local_jump(mut d:Desktop,index:u64,section:str) {
         d.find.direct = true
         d.find.exploring = true
     } else {
-        d.song_origins.push(SongOrigin { place:d.place.clone(),page:d.core.page,selected:d.selected.clone(),artist })
+        let label = if d.place.section == "Playlists" && d.model.detail && !d.model.header.title.trim().is_empty() {
+            d.model.header.title.clone()
+        } else { d.place.section.clone() }
+        d.song_origins.push(SongOrigin { place:d.place.clone(),page:d.core.page,selected:d.selected.clone(),artist,label:move label })
     }
     d.place = Location { section:section.clone() }
     if artist { d.place.artist = .Some(at) } else { d.place.group = .Some(at) }
@@ -66,8 +98,7 @@ fn song_local_jump(mut d:Desktop,index:u64,section:str) {
     d.selected = ""
     if d.pod.active { pod_render(mut d) }
     else { d.model = preview_screen(mut d.core,d.place); list_header(mut d) }
-    d.model.back = if d.song_origins.is_empty() { "Results" }
-                   else { d.song_origins[d.song_origins.len()-1].place.section.clone() }
+    if d.song_origins.is_empty() { d.model.back = "Results" }
 }
 
 fn song_origin_action(mut d:Desktop,action:str) -> bool {
