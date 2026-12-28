@@ -219,6 +219,12 @@ to load a symlink in place of a collection file. If a save fails, closing
 offers retry, continued editing, or explicit discard. An unexpected audio
 stop pauses the queue when the player cannot confirm the end of the track.
 
+For playback-only iterations, run `./verify.sh --playback` from the project
+root after a full build. It reuses the device helpers, runs the desktop suite,
+mock Plex and native playback checks offscreen, and builds `build/playback/Pocket.app`.
+It skips packaged device transfers, recovery and release archive checks.
+Run `./verify.sh` before release or after changing the device helpers.
+
 Run `python3 ui/test.py` for the isolated mock account, thumbnail, silent audio,
 save, relaunch, approval, cancellation and unsafe-file checks. These run offscreen by default.
 GitHub Actions sets `POCKET_VISIBLE_TESTS=1` to exercise a native window. See [effect boundaries](../docs/effects.md)

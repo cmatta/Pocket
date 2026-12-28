@@ -1,27 +1,51 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-python3 tests/effects.py
-tests/traps.sh
-POCKET_UI_TEST=1 ./build.sh
-TEST_FIXTURE=1 device/build.sh
-POCKET_DEVICE_APP="$PWD/build/Pocket.app" python3 ui/test.py
-for package in . plex device audio; do
-  (
-    cd "$package"
-    blood check
-    blood lint
-    case "$package" in
-      .|plex|audio) blood test --release --guard ;;
-    esac
-  )
-done
-audio/build.sh
-plex/build.sh
-python3 plex/test.py
-audio/test.sh
-device/test.sh
-python3 tests/qa_portable.py
+
+verify_playback() {
+  # Use only the desktop's mock devices. Keep the release app and archives
+  # intact, even when this check runs beside a full verification.
+  export POCKET_VISIBLE_TESTS=0
+  unset POCKET_DEVICE_APP POCKET_STRESS_COPY
+  if [[ ! -x device/ipod || ! -x device/bridge || ! -d device/Frameworks || ! -d device/.build/tahoe ]]; then
+    echo 'Run ./verify.sh once to build the cached device helpers.' >&2
+    exit 1
+  fi
+  echo 'Playback: mock Plex, silent streaming, seeking and fallback'
+  python3 ui/test.py
+  echo 'Playback: desktop suite and isolated app build'
+  mkdir -p build/playback
+  POCKET_UI_TARGET="$PWD/build/playback/Pocket.app" POCKET_USE_BUILT_DEVICE=1 POCKET_UI_TEST=1 bash ui/build.sh
+}
+
+if [[ $# == 0 ]]; then
+  python3 tests/effects.py
+  tests/traps.sh
+  POCKET_UI_TEST=1 ./build.sh
+  TEST_FIXTURE=1 device/build.sh
+  POCKET_DEVICE_APP="$PWD/build/Pocket.app" python3 ui/test.py
+  for package in . plex device audio; do
+    (
+      cd "$package"
+      blood check
+      blood lint
+      case "$package" in
+        .|plex|audio) blood test --release --guard ;;
+      esac
+    )
+  done
+  audio/build.sh
+  plex/build.sh
+  python3 plex/test.py
+  audio/test.sh
+  device/test.sh
+  python3 tests/qa_portable.py
+elif [[ $# == 1 && $1 == --playback ]]; then
+  verify_playback
+else
+  echo 'Usage: ./verify.sh [--playback]' >&2
+  exit 2
+fi
 tests/playback.sh
 (
   work=$(mktemp -d "${TMPDIR:-/tmp}/Pocket-appkit.XXXXXXXX")
@@ -49,6 +73,10 @@ tests/playback.sh
   "$work/now-playing"
   echo "Mock Now Playing metadata and remote command checks passed."
 )
+if [[ ${1:-} == --playback ]]; then
+  echo 'Playback checks passed: build/playback/Pocket.app. Run ./verify.sh before release.'
+  exit 0
+fi
 python3 tests/pipeline.py
 if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then
   python3 tests/qa_appkit.py
