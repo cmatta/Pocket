@@ -466,6 +466,17 @@ fn show_airplay(d:Desktop) -> bool {
     (d.session.live || d.pod.active)
 }
 
+// A hidden window can outlive the quit request while device writes finish.
+fn prepare_quit(mut d:Desktop,home:str,deferred:bool,mut decoder:Option<std.sys.IoChild>) -> bool
+    needs { std.sys.Fs,std.sys.Process,DeckAudio,AssetLoader } {
+    if !close_ready(mut d,home) { return false }
+    if deferred {
+        cancel_decoder(mut decoder)
+        stop_playback(mut d)
+    }
+    true
+}
+
 fn run_desktop(config:Launch) -> u8
     needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AssetLoader, NowPlaying, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
     let shot = config.shot
@@ -566,13 +577,16 @@ fn run_desktop(config:Launch) -> u8
             draining = false
             quit = true
         }
+        // Input may have requested a device operation since the last frame.
+        let finalize = pod_committing(d.pod) || (background is .Some(copy) && pod_committing(copy.pod))
+        let drain = device_job.is_some() && (pod_preparing(d.pod) ||
+                    (background is .Some(copy) && pod_preparing(copy.pod)))
         if !finishing && (quit || (d.session.closing && (d.session.discard || !d.session.saveError))) &&
-           close_ready(mut d,home) {
-            if pod_committing(d.pod) || (background is .Some(copy) && pod_committing(copy.pod)) {
+           prepare_quit(mut d,home,finalize || drain,mut decoder) {
+            if finalize {
                 finishing = true
                 host.set_visible(false)
-            } else if device_job.is_some() && (pod_preparing(d.pod) ||
-                       (background is .Some(copy) && pod_preparing(copy.pod))) {
+            } else if drain {
                 if background is .Some(copy) { cancel_downloads(copy.pod.prep,mut link,mut prep_job) }
                 else { cancel_downloads(d.pod.prep,mut link,mut prep_job) }
                 stage_cancel(mut device_job)

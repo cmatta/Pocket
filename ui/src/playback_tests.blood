@@ -1,5 +1,30 @@
 namespace pocket
 
+test "only an accepted deferred quit stops playback while device writes finish" {
+    provide { std.sys.Host,DeckAudio,AssetLoader } {
+        defer AssetLoader.close()
+        let d = preview_state()
+        let decoder:Option<std.sys.IoChild> = .None
+        d.scratch = "/mock"
+        d.transfer.total = 12
+        d.core.lib.tracks[0].id = "stream"
+        play_indices(mut d,[0,1],"play",0)
+        let id = d.playback.job
+        assert playback_step(mut d)
+        assert playback_reply(mut d,id,session_ready_line(id))
+        assert playback_step(mut d) && d.deck.playing
+        d.drawer.saving = 42
+        assert !prepare_quit(mut d,"",true,mut decoder)
+        assert d.deck.playing && d.playback.job == id && d.core.queue.len() == 2
+        d.drawer.saving = 0
+        assert prepare_quit(mut d,"",true,mut decoder)
+        if move decoder is .Some(child) { std.sys.IoChild.abort(move child); assert false }
+        assert !d.deck.playing && deck_state() is .Empty && d.core.queue.is_empty()
+        assert d.playback.job == 0 && d.transfer.total == 12
+        assert !playback_reply(mut d,id,session_ready_line(id))
+    }
+}
+
 test "previewing a Plex song leaves collection and copy state untouched" {
     provide { std.sys.Host, DeckAudio, AssetLoader } {
         defer AssetLoader.close()

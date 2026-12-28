@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.10
+
+- When you quit during an iPod transfer, playback stops as the window closes. Pocket still finishes pending device writes safely.
+
 ## 0.5.0-beta.9
 
 - If the song changes while you’re dragging the playback position, releasing the mouse leaves the new song at its own position.
