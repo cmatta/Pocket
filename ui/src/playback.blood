@@ -6,6 +6,7 @@ namespace pocket
 enum AudioSource { Original, Streaming, NeedsDecode, Decoding, Converted }
 
 struct PlayerQueue {
+    album_next:u64 = 0,
     source:AudioSource = .Original,
     resource:ResourceSession = ResourceSession {},
     shuffled:bool = false, slots:Vec<u64> = [], shuffle_serial:u64 = 0,

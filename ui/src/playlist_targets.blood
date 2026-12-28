@@ -9,7 +9,8 @@ struct PlaylistTargets {
     rows:Vec<PlaylistTarget> = [],
     loading:u64 = 0, saving:u64 = 0, error:str = "", load_error:str = "",
     loaded:bool = false, plex:Vec<PlexPlaylistTarget> = [],
-    adding:str = "", refreshing:u64 = 0
+    adding:str = "", refreshing:u64 = 0,
+    remaining:Vec<str> = [], confirmed:u64 = 0
 }
 
 @derive(std.Json)
@@ -89,6 +90,10 @@ fn playlist_targets_rebuild(mut d:Desktop) {
 }
 
 fn playlist_targets_invalidate(mut d:Desktop) {
+    if d.targets.saving == 0 {
+        d.targets.remaining.clear()
+        d.targets.confirmed = 0
+    }
     let loading = d.targets.loading
     d.targets.loading = 0
     if !d.session.disconnect { cancel(mut d,loading) }
@@ -120,14 +125,29 @@ priv fn playlist_target_error(mut d:Desktop,move message:str) {
     d.targets.error = move message
 }
 
+fn album_playlist_open(mut d:Desktop,indices:Vec<u64>) {
+    if !playlist_targets_available(d) || indices.is_empty() { return }
+    let album:Vec<str> = []
+    for i in indices {
+        if i >= d.core.lib.tracks.len() || d.core.lib.tracks[i].id.is_empty() { return }
+        album.push(d.core.lib.tracks[i].id.clone())
+    }
+    d.picker = PlaylistPicker { open:true,album:move album,album_scope:d.session.scope.clone() }
+    playlist_targets_load(mut d)
+}
+
 fn playlist_target_add(mut d:Desktop,id:str,track:u64) {
-    if !playlist_targets_available(d) || track >= d.core.lib.tracks.len() { return }
+    if track >= d.core.lib.tracks.len() { return }
+    let song = d.core.lib.tracks[track].id.clone()
+    if !song.is_empty() { playlist_target_add_ids(mut d,id,[move song]) }
+}
+
+fn playlist_target_add_ids(mut d:Desktop,id:str,move songs:Vec<str>) {
+    if !playlist_targets_available(d) || songs.is_empty() { return }
     if playlist_operation_pending(d) {
         d.status = playlist_busy_status(d)
         return
     }
-    let song = d.core.lib.tracks[track].id.clone()
-    if song.is_empty() { return }
     if id == "new" {
         if playlist_draft_active(d) {
             d.status = "Finish saving or cancel the current playlist first."
@@ -136,7 +156,7 @@ fn playlist_target_add(mut d:Desktop,id:str,track:u64) {
         d.drawer.open = true
         d.drawer.naming = true
         d.drawer.name = ""
-        d.drawer.draft = [move song]
+        d.drawer.draft = move songs
         d.drawer.lists = false
         d.drawer.to_plex = d.core.save_to_plex
         d.drawer.drag = .None
@@ -150,18 +170,33 @@ fn playlist_target_add(mut d:Desktop,id:str,track:u64) {
         let title = id[6..id.len()]
         for i in 0..d.core.local_lists.len() {
             if title != d.core.local_lists[i].title { continue }
-            if d.core.local_lists[i].ids.contains(song) {
-                d.status = "This song is already on the playlist."
+            let before = d.core.local_lists[i].ids.len()
+            if songs.len() == 1 {
+                if d.core.local_lists[i].ids.contains(songs[0]) {
+                    d.status = "This song is already on the playlist."
+                    return
+                }
+                d.core.local_lists[i].ids.append_move(move songs)
+            } else {
+                let seen = Set.new<str>()
+                for old in d.core.local_lists[i].ids { seen.insert(old.clone()) }
+                for song in move songs {
+                    if seen.insert(song.clone()) { d.core.local_lists[i].ids.push(move song) }
+                }
+            }
+            let added = d.core.local_lists[i].ids.len()-before
+            if added == 0 {
+                d.status = "All songs are already on the playlist."
                 return
             }
-            d.core.local_lists[i].ids.push(move song)
             playlist_target_record(mut d,id)
             collection_changed(mut d)
             playlist_targets_rebuild(mut d)
-            if d.core.local_lists[i].sync_ipod || (d.core.section == "On My Mac" && d.model.header.title == title) {
+            if playlist_library(d.model) || d.core.local_lists[i].sync_ipod ||
+                (d.core.section == "On My Mac" && d.model.header.title == title) {
                 remote_render(mut d)
             }
-            d.status = "Song added to playlist."
+            d.status = playlist_added_status(added)
             return
         }
     } else if id.starts_with("plex:") && d.targets.loaded {
@@ -172,15 +207,30 @@ fn playlist_target_add(mut d:Desktop,id:str,track:u64) {
                 playlist_target_error(mut d,"Could not add the song to the Plex playlist.")
                 return
             }
-            let playlist = p.id.clone()
             d.targets.error = ""
             d.targets.adding = id.clone()
-            d.targets.saving = request(mut d,.AppendPlaylist { playlist:move playlist,track:move song })
-            d.status = "Adding song to playlist…"
+            // One verified append at a time; never replay a write after an uncertain reply.
+            songs.reverse()
+            d.targets.remaining = move songs
+            d.targets.confirmed = 0
+            playlist_append_next(mut d)
             return
         }
     }
     playlist_target_error(mut d,"This playlist is no longer available.")
+}
+
+priv fn playlist_added_status(count:u64) -> str {
+    if count == 1 { "Song added to playlist." } else { "$count songs added to playlist." }
+}
+
+priv fn playlist_append_next(mut d:Desktop) {
+    let total = d.targets.confirmed+d.targets.remaining.len()
+    let track = try { d.targets.remaining.pop()? } catch { NotFound {} => return }
+    let playlist = d.targets.adding[5..d.targets.adding.len()].clone()
+    d.targets.saving = request(mut d,.AppendPlaylist { playlist:move playlist,track:move track })
+    d.status = if total == 1 { "Adding song to playlist…" }
+        else { "Adding song ${d.targets.confirmed+1} of $total to playlist…" }
 }
 
 priv fn playlist_append_failure(reply:PlaylistAppendReply) -> str {
@@ -258,26 +308,48 @@ fn playlist_targets_reply(mut d:Desktop,id:u64,line:str) -> bool {
         return true
     }
     if id != d.targets.saving { return false }
-    d.targets.saving = 0
-    let target = std.mem.take(mut d.targets.adding)
     let reply = try { std.json.decode<PlaylistAppendReply>(line)? } catch {
         std.json.Bad { .. } => {
-            playlist_target_error(mut d,"Plex returned an unreadable response. Check Plex before trying again.")
+            playlist_append_finish(mut d,"Plex returned an unreadable response. Check Plex before trying again.")
             return true
         }
     }
     if !reply.ok {
-        playlist_target_error(mut d,playlist_append_failure(reply))
+        playlist_append_finish(mut d,playlist_append_failure(reply))
         return true
     }
     if !(reply.data is .Some(data) && data.added) {
-        playlist_target_error(mut d,"Plex may have added the song. Check Plex before trying again.")
+        playlist_append_finish(mut d,"Plex may have added the song. Check Plex before trying again.")
         return true
     }
-    playlist_target_record(mut d,target)
-    collection_changed(mut d)
-    playlist_targets_rebuild(mut d)
-    playlist_target_refresh_view(mut d,target[5..target.len()])
-    d.status = "Song added to playlist."
+    d.targets.confirmed = d.targets.confirmed+1
+    if d.targets.remaining.is_empty() {
+        playlist_append_finish(mut d,"")
+    } else if !playlist_targets_available(d) || d.session.next == 0 {
+        playlist_append_finish(mut d,"Could not add the remaining songs.")
+    } else {
+        playlist_append_next(mut d)
+    }
     true
+}
+
+priv fn playlist_append_finish(mut d:Desktop,move error:str) {
+    let target = std.mem.take(mut d.targets.adding)
+    let added = d.targets.confirmed
+    d.targets.saving = 0
+    d.targets.confirmed = 0
+    d.targets.remaining.clear()
+    if added != 0 {
+        playlist_target_record(mut d,target)
+        collection_changed(mut d)
+        playlist_targets_rebuild(mut d)
+        playlist_target_refresh_view(mut d,target[5..target.len()])
+    }
+    if error.is_empty() {
+        d.status = playlist_added_status(added)
+    } else if added != 0 {
+        playlist_target_error(mut d,"${playlist_added_status(added)} $error")
+    } else {
+        playlist_target_error(mut d,move error)
+    }
 }

@@ -27,18 +27,22 @@ fn local_playlist_render(mut d:Desktop) {
     d.core.remote = .Some(move page)
 }
 
-fn open_local_playlist(mut d:Desktop,arg:str) {
+fn open_local_playlist(mut d:Desktop,arg:str,from_card:bool = false) {
     if !d.session.live || d.session.disconnect || d.pod.active || d.signin.active { return }
     let i = try { number(arg)? } catch { std.json.Bad { .. } => return }
     if i >= d.core.local_lists.len() { return }
-    search_change(mut d,"")
+    if !from_card { search_change(mut d,"") }
     remote_stop_page(mut d)
-    let back = if d.core.section == "On My Mac" { d.model.back.clone() } else { d.place.section.clone() }
-    remote_save(mut d,false)
-    d.remote.history = []
+    let switching = d.core.section == "On My Mac" && d.model.detail
+    let back = if switching { d.model.back.clone() } else { d.place.section.clone() }
+    if !switching {
+        let library = playlist_library(d.model)
+        remote_save(mut d,library)
+        if !library { d.remote.history = [] }
+    }
     d.remote.offsets = [0]
     d.remote.failed = []
-    if d.drawer.lists { d.drawer.open = false }
+    if d.drawer.lists && !d.drawer.naming { d.drawer.open = false }
     d.drawer.drag = .None
     d.selected = ""
     d.status = ""
@@ -52,6 +56,7 @@ fn open_local_playlist(mut d:Desktop,arg:str) {
 
 fn local_playlist_navigation(mut d:Desktop,action:str,arg:str) -> bool {
     if action == "back" {
+        if !d.remote.history.is_empty() { return false }
         let back = d.model.back.clone()
         remote_action(mut d,"section",back)
     } else if action == "page" || action == "search" {

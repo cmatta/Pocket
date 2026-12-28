@@ -1,0 +1,42 @@
+namespace pocket
+
+fn playlist_library(s:Screen) -> bool {
+    s.grid && !s.detail && (s.section == "Playlists" || s.section == "On My Mac")
+}
+
+// The worker owns only the Plex prefix. Append local cards to the screen,
+// never to the cached Browse rows or their sparse offset table.
+fn playlist_library_render(mut d:Desktop) {
+    if !playlist_library(d.model) { return }
+    for row in mut d.model.rows {
+        row.subtitle = if row.subtitle.is_empty() { "Plex" } else { "Plex  ·  ${row.subtitle}" }
+    }
+    let query = std.text.ascii_lower_str(d.model.query.trim()).replace("é","e")
+    for list in d.core.local_lists {
+        if !preview_matches(list.title,query) { continue }
+        let art = list.art.clone()
+        if art.is_empty() {
+            for id in list.ids {
+                let i = d.core.lib.by_id.lookup(id) ?? continue
+                if !d.core.lib.tracks[i].art.is_empty() { art = d.core.lib.tracks[i].art.clone(); break }
+            }
+        }
+        let count = if list.ids.len() == 1 { "1 song" } else { "${list.ids.len()} songs" }
+        d.model.rows.push(Row { title:list.title.clone(),subtitle:"On My Mac  ·  $count",art:move art,
+            time:"",mark:0,read_only:true,index:d.model.rows.len(),slot:d.model.total })
+        d.model.total = d.model.total+1
+    }
+}
+
+fn local_card_input(mut v:ui.View<UiMsg>,row:Row,scroll:ListScroll) {
+    if !row.read_only || row.device { return }
+    let width = v.width()
+    let height = v.height()
+    v.on_input() { move ev =>
+        if ev.kind is .Down { .. } && (ev.mods.ctrl || ev.kind is .Down { button:.Right,.. }) {
+            return .Send(.Context(ev.x+ev.rect.x,ev.y+ev.rect.y,width,height))
+        }
+        if ev.kind is .Wheel { dy,.. } { return .Send(wheel_scroll(scroll,dy)) }
+        .Pass
+    }
+}

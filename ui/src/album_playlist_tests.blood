@@ -1,0 +1,80 @@
+namespace pocket
+
+priv fn album_playlist_fixture() -> Desktop {
+    let d = preview_state()
+    d.session.live = true
+    d.session.scope = "music"
+    d.menu = .Some(std.u64.MAX)
+    d.core.queue = [1,0]
+    d.core.local_lists = [Playlist { title:"Mix",art:"",ids:[d.core.lib.tracks[1].id.clone()] }]
+    move d
+}
+
+test "album playlist picker skips existing local songs in album order and preserves the queue" {
+    let d = album_playlist_fixture()
+    album_playlist_open(mut d,[2,1,2,0])
+    assert d.picker.open && d.targets.loading != 0 && d.menu == .Some(std.u64.MAX)
+    desktop_action(mut d,"playlistPick","local:Mix")
+    assert !d.picker.open && d.menu.is_none()
+    assert d.core.local_lists[0].ids == [d.core.lib.tracks[1].id.clone(),
+        d.core.lib.tracks[2].id.clone(),d.core.lib.tracks[0].id.clone()]
+    assert d.session.dirty && d.core.playlist_activity.len() == 1
+    d.session.dirty = false
+    album_playlist_open(mut d,[2,1,0])
+    desktop_action(mut d,"playlistPick","local:Mix")
+    assert !d.session.dirty && d.core.local_lists[0].ids.len() == 3
+    assert d.core.queue == [1,0] && d.core.chosen.is_empty()
+}
+
+test "album playlist drafts preserve repeats and reject invalid indices and stale scopes" {
+    let d = album_playlist_fixture()
+    album_playlist_open(mut d,[1,std.u64.MAX])
+    assert !d.picker.open && d.session.pending.is_empty()
+    album_playlist_open(mut d,[1,0])
+    d.session.scope = "other"
+    desktop_action(mut d,"playlistPick","new")
+    assert !d.drawer.naming
+    album_playlist_open(mut d,[2,0,2])
+    desktop_action(mut d,"playlistPick","new")
+    assert d.drawer.naming && d.drawer.open && d.core.queue == [1,0]
+    assert d.drawer.draft == [d.core.lib.tracks[2].id.clone(),
+        d.core.lib.tracks[0].id.clone(),d.core.lib.tracks[2].id.clone()]
+}
+
+priv fn album_plex_start(mut d:Desktop) {
+    album_playlist_open(mut d,[2,0,1])
+    let load = d.targets.loading
+    assert playlist_targets_reply(mut d,load,r#"{"ok":true,"data":[{"id":"p","title":"Mix"}]}"#)
+    desktop_action(mut d,"playlistPick","plex:p")
+}
+
+test "album playlist Plex writes advance once per verified reply in album order" {
+    let d = album_playlist_fixture()
+    album_plex_start(mut d)
+    let order:Vec<u64> = [2,0,1]
+    for i in 0..order.len() {
+        assert d.session.pending.len() == i+2
+        let .Send(id,.AppendPlaylist { playlist,track }) = d.session.pending[i+1] else { assert false; return }
+        assert playlist == "p" && track == d.core.lib.tracks[order[i]].id
+        assert id == d.targets.saving && playlist_operation_pending(d)
+        assert playlist_targets_reply(mut d,id,r#"{"ok":true,"data":{"added":true}}"#)
+        assert !playlist_targets_reply(mut d,id,r#"{"ok":true,"data":{"added":true}}"#)
+    }
+    assert !playlist_operation_pending(d) && d.core.playlist_activity.len() == 1
+    assert d.core.queue == [1,0] && d.status == "3 songs added to playlist."
+}
+
+test "album playlist stops on a denied or uncertain append and reports prior successes" {
+    for error in [r#"{"ok":false,"requestStatus":403,"error":"Denied"}"#,r#"{"ok":true,"data":{}}"#] {
+        let d = album_playlist_fixture()
+        album_plex_start(mut d)
+        let first = d.targets.saving
+        assert playlist_targets_reply(mut d,first,r#"{"ok":true,"data":{"added":true}}"#)
+        let second = d.targets.saving
+        assert playlist_targets_reply(mut d,second,error)
+        assert !playlist_operation_pending(d) && d.targets.remaining.is_empty()
+        assert d.targets.error.contains("Song added") && d.core.playlist_activity.len() == 1
+        assert d.targets.error.contains("Check Plex") == !error.contains("Denied")
+        assert d.session.pending.len() == 3
+    }
+}

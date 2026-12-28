@@ -1,7 +1,8 @@
 namespace pocket
 
 struct LocalMenu {
-    title:str = "", x:f32 = 0.0, y:f32 = 0.0, confirm:bool = false, drawer:bool = false
+    title:str = "", x:f32 = 0.0, y:f32 = 0.0, confirm:bool = false, drawer:bool = false,
+    card:bool = false
 }
 
 fn sidebar_top(height:f32) -> f32 { if height < 620.0 { 4.0 } else { 18.0 } }
@@ -36,6 +37,24 @@ fn local_menu_open(mut d:Desktop,x:f32,y:f32,width:f32,height:f32) -> bool {
         if y < 57.0 || y >= body+57.0 { return false }
         let limit = (d.core.local_lists.len().to_f32()*QUEUE_ROW-body).max(0.0)
         i = ((y-57.0+d.drawer.y.min(limit))/QUEUE_ROW).to_u64()
+    } else if playlist_library(d.model) && !showing_results(d.find) {
+        let w = browser_width(d,width)
+        let h = height-130.0-transfer_height(d)
+        if x < 233.0 || x >= 205.0+w-28.0 || y < 54.0 || y >= h+54.0 { return false }
+        let g = library_geometry(d.model,w)
+        let at = y-54.0+d.place.y.min(library_max_scroll(d.model,w,h)).max(0.0)-g.top
+        if at < 0.0 { return false }
+        let line = (at/g.stride).to_u64()
+        let col = ((x-233.0)/(g.side+21.0)).to_u64()
+        if col >= g.columns || x-233.0-col.to_f32()*(g.side+21.0) >= g.side ||
+           at-line.to_f32()*g.stride >= g.side+52.0 { return false }
+        let slot = line*g.columns+col
+        for row in d.model.rows {
+            if row.slot != slot || !row.read_only { continue }
+            d.local_menu = LocalMenu { title:row.title.clone(),x,y,card:true }
+            d.drawer.remove = .None
+            return true
+        }
     }
     if i >= d.core.local_lists.len() { return false }
     d.local_menu = LocalMenu { title:d.core.local_lists[i].title.clone(),x,y,drawer:x >= 191.0 }
@@ -55,7 +74,7 @@ fn delete_local_playlist(mut d:Desktop,i:u64) {
     playlist_targets_rebuild(mut d)
     d.drawer.remove = .None
     remote_render(mut d)
-    if d.core.section == "On My Mac" && token == "local:${d.model.header.title}" {
+    if d.core.section == "On My Mac" && d.model.detail && token == "local:${d.model.header.title}" {
         d.session.query = .None
         remote_action(mut d,"back","")
     }
@@ -66,6 +85,16 @@ fn local_menu_action(mut d:Desktop,action:str) -> bool {
     if action == "localRename" && !d.local_menu.confirm {
         let menu = std.mem.replace(mut d.local_menu,LocalMenu {})
         begin_rename(mut d,menu.title,menu.drawer)
+        if menu.card { d.rename.card = .Some(ContextClick { x:menu.x,y:menu.y }) }
+        return true
+    }
+    if action == "localCopy" && !d.local_menu.confirm {
+        let menu = std.mem.replace(mut d.local_menu,LocalMenu {})
+        let found = d.core.local_lists.find_index { list => list.title == menu.title }
+        if found is .Some(i) && !playlist_operation_pending(d) && !playlist_draft_active(d) {
+            queue_action(mut d,"queueLists","")
+            queue_action(mut d,"queueCopyPlex","$i")
+        }
         return true
     }
     if action == "localDelete" { d.local_menu.confirm = true; return true }
@@ -107,12 +136,15 @@ fn draw_local_menu(d:Desktop,mut v:ui.View<UiMsg>) {
             local_delete_prompt(mut v,menu.title)
         } else {
             let left = menu.x.min(v.width()-192.0).max(0.0)
-            let top = menu.y.min(v.height()-76.0).max(0.0)
+            let copy = menu.card && !playlist_operation_pending(d) && !playlist_draft_active(d)
+            let height = if copy { 108.0f32 } else { 76.0f32 }
+            let top = menu.y.min(v.height()-height).max(0.0)
             let panel = v.style(ui.Style { radius:12.0,border_w:1.0,border:.Some(canvas_rgb(0xd1d1d5)),
                 bg:.Some(canvas_rgb(0xfcfcfd)),shadow_alpha:0.18,shadow_dy:4.0,shadow_blur:10.0 })
             v.row("anchor",ui.Box { h:.Fill,pad:ui.Insets { left,top } }) { mut v =>
-                v.col("menu",ui.Box { w:.Fixed(192.0),h:.Fixed(76.0),style:panel,pad:ui.Insets.xy(6.0,6.0) }) { mut v =>
+                v.col("menu",ui.Box { w:.Fixed(192.0),h:.Fixed(height),style:panel,pad:ui.Insets.xy(6.0,6.0) }) { mut v =>
                     local_menu_item(mut v,"localRename","Rename","pencil",0x202024)
+                    if copy { local_menu_item(mut v,"localCopy","Copy to Plex…","doc.on.doc",0x202024) }
                     local_menu_item(mut v,"localDelete","Delete Playlist…","trash",0xd62246)
                 }
             }

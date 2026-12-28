@@ -1,0 +1,84 @@
+namespace pocket
+
+priv fn album_menu_fixture() -> Desktop {
+    let d = remote_fixture()
+    d.session.live = true
+    remote_answer(mut d,2,[Node { kind:"album",id:"one",title:"First" },
+        Node { kind:"album",id:"two",title:"Second",subtitle:"Band",count:2,year:2001 }],[])
+    assert playlist_pointer(mut d,"context",490.0,170.0,1120.0,740.0)
+    assert album_menu_visible(d) && d.album_menu.node.id == "two"
+    move d
+}
+
+test "album menu opens info and navigates to the clicked album" {
+    let d = album_menu_fixture()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:523.0,y:365.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:523.0,y:365.0 },desktop_draw,route_desktop)
+    assert d.info && album_menu_visible(d)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    desktop_action(mut d,"dismiss","")
+    assert !album_menu_visible(d)
+    assert playlist_pointer(mut d,"context",490.0,170.0,1120.0,740.0)
+    desktop_action(mut d,"albumShow","")
+    let .Some(dest) = d.remote.destination else { assert false; return }
+    assert dest.header.id == "two"
+    remote_answer(mut d,1,[],[sample().tracks[0].clone()])
+    assert playlist_pointer(mut d,"context",270.0,120.0,1120.0,740.0)
+    assert album_menu_visible(d) && d.album_menu.node.id == "two"
+}
+
+test "album menu queues complete records after the current song and preserves shuffle slots" {
+    let d = album_menu_fixture()
+    let songs = sample().tracks
+    let original = remember(mut d.core,[songs[0].clone(),songs[1].clone()])
+    d.core.queue = original.clone()
+    toggle_shuffle(mut d)
+    desktop_action(mut d,"albumNext","")
+    let job = d.remote.play_job
+    assert job != 0 && d.remote.play_group == "two"
+    remote_reply(mut d,job,std.json.encode(RemoteMembersReply { ok:true,data:[songs[2].clone(),songs[3].clone()] }))
+    assert d.core.queue == [0,2,3,1] && d.core.position == 0
+    toggle_shuffle(mut d)
+    assert d.core.queue == [0,2,3,1]
+}
+
+test "album menu in search plays or shuffles the selected album without leaving results" {
+    for action in ["albumPlay","albumShuffle"] {
+        let d = album_menu_fixture()
+        desktop_action(mut d,"dismiss","")
+        let node = Node { id:"result",kind:"album",title:"Found" }
+        let row = Row { index:0,title:"Found",subtitle:"Band",time:"",art:"",mark:0 }
+        d.find = LibrarySearch { query:"Found",buckets:[SearchBucket {
+            section:"Albums",total:1,nodes:[move node],rows:[move row] }] }
+        assert playlist_pointer(mut d,"context",265.0,151.0,1120.0,740.0)
+        desktop_action(mut d,action,"")
+        assert d.remote.play_job != 0 && d.remote.play_group == "result"
+        let songs = sample().tracks
+        let job = d.remote.play_job
+        remote_reply(mut d,job,std.json.encode(RemoteMembersReply { ok:true,data:[songs[0].clone(),songs[1].clone()] }))
+        assert showing_results(d.find) && d.core.queue.len() == 2
+        assert d.playback.shuffled == (action == "albumShuffle")
+    }
+}
+
+test "album menu ignores late playlist replies and opens a picker with the full album" {
+    let d = album_menu_fixture()
+    let songs = sample().tracks
+    let line = std.json.encode(RemoteMembersReply { ok:true,data:[songs[0].clone(),songs[1].clone()] })
+    desktop_action(mut d,"albumPlaylist","")
+    let job = d.album_menu.picker_job
+    assert job != 0
+    desktop_action(mut d,"dismiss","")
+    remote_reply(mut d,job,line)
+    assert !d.picker.open
+    assert playlist_pointer(mut d,"context",490.0,170.0,1120.0,740.0)
+    desktop_action(mut d,"albumPlaylist","")
+    let second = d.album_menu.picker_job
+    remote_reply(mut d,second,line)
+    assert d.picker.open && d.picker.album == [songs[0].id.clone(),songs[1].id.clone()]
+    assert d.core.queue.is_empty()
+}

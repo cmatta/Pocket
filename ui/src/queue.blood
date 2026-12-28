@@ -146,7 +146,7 @@ fn local_playlist_action(mut d:Desktop,action:str,arg:str,i:u64) {
         else { d.core.local_lists.push(move list) }
         playlist_target_record(mut d,token)
         playlist_targets_rebuild(mut d)
-        if d.core.section == "On My Mac" || found.is_some() { remote_render(mut d) }
+        if playlist_library(d.model) || d.core.section == "On My Mac" || found.is_some() { remote_render(mut d) }
         d.drawer.error = ""
         d.core.save_to_plex = false
         collection_changed(mut d)

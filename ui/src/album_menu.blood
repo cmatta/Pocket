@@ -1,0 +1,130 @@
+namespace pocket
+
+// A menu holds the scoped album identity, independent of sparse page arrivals.
+struct AlbumMenu {
+    node:Node = Node {}, index:u64=0, picker_job:u64=0
+}
+
+fn album_menu_visible(d:Desktop) -> bool { d.menu == .Some(std.u64.MAX) }
+
+priv fn album_hit(d:Desktop,x:f32,y:f32,w:f32,h:f32) -> Option<(Node,u64)> {
+    if x < 28.0 { return .None }
+    let left = x-28.0
+    if showing_results(d.find) {
+        let layout = search_layout(d,w)
+        let content = y+d.find.y.min(layout.height-h).max(0.0)
+        let i = (left/(layout.side+18.0)).to_u64()
+        if left-i.to_f32()*(layout.side+18.0) >= layout.side { return .None }
+        for shelf in layout.shelves {
+            let b = d.find.buckets[shelf.bucket]
+            let at = content-shelf.top-SEARCH_HEADING
+            if b.section == "Albums" && at >= 0.0 && at < layout.side+48.0 &&
+                i < shelf.count && i < b.nodes.len() { return .Some((b.nodes[i].clone(),i)) }
+        }
+        return .None
+    }
+    let .Some(page) = d.core.remote else { return .None }
+    let content = y+d.place.y.min(library_scroll_limit(d.model,w,h,album_notes(d,w))).max(0.0)
+    if !d.model.grid {
+        let top = if d.model.pages == 1 { 19.0f32 } else { 56.0f32 }
+        if album_detail(d.model) && w >= 380.0 && left < detail_side(w) &&
+            content >= top && content < top+detail_side(w) { return .Some((page.header.clone(),0)) }
+        return .None
+    }
+    let g = library_geometry(d.model,w)
+    if content < g.top { return .None }
+    let col = (left/(g.side+21.0)).to_u64()
+    let line = ((content-g.top)/g.stride).to_u64()
+    if col >= g.columns || left-col.to_f32()*(g.side+21.0) >= g.side ||
+        content-g.top-line.to_f32()*g.stride >= g.side+54.0 { return .None }
+    let slot = line*g.columns+col
+    for row in d.model.rows {
+        let card = if row.slot == 0 { row.index } else { row.slot }
+        if card == slot && row.index < page.rows.len() {
+            return .Some((page.rows[row.index].clone(),row.index))
+        }
+    }
+    .None
+}
+
+fn album_pointer(mut d:Desktop,x:f32,y:f32,w:f32,h:f32) -> bool {
+    if !d.session.live || d.session.disconnect || d.pod.active { return false }
+    let .Some((node,index)) = album_hit(d,x-205.0,y-54.0,w,h) else { return false }
+    if node.kind != "album" || node.id.is_empty() { return false }
+    d.album_menu = AlbumMenu { node:node.clone(),index }
+    d.menu = .Some(std.u64.MAX)
+    d.info = false
+    d.context = .Some(ContextClick { x,y })
+    true
+}
+
+fn album_menu_action(mut d:Desktop,action:str) -> bool {
+    if !album_menu_visible(d) { return false }
+    if action == "playlistPick" || action == "playlistScroll" { return false }
+    if action == "albumPlaylist" {
+        if !d.picker.open && d.album_menu.picker_job == 0 && !d.info {
+            let parent = d.album_menu.node.id.clone()
+            d.album_menu.picker_job = request(mut d,.Members { kind:"album",parent:move parent })
+            d.status = "Loading album…"
+        }
+        return true
+    }
+    if d.album_menu.picker_job != 0 {
+        let job = d.album_menu.picker_job
+        d.album_menu.picker_job = 0
+        cancel(mut d,job)
+        d.status = ""
+    }
+    d.picker = PlaylistPicker {}
+    if action == "albumInfo" { d.info = true; return true }
+    d.menu = .None
+    d.context = .None
+    if action == "albumShow" {
+        let index = d.album_menu.index
+        if showing_results(d.find) { search_open(mut d,"Albums",.Some(index)) }
+        else if d.model.grid {
+            let node = d.album_menu.node.clone()
+            let dest = Destination { section:d.model.section.clone(),query:d.model.query.clone(),
+                header:move node,depth:d.remote.history.len()+1 }
+            remote_load(mut d,move dest)
+        } else { d.place.y = 0.0 }
+        return true
+    }
+    if action != "albumPlay" && action != "albumShuffle" && action != "albumNext" { return false }
+    supersede_group(mut d)
+    let parent = d.album_menu.node.id.clone()
+    d.remote.play_job = request(mut d,.Members { kind:"album",parent:parent.clone() })
+    d.remote.play_group = move parent
+    d.remote.shuffle = action == "albumShuffle"
+    if action == "albumNext" { d.playback.album_next = d.remote.play_job }
+    d.status = "Loading songs…"
+    true
+}
+
+fn album_menu_reply(mut d:Desktop,id:u64,line:str) -> bool {
+    let next = id == d.playback.album_next && id == d.remote.play_job
+    if !next && id != d.album_menu.picker_job { return false }
+    if next { d.remote.play_job = 0; d.playback.album_next = 0 }
+    else {
+        d.album_menu.picker_job = 0
+        if !album_menu_visible(d) { return true }
+    }
+    let reply = try { std.json.decode<RemoteMembersReply>(line)? } catch {
+        std.json.Bad { .. } => { d.status = remote_error(line); return true }
+    }
+    if !reply.ok { d.status = remote_error(line); return true }
+    let indices = remember(mut d.core,move reply.data)
+    if indices.is_empty() { d.status = "No songs available for this user."; return true }
+    d.status = ""
+    if !next { album_playlist_open(mut d,indices); return true }
+    if d.core.queue.is_empty() { play_indices(mut d,move indices,"play",0); return true }
+    // Insert in reverse so each song goes immediately after the current one.
+    let n = indices.len()
+    while n > 0 {
+        n -= 1
+        if d.playback.shuffled { queue_slot(mut d.playback.slots,d.core.position,true) }
+        enqueue(mut d.core,indices[n],true)
+    }
+    d.status = "Playing album next."
+    true
+}

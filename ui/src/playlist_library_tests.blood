@@ -1,0 +1,94 @@
+namespace pocket
+
+priv fn playlist_library_fixture() -> Desktop {
+    let d = remote_fixture()
+    d.session.live = true
+    let songs = sample().tracks
+    remote_answer(mut d,0,[],[songs[0].clone(),songs[1].clone()])
+    d.session.pending.clear()
+    d.core.queue = [0,1]
+    d.core.position = 1
+    d.core.local_lists.push(Playlist { title:"Other",art:"",ids:[] })
+    for i in 0..60 {
+        d.core.local_lists.push(Playlist { title:"Mix $i",art:"",ids:[songs[1].id.clone(),songs[0].id.clone()] })
+    }
+    move d
+}
+
+test "playlist library heading opens a scrolling main grid and local Back restores the search" {
+    let d = playlist_library_fixture()
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:90.0,y:332.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:90.0,y:332.0 },desktop_draw,route_desktop)
+    assert d.model.section == "On My Mac" && playlist_library(d.model) && d.model.total == 61
+    assert !d.drawer.open && d.session.pending.is_empty()
+    remote_action(mut d,"search","MIX")
+    assert d.model.total == 60 && d.model.rows[0].title == "Mix 0"
+    w.invalidate()
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Wheel { x:300.0,y:210.0,dy:600.0 },desktop_draw,route_desktop)
+    assert d.place.y == 600.0
+    remote_viewport(mut d,915.0,610.0)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    w.input_with(mut d,.Down { x:300.0,y:210.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:300.0,y:210.0 },desktop_draw,route_desktop)
+    assert d.model.detail && d.model.header.title == "Mix 8" && d.core.results == [1,0]
+    desktop_action(mut d,"playlistSync","")
+    assert d.core.local_lists[9].sync_ipod
+    desktop_action(mut d,"back","")
+    assert d.model.total == 60 && d.place.y == 600.0 && d.place.query == "MIX"
+    assert d.session.pending.is_empty() && d.core.queue == [0,1] && d.core.position == 1
+}
+
+test "playlist library keeps Plex sparse offsets and same-name cards separate" {
+    let d = playlist_library_fixture()
+    desktop_action(mut d,"section","Playlists")
+    remote_action(mut d,"search","mix 5")
+    remote_answer(mut d,49,[Node { title:"Mix 5",kind:"playlist",id:"server" }],[])
+    assert d.model.total == 60 && d.model.rows[0].subtitle == "Plex"
+    assert d.model.rows[1].slot == 49 && d.model.rows[1].subtitle.starts_with("On My Mac")
+    d.place.y = 3400.0
+    remote_viewport(mut d,915.0,610.0)
+    assert d.remote.loading != 0 && d.remote.offset == 48
+    remote_answer(mut d,49,[Node { title:"Last",kind:"playlist",id:"last" }],[])
+    assert d.model.rows[1].slot == 48 && d.model.rows[2].slot == 49
+    desktop_action(mut d,"group","2")
+    assert d.remote.members == 0
+    desktop_action(mut d,"open","2")
+    assert d.model.header.title == "Mix 5" && d.model.back == "Playlists" && d.core.results == [1,0]
+    desktop_action(mut d,"back","")
+    assert d.place.y == 3400.0 && d.model.query == "mix 5" && d.model.total == 60
+    desktop_action(mut d,"open","0")
+    remote_answer(mut d,0,[],[])
+    assert playlist_duplicate_offered(d) && d.model.header.title == "Mix 5"
+    desktop_action(mut d,"back","")
+    assert d.place.y == 3400.0 && d.model.rows[2].title == "Mix 5"
+    assert d.core.queue == [0,1] && d.core.position == 1
+}
+
+test "playlist library cards beyond the sidebar support rename copy and confirmed deletion" {
+    let d = playlist_library_fixture()
+    desktop_action(mut d,"section","On My Mac")
+    remote_action(mut d,"search","Mix 59")
+    assert playlist_pointer(mut d,"context",300.0,210.0,1120.0,740.0)
+    desktop_action(mut d,"localRename","")
+    assert d.rename.card.is_some() && d.rename.title == "Mix 59"
+    d.rename.field.set("New title")
+    desktop_action(mut d,"renameSave","")
+    assert d.core.local_lists[60].title == "New title" && d.model.total == 0
+    remote_action(mut d,"search","new")
+    assert playlist_pointer(mut d,"context",300.0,210.0,1120.0,740.0)
+    desktop_action(mut d,"localCopy","")
+    assert d.drawer.open && d.drawer.naming && d.drawer.to_plex && d.drawer.name == "New title"
+    desktop_action(mut d,"queueBack","")
+    desktop_action(mut d,"queueBack","")
+    assert playlist_pointer(mut d,"context",300.0,210.0,1120.0,740.0)
+    desktop_action(mut d,"localDelete","")
+    assert d.model.total == 1 && d.local_menu.confirm
+    desktop_action(mut d,"localConfirm","")
+    assert d.model.total == 0 && d.core.local_lists.len() == 60
+    assert d.session.pending.is_empty() && d.core.queue == [0,1] && d.core.position == 1
+}

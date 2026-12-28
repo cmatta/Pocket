@@ -73,7 +73,8 @@ priv fn canvas_button(mut v: ui.View<UiMsg>, key:str, label:str, move msg:UiMsg,
             if key == "back" && w >= 84.0 {
                 let text = v.style(ui.Style { color:.Some(ink),font:ui.Font.sized(13.0,ui.FACE_SEMIBOLD),
                     clip_children:true })
-                v.text_box("label",label,.Fixed(w-40.0),.Fixed(h),text)
+                // Center the clipped line alongside the chevron.
+                v.text_box("label",label,.Fixed(w-40.0),.Fixed(16.0),text)
             } else if w >= 84.0 {
                 let text = v.style(ui.Style { color:.Some(ink),font:ui.Font.sized(13.0,ui.FACE_SEMIBOLD) })
                 v.text("label",label,text)
@@ -261,7 +262,7 @@ fn canvas_card(mut v:ui.View<UiMsg>, row:Row, side:f32, portrait:bool, covers:Co
     canvas_label(mut v,"by",row.subtitle,side,19.0,13.0,ui.FACE_REGULAR,0x727277)
 }
 
-fn canvas_grid_line(mut v:ui.View<UiMsg>, s:Screen, g:LibraryGeometry, line:u64, slots:Map<u64,u64>, covers:Covers) {
+fn canvas_grid_line(mut v:ui.View<UiMsg>, s:Screen, g:LibraryGeometry, line:u64, slots:Map<u64,u64>, covers:Covers,scroll:ListScroll) {
     v.row_ix(line,ui.Box { h:ui.Sizing.fixed(g.stride),gap:21.0,pad:ui.Insets.xy(28.0,0.0) }) { mut v =>
         let start = line*g.columns
         for slot in start..std.num.min(g.count,start+g.columns) {
@@ -269,6 +270,7 @@ fn canvas_grid_line(mut v:ui.View<UiMsg>, s:Screen, g:LibraryGeometry, line:u64,
             v.col_ix(slot,ui.Box { w:ui.Sizing.fixed(g.side),gap:5.0 }) { mut v =>
                 if ix < s.rows.len() {
                     canvas_card(mut v,s.rows[ix],g.side,!s.detail && s.section == "Artists",covers)
+                    if playlist_library(s) { local_card_input(mut v,s.rows[ix],scroll) }
                 } else {
                     let style = v.style(ui.Style { bg:.Some(canvas_rgb(0xf0f0f3)),radius:9.0 })
                     v.rect("pending",ui.Box { h:ui.Sizing.fixed(g.side),style })
@@ -386,7 +388,7 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
             canvas_label(mut v,"empty",hint,g.width,72.0,15.0,ui.FACE_REGULAR,0x727279,.Center)
         }
         for line in visible.first..visible.end {
-            if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers) }
+            if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers,scroll) }
             else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll) }
             else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll,s.detail && s.section == "On My Mac") }
         }

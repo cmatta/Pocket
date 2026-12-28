@@ -1,7 +1,8 @@
 namespace pocket
 
 struct LocalRename {
-    title:str = "", drawer:bool = false, field:ui.TextField = ui.TextField {}, error:str = ""
+    title:str = "", drawer:bool = false, field:ui.TextField = ui.TextField {}, error:str = "",
+    card:Option<ContextClick> = .None
 }
 
 fn begin_rename(mut d:Desktop,title:str,drawer:bool) {
@@ -53,7 +54,8 @@ fn rename_action(mut d:Desktop,action:str,arg:str) -> bool {
     for item in mut d.core.playlist_activity {
         if item.id == "local:$old" { item.id = "local:$name" }
     }
-    if d.core.section == "On My Mac" && d.model.header.title == old && d.core.remote.take() is .Some(page) {
+    if playlist_library(d.model) { remote_render(mut d) }
+    else if d.core.section == "On My Mac" && d.model.header.title == old && d.core.remote.take() is .Some(page) {
         page.header.title = name.clone()
         d.core.remote = .Some(move page)
         remote_render(mut d)
@@ -77,6 +79,11 @@ fn draw_rename(d:Desktop,mut v:ui.View<UiMsg>) {
     let y = if drawer { 63.0+i.to_f32()*QUEUE_ROW-d.drawer.y.min(limit) }
             else { sidebar_playlist_top(d,height)+i.to_f32()*34.0+2.0 }
     let width = if drawer { 204.0f32 } else { 141.0f32 }
+    if d.rename.card is .Some(anchor) {
+        width = 224.0
+        left = anchor.x.min(v.width()-width-12.0)
+        y = anchor.y
+    }
     let overlay = v.style(ui.Style { overlay:true,blocks_input:true })
     v.stack("rename",ui.Box { h:.Fill,style:overlay }) { mut v =>
         v.key(.Escape,ui.Mods {},.Action("renameCancel",""))

@@ -1,6 +1,7 @@
 namespace pocket
 
 struct PlaylistPicker {
+    album:Vec<str> = [], album_scope:str = "",
     insertion:Option<u64> = .None, reorder_title:str = "", reorder_ids:Vec<str> = [],
     open:bool = false, dragging:bool = false, pressed:bool = false,
     track:u64 = 0, x:f32 = 0.0, y:f32 = 0.0, scroll:f32 = 0.0, hover:str = "",
@@ -16,12 +17,17 @@ fn playlist_song(d:Desktop,i:u64) -> Option<u64> {
 
 priv fn playlist_commit_pick(mut d:Desktop,id:str) {
     let track = d.picker.track
+    let same_scope = d.picker.album_scope == d.session.scope
+    let album = std.mem.take(mut d.picker.album)
     d.picker = PlaylistPicker {}
     d.menu = .None
-    if !id.is_empty() && track < d.core.lib.tracks.len() {
+    if id.is_empty() || (!album.is_empty() && !same_scope) { return }
+    if !album.is_empty() {
+        playlist_target_add_ids(mut d,id,move album)
+    } else {
         playlist_target_add(mut d,id,track)
-        d.session.viewport_dirty = true
     }
+    d.session.viewport_dirty = true
 }
 
 fn playlist_picker_action(mut d:Desktop,action:str,arg:str) -> bool {
@@ -160,6 +166,7 @@ fn playlist_pointer(mut d:Desktop,kind:str,x:f32,y:f32,width:f32,height:f32) -> 
     let h = height-130.0-transfer_height(d)
     let pos = y-54.0
     if x < 229.0 || x >= width-queue_width(d)-24.0 || pos < 0.0 || pos >= h { return false }
+    if album_pointer(mut d,x,y,w,h) { return true }
     let row = std.u64.MAX
     if showing_results(d.find) {
         let layout = search_layout(d,w)

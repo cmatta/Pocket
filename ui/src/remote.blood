@@ -28,7 +28,7 @@ struct Remote {
 }
 
 fn remote_render(mut d:Desktop) {
-    if d.core.section == "On My Mac" { local_playlist_render(mut d) }
+    if d.core.section == "On My Mac" && !grid(d.core) { local_playlist_render(mut d) }
     if d.core.section == "Collection" {
         let q = std.text.ascii_lower_str(d.core.query).replace("é","e")
         d.core.results = []
@@ -41,8 +41,9 @@ fn remote_render(mut d:Desktop) {
         }
     }
     d.model = screen(d.core)
+    playlist_library_render(mut d)
     playlist_summary(mut d)
-    if d.core.section == "On My Mac" {
+    if d.core.section == "On My Mac" && d.model.detail {
         for list in d.core.local_lists {
             if list.title == d.model.header.title { d.model.sync_playlist = list.sync_ipod; break }
         }
@@ -131,7 +132,7 @@ fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) 
     d.remote.offsets = [0]
     d.remote.failed = []
     d.place = Location { section:dest.section.clone(), query:dest.query.clone() }
-    let cards = browse_request(remote_kind(dest.section,dest.header),dest.page).grid != 0
+    let cards = dest.section == "On My Mac" || browse_request(remote_kind(dest.section,dest.header),dest.page).grid != 0
     let back = if !d.remote.history.is_empty() {
         let source = d.remote.history[d.remote.history.len()-1].page
         if (source.header.kind == "local" || source.header.kind == "playlist") && !source.header.title.trim().is_empty() {
@@ -148,7 +149,8 @@ fn remote_install(mut d:Desktop, move dest:Destination, move chunk:RemoteChunk) 
 
 fn remote_load(mut d:Desktop, move dest:Destination) {
     remote_stop_page(mut d)
-    if dest.section == "Collection" {
+    if dest.section == "Collection" || dest.section == "On My Mac" {
+        if dest.section == "On My Mac" && d.drawer.lists && !d.drawer.naming { d.drawer.open = false }
         remote_install(mut d,move dest,RemoteChunk { total:0,nextOffset:0,rows:[],tracks:[] })
         return
     }
@@ -185,7 +187,7 @@ fn supersede_group(mut d:Desktop) {
 }
 
 fn remote_action(mut d:Desktop, action:str, arg:str) {
-    let local = d.core.section == "On My Mac"
+    let local = d.core.section == "On My Mac" && d.model.detail
     if local && local_playlist_navigation(mut d,action,arg) { return }
     if action == "refresh" {
         if d.remote.members != 0 || d.remote.play_job != 0 || d.core.section == "Collection" { return }
@@ -229,6 +231,14 @@ fn remote_action(mut d:Desktop, action:str, arg:str) {
         let snapshot = try { d.remote.history.pop()? } catch { NotFound {} => return }
         remote_restore(mut d,move snapshot)
     } else if d.core.remote is .Some(p) {
+        if (route is .Open || route is .SelectRow) && i >= p.rows.len() {
+            if route is .Open && playlist_library(d.model) {
+                let title = d.model.rows[i].title.clone()
+                let found = d.core.local_lists.find_index { list => list.title == title }
+                if found is .Some(at) { open_local_playlist(mut d,"$at",true) }
+            }
+            return
+        }
         if route is .Open {
             let target = Destination { section:p.section.clone(), query:p.query.clone(), header:p.rows[i].clone(), depth:depth+1 }
             remote_load(mut d,move target)
@@ -288,9 +298,14 @@ fn remote_action(mut d:Desktop, action:str, arg:str) {
     }
 }
 
+priv fn remote_grid_total(d:Desktop) -> u64 {
+    if playlist_library(d.model) && d.core.remote is .Some(p) { return std.num.min(p.total,d.model.total) }
+    d.model.total
+}
+
 fn remote_viewport(mut d:Desktop,width:f32,height:f32) {
     if !d.model.continuous || d.remote.destination.is_some() || width <= 0.0 || height <= 0.0 { return }
-    let total = d.model.total
+    let total = remote_grid_total(d)
     if total <= browse_limit(true) { return }
     let g = library_geometry(d.model,width)
     let y = d.place.y.min(library_max_scroll(d.model,width,height)).to_f64()
@@ -314,7 +329,8 @@ fn remote_viewport(mut d:Desktop,width:f32,height:f32) {
 
 fn remote_append(mut d:Desktop, move chunk:RemoteChunk) {
     let offset = d.remote.offset
-    let count = grid_count(offset,d.model.total,chunk.rows.len())
+    let total = remote_grid_total(d)
+    let count = grid_count(offset,total,chunk.rows.len())
     d.remote.offsets.push(offset)
     let drop = grid_evict(d.remote.offsets,offset,d.remote.visible)
     let current = std.mem.take(mut d.core.remote)
@@ -329,7 +345,7 @@ fn remote_append(mut d:Desktop, move chunk:RemoteChunk) {
         for row in move chunk.rows {
             if slot >= offset+count { break }
             if row.slot == 0 { row.slot = slot }
-            if row.slot < offset || row.slot >= d.model.total || grid_offset(row.slot) != offset { continue }
+            if row.slot < offset || row.slot >= total || grid_offset(row.slot) != offset { continue }
             p.rows.push(move row)
             slot = slot+1
         }
@@ -368,6 +384,7 @@ fn remote_playlists_created(mut d:Desktop) {
 
 fn remote_reply(mut d:Desktop,id:u64,line:str) {
     if id == 0 { return }
+    if album_menu_reply(mut d,id,line) { return }
     if search_reply(mut d,id,line) { return }
     if id == d.batch.job { batch_reply(mut d,line); return }
     let play = id == d.remote.play_job
