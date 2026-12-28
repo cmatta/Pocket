@@ -19,7 +19,7 @@ BOUNDARIES = {
            "pixel_average read_pixels cover_step playback_tick playback_step start_decoder decoder_step device_notice watch_devices "
            "pod_install pod_review pod_action pod_start pod_step preload_step prepare_additions stage_batch stage_step stage_drained "
            "copy_step background_step checkpoint_copy "
-           "pause_copy restore_copy prepare_desktop run_desktop"),
+           "pause_copy restore_copy prepare_desktop pocket_live_resize poll_desktop run_desktop"),
     "plex": ("plexcatalog", "open_account switch_profile page_request image_url fetch_page song_group create"),
     "audio": ("trackaudio", "audio_digest cached cover run convert"),
     "device": ("ipodsync", "validate validate_playlists playlist_writes verify_edits database_hash identity video_model stage_file stage_audio stage_batch receive discard_stream recover publish sync"),

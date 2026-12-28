@@ -1,0 +1,38 @@
+namespace pocket
+
+test "live resize presents the grid and song list during polling before the next desktop step" {
+    provide { ui.WindowHost, ResizeCallback } {
+        let frame = ResizeFrame {
+            host:ui.Window.open(1120.0,740.0,"resize",.Light,.Headless {}),
+            scene:ui.Scene.new<UiMsg>(1120.0,740.0),desktop:preview_state()
+        }
+        defer frame.host.close()
+        assert frame.host.is_open()
+        let empty = ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 }
+        let events = [empty,empty,empty,empty]
+        for i in 0..2 {
+            if i == 1 {
+                preview_action(mut frame.desktop,"open","0")
+                frame.desktop.drawer.open = true
+                frame.desktop.drawer.slide = 1.0
+                frame.scene.invalidate()
+            }
+            let kind = frame.scene.step_host_with(frame.desktop,mut frame.host,desktop_draw)
+            let _ = frame.host.present(mut frame.scene,kind,false)
+            for width in [900i32,1380i32,1120i32] {
+                let height = width-340
+                let before = frame.host.core.presented
+                assert frame.host.post_event(ui.engine.EV_RESIZE,0,width*16,height*16)
+                let (next,alive) = poll_desktop(move frame,0,mut events)
+                frame = move next
+                assert alive && frame.host.core.presented > before
+                assert frame.scene.slab.v.vw == width.to_f32() && frame.scene.slab.v.vh == height.to_f32()
+                assert frame.desktop.drawer.open == (i == 1)
+            }
+        }
+        assert frame.host.post_event(ui.engine.EV_QUIT,0,0,0)
+        let (last,alive) = poll_desktop(move frame,0,mut events)
+        frame = move last
+        assert !alive
+    }
+}

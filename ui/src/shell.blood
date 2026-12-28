@@ -454,7 +454,7 @@ extern service AppMenu {
 }
 
 fn run_desktop(config:Launch) -> u8
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput, ResizeCallback } {
     let shot = config.shot
     let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
         else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
@@ -522,18 +522,22 @@ fn run_desktop(config:Launch) -> u8
             scene.invalidate()
         }
         let sliding = queue_slide(mut d.drawer,clock.elapsed_ms())
-        if playlist_drag_tick(mut d,scene.draft.vw,scene.draft.vh,clock.elapsed_ms()) || sliding { scene.invalidate() }
+        if playlist_drag_tick(mut d,scene.slab.v.vw,scene.slab.v.vh,clock.elapsed_ms()) || sliding { scene.invalidate() }
         let frame = scene.step_host_with(d,mut host,desktop_draw)
         let _ = host.present(mut scene,frame,false)
         if shot is .Some(path) { result = if host.screenshot(path) { 0u8 } else { 3u8 }; break }
         let wait = if sliding || d.picker.dragging { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
         let quit = false
-        if !host.poll_inputs_with(wait,mut events,mut scene,mut d,ui.OutlineText {},desktop_draw,route_desktop) {
+        let (updated,alive) = poll_desktop(ResizeFrame { host:move host,scene:move scene,desktop:move d },wait,mut events)
+        host = move updated.host
+        scene = move updated.scene
+        d = move updated.desktop
+        if !alive {
             quit = true
             scene.quit = false
             scene.invalidate()
         }
-        if playlist_input(mut d,scene.draft.vw,scene.draft.vh) { scene.invalidate() }
+        if playlist_input(mut d,scene.slab.v.vw,scene.slab.v.vh) { scene.invalidate() }
         if draining {
             if !stage_drained(mut device_job) { continue }
             draining = false
@@ -672,8 +676,8 @@ fn run_desktop(config:Launch) -> u8
                 if adding && !pod_copying(d.pod) { pod_collection(mut d.pod,previous) }
             }
             if !d.pod.busy && d.pod.page == "Library" {
-                let width = (scene.draft.vw-205.0).max(695.0)
-                let height = (scene.draft.vh-130.0).max(430.0)
+                let width = (scene.slab.v.vw-205.0).max(695.0)
+                let height = (scene.slab.v.vh-130.0).max(430.0)
                 if d.session.viewport_dirty || cover_ready(d.covers) || last_width != width || last_height != height {
                     last_width = width
                     last_height = height
@@ -724,8 +728,8 @@ fn run_desktop(config:Launch) -> u8
                     scene.invalidate()
                 }
             }
-            let width = (scene.draft.vw-205.0).max(695.0)
-            let height = (scene.draft.vh-130.0).max(430.0)-transfer_height(d)
+            let width = (scene.slab.v.vw-205.0).max(695.0)
+            let height = (scene.slab.v.vh-130.0).max(430.0)-transfer_height(d)
             let ready = cover_ready(d.covers)
             if ready { scene.invalidate() }
             if d.session.viewport_dirty || last_width != width || last_height != height || ready {
@@ -791,7 +795,7 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu, PlaylistInput } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback } {
         let mode = SessionKeychain.dispatch()
         if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
         let config = try { prepare_desktop(mode == -2)? } catch {

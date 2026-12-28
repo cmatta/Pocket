@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.4.1
+
+- Pocket now redraws the library, queue and playback controls as you drag the window edges.
+
 ## 0.4.0
 
 ### Playback and browsing

@@ -1,0 +1,47 @@
+namespace pocket
+
+// The retained-layout path skips scenes with viewport reads or virtual lists.
+// During AppKit's modal drag, lend the actual scene to a synchronous callback
+// so each new size can rebuild the visible rows and album columns.
+struct ResizeFrame {
+    host:ui.Window, scene:ui.Scene<UiMsg>, desktop:Desktop
+}
+
+extern service ResizeCallback {
+    @c_symbol("pocket_live_resize")
+    fn address() -> std.ffi.CFn<ui.LiveEventCAbi>
+}
+
+@c_fn("pocket_live_resize")
+pub fn pocket_live_resize(target:u64, event:ui.engine.HostEvent, id:u64) -> u64 needs { ui.WindowHost } {
+    if id == 0 || target == 0 || event.kind != ui.engine.EV_RESIZE { return 0 }
+    let frame = std.hot.box_take<ResizeFrame>(id)
+    let handled = 0u64
+    if frame.host.host_handle() == target &&
+       frame.host.route_event_with(event,mut frame.scene,mut frame.desktop,desktop_draw,route_desktop) {
+        let kind = frame.scene.step_host_with(frame.desktop,mut frame.host,desktop_draw)
+        let _ = frame.host.present(mut frame.scene,kind,false)
+        handled = 1
+    }
+    std.hot.box_put<ResizeFrame>(id,move frame)
+    handled
+}
+
+fn poll_desktop(move frame:ResizeFrame, wait:u64, mut events:[ui.engine.HostEvent]) -> (ResizeFrame,bool)
+    needs { ui.WindowHost, ResizeCallback } {
+    if frame.scene.quit { return (move frame,false) }
+    let handle = frame.host.host_handle()
+    let id = std.hot.box_new<ResizeFrame>(move frame)
+    let count = ui.poll_live(handle,wait,mut events,ResizeCallback.address(),id)
+    let current = std.hot.box_into_inner<ResizeFrame>(id)
+    for i in 0..count {
+        if ui.engine.ev_needs_routes(events[i]) && current.scene.needs_routes_step() {
+            let kind = current.scene.step_host_with(current.desktop,mut current.host,desktop_draw)
+            let _ = current.host.present(mut current.scene,kind,false)
+        }
+        if !current.host.route_event_with(events[i],mut current.scene,mut current.desktop,desktop_draw,route_desktop) {
+            return (move current,false)
+        }
+    }
+    (move current,true)
+}

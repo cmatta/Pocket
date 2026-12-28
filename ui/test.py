@@ -102,13 +102,13 @@ with tempfile.TemporaryDirectory() as folder:
     for before, after in (
         ("needs { ui.WindowHost, std.sys.Process,", "needs { std.sys.Env, std.sys.Stdio, ui.WindowHost, std.sys.Process,"),
         ("let result = 0u8", "let result = 0u8\n    let stage = 0u64"),
-        ("if !host.poll_inputs_with(", """let pause_test = std.sys.Env.var_non_empty("PAUSE_COPY").is_some() &&
+        ("if !alive {", """let pause_test = std.sys.Env.var_non_empty("PAUSE_COPY").is_some() &&
             stage == 5 && background is .Some(copy) && pod_preparing(copy.pod) &&
             copy.pod.prep.staged+2 == copy.pod.additions.len() && copy.pod.prep.ready.is_empty()
         let finish_test = std.sys.Env.var_non_empty("RESUME_COPY").is_some() && d.transfer.finalizing && !finishing
         let denied = std.sys.Env.var_non_empty("DENIED_COPY").is_some() && stage == 5 &&
             d.transfer.retry && d.transfer.counts.moved >= 2
-        if pause_test || finish_test || denied || !host.poll_inputs_with("""),
+        if pause_test || finish_test || denied || !alive {"""),
         ("let frame = scene.step_host_with", """if flow(mut d,mut stage) { break }
         scene.invalidate()
         let frame = scene.step_host_with"""),
