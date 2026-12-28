@@ -82,8 +82,10 @@ player counts songs downloaded from Plex, converted or repackaged, and
 staged on the iPod. As soon as a song is ready, Pocket
 can stage it while later songs download and convert. Pocket starts with two
 audio downloads, staggers requests, raises concurrency after fast replies,
-and backs off when downloads fail or take eight seconds. Up to eight Plex
-copy requests, six conversions and two file copies can run at once. Songs
+and backs off when downloads fail or take eight seconds. Pocket can submit
+eight Plex copy requests at a time. The worker runs up to six file requests
+at once, reserving capacity for browsing and streaming. Up to six conversions
+and two file copies can run at once. Songs
 can finish out of order; the final library follows the reviewed order.
 Keep the iPod connected from confirmation through finalization.
 Browse, search or play music while the copy runs. Click the animated panel

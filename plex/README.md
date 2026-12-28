@@ -125,8 +125,12 @@ before parsing stdout. Pass opaque IDs as individual string arguments.
 ## Persistent worker
 
 After selecting a library, launch **one** `plex/plex worker` per app session.
-It starts silently and runs up to ten requests concurrently. Each worker
-process independently reads Keychain once, on the first accepted read. Keep
+It starts silently and runs up to ten requests concurrently. Two slots serve
+`resource` and `stream`, six serve `audio`, `cover`, `thumbnail` and `listen`,
+and two serve the remaining commands, including browsing. Idle slots stay
+reserved so copies cannot occupy the slots for browsing or streaming.
+Temporary `listen` downloads take priority over queued file transfers.
+Each worker process independently reads Keychain once, on the first accepted read. Keep
 that process alive and multiplex requests through it. Continue using the
 ordinary CLI for login, profile, library, logout and catalog.
 

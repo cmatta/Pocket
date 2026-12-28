@@ -120,11 +120,39 @@ fn copy_flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Stdio,std.sys.E
             // Hold the first two downloads while the rest of the review stages.
             d.pod.prep.pending.push(PrepDownload { started:0,audio:99999999,cover_index:0 })
             d.pod.prep.pending.push(PrepDownload { started:0,audio:99999998,cover_index:1 })
+            stage = 40
+            return false
         }
         if std.sys.Env.var_non_empty("BACKGROUND_COPY").is_some() {
             stage = 20
             return false
         }
+    } else if stage == 40 {
+        // The two held downloads keep preparation active while playback,
+        // search and conversion share a single worker connection.
+        assert d.session.live && !d.pod.active && d.transfer.total == total
+        desktop_action(mut d,"open","0")
+    } else if stage == 41 {
+        if !d.model.detail { return false }
+        assert d.model.rows[0].title == "Test"
+        desktop_action(mut d,"play","0")
+        desktop_action(mut d,"find","Test")
+    } else if stage == 42 {
+        assert d.transfer.total == total && d.playback.source is .Streaming
+        if d.playback.media.loading != 0 || !d.deck.running || d.deck.elapsed == 0 { return false }
+        playback_action(mut d,"pause","")
+    } else if stage == 43 {
+        assert !d.deck.playing && d.deck.elapsed > 0 && d.playback.resource.job != 0
+        if d.find.waiting || d.find.buckets.len() != 5 { return false }
+        for b in d.find.buckets {
+            if b.job != 0 { return false }
+            assert !b.failed && b.rows.len() == 1
+        }
+        playback_action(mut d,"stop","")
+        assert d.playback.resource.job == 0 && d.transfer.total == total
+        std.sys.Stdio.eprintln("Streamed and searched during background preparation")
+        stage = 5
+        return false
     } else if stage == 20 {
         assert d.session.live && !d.pod.active && d.transfer.total == total
         assert sidebar_notice(d).title == "New Name" && d.device.title == "Fixture iPod"

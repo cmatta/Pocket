@@ -882,7 +882,8 @@ def worker_test(first, album):
                 if not event["ok"]:
                     assert event["error"] == "Cancelled."
                     break
-            # Eight copy requests plus another slow job leave one slot free.
+            # Slow metadata must leave room for thumbnails. Cancel a queued
+            # request first, then drain both running and waiting requests.
             fixtures({**media, album_route: dict(routes[album_route], mockDelay=8)})
             for i in range(100, 109):
                 send(i, browse)
@@ -896,6 +897,38 @@ def worker_test(first, album):
                 send(i)
                 assert receive(i, False) == "Cancelled."
             send(100)  # Late cancellation has no separate reply.
+
+            # Simulate a full copy batch. Browse must still work, then two
+            # overlapping resources must start even with slow browses pending.
+            fixtures({album_route: dict(routes[album_route], mockDelay=8),
+                      f"GET {server}{original} access": dict(base64="b3JpZ2luYWw=", mockDelay=8),
+                      f"GET {server}{part} access": dict(base64="b3JpZ2luYWw=")})
+            for i in range(200, 208):
+                send(i, ["audio", first["id"], str(root / f"copy-{i}")])
+            send(208, ["browse", "songAlbum", first["id"], "0", "1", ""])
+            assert receive(208)["rows"]
+            for i in (209, 210):
+                send(i, browse)
+            deadline = time.monotonic() + 2
+            while True:
+                children = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True)
+                if len(children.stdout.split()) >= 8:
+                    break
+                assert time.monotonic() < deadline, "background requests did not start"
+                time.sleep(.02)
+            start = time.monotonic()
+            for i in (211, 212):
+                send(i, ["resource", first["id"]])
+            ready = set()
+            for _ in range(2):
+                assert select.select([p.stdout], [], [], max(0, 2-(time.monotonic()-start)))[0]
+                event = json.loads(p.stdout.readline())
+                assert event.get("data") == dict(stream="ready", ext="flac", total=8), event
+                ready.add(event["id"])
+            assert ready == {211, 212}
+            for i in (211, 212, 207, *range(200, 207), 209, 210):
+                send(i)
+                assert receive(i, False) == "Cancelled."
 
             # A failed request must not poison the broker. A successful
             # alternate must be preferred in memory without updating storage.

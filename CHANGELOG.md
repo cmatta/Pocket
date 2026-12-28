@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.4
+
+- Start streaming a song while Plex is busy downloading music for your iPod or loading other pages. Pocket reserves room for playback and browsing during transfers.
+
 ## 0.5.0-beta.3
 
 - Control Pocket from macOS Now Playing. Play, pause, skip or seek with system controls. Pocket shares the current title, artist, album and playback progress with macOS while a track is loaded.

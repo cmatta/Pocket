@@ -342,9 +342,13 @@ static int worker(void) {
     workerParent = YES;
     sessionFD = -1;
     signal(SIGPIPE, SIG_IGN);
-    NSOperationQueue *queue = [NSOperationQueue new];
-    // Eight background requests leave capacity for playback and browsing.
-    queue.maxConcurrentOperationCount = 10;
+    // Keep both playback slots available during copies and metadata requests.
+    NSOperationQueue *files = [NSOperationQueue new];
+    NSOperationQueue *metadata = [NSOperationQueue new];
+    NSOperationQueue *playbackQueue = [NSOperationQueue new];
+    files.maxConcurrentOperationCount = 6;
+    metadata.maxConcurrentOperationCount = 2;
+    playbackQueue.maxConcurrentOperationCount = 2;
     NSMutableDictionary<NSNumber *, WorkerJob *> *jobs = [NSMutableDictionary dictionary];
     BOOL awaitingApproval = interactiveWorker;
     size_t length;
@@ -462,6 +466,12 @@ static int worker(void) {
             }
         }];
         job.operation = op;
+        NSString *command = args.firstObject;
+        BOOL file = [@[@"audio", @"cover", @"thumbnail", @"listen"] containsObject:command];
+        NSOperationQueue *queue = job.streaming ? playbackQueue : (file ? files : metadata);
+        // If a stream falls back to a temporary file, serve it before queued
+        // copy requests without preempting downloads already in progress.
+        if ([command isEqual:@"listen"]) op.queuePriority = NSOperationQueuePriorityVeryHigh;
         [queue addOperation:op];
     }
     @synchronized (jobs) {
@@ -471,6 +481,8 @@ static int worker(void) {
             if (job.task.running) [job.task terminate];
         }
     }
-    [queue waitUntilAllOperationsAreFinished];
+    [playbackQueue waitUntilAllOperationsAreFinished];
+    [metadata waitUntilAllOperationsAreFinished];
+    [files waitUntilAllOperationsAreFinished];
     return 0;
 }
