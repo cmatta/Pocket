@@ -4,13 +4,13 @@ Implementation plan and remaining receiver tests. Target native
 AppKit on Apple silicon, macOS 26 and 27. The picker and player binding
 compiled against SDK 27.3 with a macOS 26 deployment target.
 
-## First experiment
+## What the automated checks establish
 
-Bind a real [AVRoutePickerView](https://developer.apple.com/documentation/avkit/avroutepickerview/player)
-to one desktop-owned `AVPlayer`. Verify audible playback of a local file,
-then a `pocket-audio://` asset served by a mock range loader. Switch between
-the Mac and a receiver, seek and replace the item. Check whether the selected
-route survives these transitions before migrating production playback.
+Pocket binds an [AVRoutePickerView](https://developer.apple.com/documentation/avkit/avroutepickerview/player)
+to the desktop `AVPlayer`. `tests/qa_portable.py` checks that the shipped
+executable links the system picker, player and media centers. Silent tests
+exercise player changes, authenticated byte ranges, fallback and queue
+controls. Actual audio routing still needs a listener and a receiver.
 
 ## Architecture
 
@@ -54,14 +54,40 @@ route survives these transitions before migrating production playback.
    Stop clears metadata and unregisters Pocket's handlers. The desktop test
    uses fake centers for command bursts, playback and cleanup. SDK checks
    exclude `MPNowPlayingSession` on native macOS.
-4. **Release candidate:** With permission, test on macOS 26 and 27 with a
-   receiving Mac, HomePod and Apple TV where available. Record receiver OS,
-   discovery, pairing refusal, actual audible output, latency, track changes,
-   network loss and return to local output. Check other apps' audio separately.
-   Verify Control Center and keyboard commands while playing and paused,
-   and confirm Pocket releases the controls after stop, sign-out and quit.
-   Confirm grouping on real receivers before advertising multiroom or speaker
-   names. Run full verification and notarize the release.
+4. **Release candidate:** Complete the receiver checks below, run full
+   verification and notarize the release.
+
+## Receiver checks requiring explicit permission
+
+Run on macOS 26 and 27 with an authorized receiving Mac, HomePod or Apple TV.
+Start at low volume on both ends, use a private room and choose a non-sensitive
+test track. Title, artist and album can appear on the receiver. Record the
+Pocket build, macOS version, receiver model and OS, audio format, observed
+delay and outcome for each check. Omit server addresses and account details.
+
+1. **Discovery and pairing.** Open AirPlay beside Queue. Cancel once and
+   decline pairing once where possible. Check that the original output and
+   queue remain usable. Connect, then confirm the sound comes from the
+   receiver. Check whether another app's output changed separately.
+2. **Position and queue.** Use a queue containing the same song twice.
+   Pause midway, switch outputs and verify playback stays paused. Resume,
+   seek past the buffered portion and skip to the next occurrence. Check
+   queue position, sound location, elapsed time and Repeat One. Switch back
+   to the Mac and verify the same song continues.
+3. **Sources.** Repeat with a Plex stream, a song requiring local conversion
+   and an authorized read-only iPod playback fixture. Record any need to
+   reselect the receiver after a song change. No sync or device edits.
+4. **Disconnect.** With the Mac volume still low, disconnect the receiver
+   while playing and again while paused. Record whether audio moves to the
+   Mac, stops or resumes unexpectedly. Check the song and position, then
+   reconnect and confirm that one resume action suffices.
+5. **Controls.** Check keyboard focus, VoiceOver, resizing and opening the
+   picker above the playback bar. Check Control Center and media keys while
+   playing and paused. Confirm Pocket releases controls on stop and quit.
+   Test sign-out only with a disposable account.
+
+Mark untested cases explicitly. Keep multiroom and speaker-name claims
+out of release notes until tested on the relevant hardware.
 
 Apple references: [AirPlay audio and buffering](https://developer.apple.com/videos/play/wwdc2023/10238/),
 [AirPlay design](https://developer.apple.com/design/human-interface-guidelines/airplay),

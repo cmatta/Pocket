@@ -164,6 +164,20 @@ def main(work):
 
     check("Info.plist", plist)
 
+    def playback_adapters():
+        # Inspect the shipped desktop itself. The mock desktop links fake
+        # MediaPlayer centers, and the Plex helper also imports AVPlayer.
+        desktop = bin_dir / "Pocket"
+        imports = set(run("/usr/bin/nm", "-arch", "arm64", "-u", desktop).split())
+        for name in ("AVPlayer", "AVRoutePickerView", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter"):
+            require("_OBJC_CLASS_$_" + name in imports, f"missing desktop media adapter: {name}")
+        image = desktop.read_bytes()
+        for marker in (b"PocketTestFailedPlayer", b"pocket_test_remote_", b"FakeCenter",
+                       b"MOCK_HELPER_HASH", b"AVURLAssetHTTPHeaderFieldsKey"):
+            require(marker not in image, f"unexpected desktop playback marker: {marker!r}")
+
+    check("production AirPlay and Now Playing adapters", playback_adapters)
+
     def licensing():
         require(plistlib.loads((contents / "Info.plist").read_bytes())["NSHumanReadableCopyright"]
                 == "© 2026 Chris Matta", "missing About copyright")
