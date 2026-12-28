@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.7
+
+- Reduce memory use during long Plex listening sessions by releasing temporary audio buffers as soon as the player has received them.
+
 ## 0.5.0-beta.6
 
 - If Plex denies access to a song, Pocket keeps your place in the queue and skips the automatic download attempt.

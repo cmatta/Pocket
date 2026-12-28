@@ -29,6 +29,7 @@ static const uint8_t ext[] = "WAV";
 // AVFoundation creates its own requests. Exercise the delegate with controlled
 // stand-ins before attaching a real player so cancellation timing is repeatable.
 @interface RangeRequest : NSObject
+@property (weak) NSData *lastChunk;
 @property (getter=isCancelled) BOOL cancelled;
 @property (getter=isFinished) BOOL finished;
 @property BOOL infoOnly, byteRangeAccessSupported, requestsAllDataToEndOfResource;
@@ -53,6 +54,7 @@ static const uint8_t ext[] = "WAV";
     assert(!_finished && !_cancelled && data.length && data.length <= 131072);
     assert((uint64_t)_currentOffset <= sizeof wav - data.length);
     assert(!memcmp(wav + _currentOffset, data.bytes, data.length));
+    _lastChunk = data;
     _currentOffset += data.length;
 }
 @end
@@ -111,6 +113,9 @@ static void exerciseDelegate(void) {
     assert(pocket_resource_supply(1, seq, 0, wav, 131071) == -1);
     assert(pocket_resource_supply(1, seq, 0, wav, SIZE_MAX) == -1);
     assert(pocket_resource_supply(1, seq, 0, wav, 131072) == 1);
+    // Blood supplies bytes outside the host's per-poll autorelease pool.
+    // This stand-in consumes synchronously and keeps only a weak reference.
+    assert(range.currentOffset == 131072 && !range.lastChunk);
     assert(pocket_resource_offset() == 131072 && pocket_resource_length() == 1);
     seq = takeRead(1);
     assert(pocket_resource_supply(1, seq, 131072, wav + 131072, 1) == 1);

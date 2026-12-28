@@ -115,7 +115,9 @@ int32_t pocket_player_open(const uint8_t *path, size_t length) {
     if (!name) return 0;
     struct stat info;
     if (stat(name.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || !info.st_size) return 0;
-    PocketPlayerLoad([AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:name isDirectory:NO]]);
+    @autoreleasepool {
+        PocketPlayerLoad([AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:name isDirectory:NO]]);
+    }
     return 1;
 }
 

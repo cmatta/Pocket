@@ -105,7 +105,7 @@ void pocket_resource_close(void) {
     PocketPlayerLoad(nil);
 }
 
-int32_t pocket_resource_open(uint64_t generation, const uint8_t *extension, size_t length, uint64_t total) {
+static int32_t openResource(uint64_t generation, const uint8_t *extension, size_t length, uint64_t total) {
     if (!NSThread.isMainThread || !generation || !total || total > INT64_MAX ||
         !extension || length < 3 || length > 4) return 0;
     NSString *ext = [[NSString alloc] initWithBytes:extension length:length encoding:NSASCIIStringEncoding];
@@ -128,6 +128,12 @@ int32_t pocket_resource_open(uint64_t generation, const uint8_t *extension, size
     current = delegate;
     PocketPlayerLoad(item);
     return 1;
+}
+
+int32_t pocket_resource_open(uint64_t generation, const uint8_t *extension, size_t length, uint64_t total) {
+    @autoreleasepool {
+        return openResource(generation, extension, length, total);
+    }
 }
 
 static ResourceEvent pending(void) {
@@ -162,7 +168,12 @@ int32_t pocket_resource_supply(uint64_t generation, uint64_t seq, uint64_t offse
     if (!bytes || offset != event.offset || length != event.length ||
         (uint64_t)request.dataRequest.currentOffset != offset) return -1;
     event = (ResourceEvent){0};
-    [request.dataRequest respondWithData:[NSData dataWithBytes:bytes length:length]];
-    [current pump];
+    // The Blood event loop calls this after AppKit's poll pool has drained.
+    // AVFoundation can retain its own buffer, but our copy must not live
+    // until the outer application pool drains.
+    @autoreleasepool {
+        [request.dataRequest respondWithData:[NSData dataWithBytes:bytes length:length]];
+        [current pump];
+    }
     return 1;
 }
