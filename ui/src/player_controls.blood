@@ -6,6 +6,7 @@ extern service DeckAudio {
     fn play() = "pocket_player_play";
     fn pause() = "pocket_player_pause";
     fn seek(ms: u64) = "pocket_player_seek";
+    fn volume(percent: u64, muted: i32) = "pocket_player_volume";
     fn elapsed() -> u64 = "pocket_player_elapsed";
     fn duration() -> u64 = "pocket_player_duration";
     fn state() -> i32 = "pocket_player_state";
@@ -189,7 +190,7 @@ fn deck_timeline(d: Deck, mut v: ui.View<UiMsg>, width: f32, request:u64) {
 }
 
 pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summary: str,
-    shuffled:bool, repeat:str, covers:Covers, request:u64, queue_state:DeckButtonState = .Normal) {
+    shuffled:bool, repeat:str, covers:Covers, request:u64, volume:DeckVolume, queue_state:DeckButtonState = .Normal) {
     let active = d.track.is_some()
     let wide = width >= 660.0
     let cover = width >= 472.0
@@ -240,9 +241,10 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
             v.spacer("airplay",.Fixed(40.0),.Fixed(40.0))
             deck_button(mut v,"queue","Play Queue","list.bullet",17.0,queue_state)
             if wide {
-                v.col("info",ui.Box { w:.Fixed(detail),h:.Fill,justify:.Center,gap:3.0 }) { mut v =>
+                v.col("info",ui.Box { w:.Fixed(detail),h:.Fill,justify:.Center,gap:1.0 }) { mut v =>
                     canvas_label(mut v,"status",status,detail,18.0,12.0,ui.FACE_MEDIUM,0x44444b,.Right)
                     canvas_label(mut v,"summary",summary,detail,18.0,12.0,ui.FACE_REGULAR,0x707078,.Right)
+                    draw_volume(mut v,volume,detail)
                 }
             }
         }

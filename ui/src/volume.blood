@@ -1,0 +1,52 @@
+namespace pocket
+
+// Keep the last audible level so the speaker can also undo a drag to zero.
+@derive(Copy)
+pub struct DeckVolume {
+    percent:u64 = 100, muted:bool = false, dirty:bool = false
+}
+
+fn DeckVolume.action(mut volume:DeckVolume,action:str,arg:str) {
+    if action == "mute" {
+        volume.muted = !volume.muted
+    } else if action == "volume" {
+        let level = try { number(arg)? } catch { std.json.Bad { .. } => return }
+        if level > 100 || (level == 0 && volume.muted) ||
+            (level == volume.percent && !volume.muted) { return }
+        volume.muted = level == 0
+        if level > 0 { volume.percent = level }
+    } else { return }
+    volume.dirty = true
+}
+
+fn DeckVolume.apply(mut volume:DeckVolume) needs { DeckAudio } {
+    if !volume.dirty { return }
+    DeckAudio.volume(volume.percent,if volume.muted { 1 } else { 0 })
+    volume.dirty = false
+}
+
+fn draw_volume(mut v:ui.View<UiMsg>,volume:DeckVolume,detail:f32) {
+    let width = detail.min(160.0)-28.0
+    let bar = width-10.0
+    let fill = if volume.muted { 0.0f32 } else { bar*volume.percent.to_f32()/100.0 }
+    let symbol = if volume.muted { "speaker.slash.fill" } else if volume.percent < 34 { "speaker.wave.1.fill" }
+        else if volume.percent < 67 { "speaker.wave.2.fill" } else { "speaker.wave.3.fill" }
+    v.row("volume",ui.Box { h:.Fixed(28.0),justify:.End }) { mut v =>
+        v.stack("speaker",ui.Box { w:.Fixed(28.0),h:.Fill }) { mut v =>
+            v.system_symbol("icon",symbol,28.0,13.0,1u8,.Color { color:canvas_rgb(0x44444b) })
+            let hit = v.style(ui.Style { radius:14.0,color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
+                hover_bg:.Some(ui.Color.from_rgb(0x25252b,0.06)),pressed_bg:.Some(ui.Color.from_rgb(0x25252b,0.14)) })
+            v.button_box("hit",if volume.muted { "Unmute" } else { "Mute" },.Fill,.Fill,hit,.Action("mute",""))
+        }
+        v.stack("slider",ui.Box { w:.Fixed(width),h:.Fill }) { mut v =>
+            sleeve_shape(mut v,1.0,5.0,12.0,bar,4.0,2.0,canvas_rgb(0xd9d9df))
+            if fill > 0.0 { sleeve_shape(mut v,1.0,5.0,12.0,fill,4.0,2.0,canvas_rgb(0x68686f)) }
+            sleeve_disc(mut v,1.0,5.0+fill,14.0,5.0,canvas_rgb(0x44444b))
+        }
+        v.on_drag() { ev =>
+            if ev.kind is .Cancel { return .None }
+            let fraction = ((ev.x-ev.rect.x-5.0)/(ev.rect.w-10.0)).max(0.0).min(1.0)
+            .Some(.Action("volume","${(fraction*100.0+0.5).to_u64()}"))
+        }
+    }
+}

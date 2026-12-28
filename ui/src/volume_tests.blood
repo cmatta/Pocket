@@ -1,0 +1,37 @@
+namespace pocket
+
+test "desktop volume follows pointer capture and the speaker restores the last level" {
+    for width in [900.0f32,1200.0f32] {
+        let d = preview_state()
+        let w = ui.Scene.open<UiMsg>(4096,width,740.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        let slider = if width == 900.0 { 119.0f32 } else { 132.0f32 }
+        let x = width-16.0-slider*0.5
+        let y = 721.0f32
+        let speaker = width-16.0-slider-14.0
+        w.input_with(mut d,.Move { x,y },desktop_draw,route_desktop)
+        assert d.volume.percent == 100 && !d.volume.muted && !d.volume.dirty
+        w.input_with(mut d,.Down { x,y },desktop_draw,route_desktop)
+        assert d.volume.percent == 50 && d.volume.dirty
+        w.input_with(mut d,.Move { x:width-2.0,y:600.0 },desktop_draw,route_desktop)
+        assert d.volume.percent == 100
+        w.input_with(mut d,.Move { x,y },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:speaker,y },desktop_draw,route_desktop)
+        assert d.volume.muted && d.volume.percent == 50
+        for i in 0..2 {
+            w.input_with(mut d,.Down { x:speaker,y },desktop_draw,route_desktop)
+            w.input_with(mut d,.Up { x:speaker,y },desktop_draw,route_desktop)
+            assert d.volume.muted == (i == 1) && d.volume.percent == 50
+        }
+        d.pod.active = true
+        d.pod.page = "Library"
+        w.invalidate()
+        let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+        w.input_with(mut d,.Down { x,y },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x,y },desktop_draw,route_desktop)
+        assert !d.volume.muted && d.volume.percent == 50
+        assert !d.drawer.open && d.core.queue.is_empty()
+    }
+}

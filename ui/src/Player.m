@@ -6,6 +6,8 @@ static AVPlayer *player;
 static id endObserver, failureObserver;
 static uint64_t loadID, timelineID;
 static BOOL seeking, ended, failed;
+static float gain = 1.0f;
+static BOOL muted;
 
 static BOOL playerFailed(void) {
 #ifdef POCKET_PLAYER_TEST
@@ -18,9 +20,18 @@ static BOOL playerFailed(void) {
 AVPlayer *PocketPlayer(void) {
     if (!player) {
         player = [AVPlayer new];
+        player.volume = gain;
+        player.muted = muted;
         player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
     }
     return player;
+}
+
+void pocket_player_volume(uint64_t percent, int32_t mute) {
+    gain = MIN(percent, 100) / 100.0f;
+    muted = mute != 0;
+    player.volume = gain;
+    player.muted = muted;
 }
 
 static uint64_t milliseconds(CMTime time) {

@@ -20,7 +20,7 @@ struct Desktop {
     device:DeviceNotice = DeviceNotice {},
     session:Session = Session {}, remote:Remote = Remote {}, signin:SignIn = SignIn {},
     covers:Covers = Covers {}, playback:PlayerQueue = PlayerQueue {}, scratch:str = "",
-    deck: Deck = Deck {},
+    deck: Deck = Deck {}, volume:DeckVolume = DeckVolume {},
     menu: Option<u64> = .None, info: bool = false,
     core: State, model: Screen, place: Location, saved: Map<str,Location>,
     selected: str = "", status: str = "Sample library", links: Vec<SectionLink>
@@ -257,7 +257,7 @@ fn draw_library_window(d: Desktop, mut v: ui.View<UiMsg>) {
                 }
                 if d.transfer.total > 0 { library_transfer(mut v,d,width,album_notes(d,browser)) }
                 draw_deck(d.deck,mut v,width,if d.session.message.is_empty() { d.status } else { d.session.message },
-                    d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,d.playback.media.request,
+                    d.model.summary,d.playback.shuffled,d.core.repeat,d.covers,d.playback.media.request,d.volume,
                     if d.drawer.open { .Selected } else { .Normal })
             }
         }
@@ -345,6 +345,7 @@ fn desktop_action(mut d:Desktop,action:str,arg:str) {
         if action == "save" { d.session.saveError = false }
         return
     }
+    if action == "mute" || action == "volume" { d.volume.action(action,arg); return }
     d.session.viewport_dirty = true
     if rename_action(mut d,action,arg) || local_menu_action(mut d,action) { return }
     if action == "songArtist" || action == "songAlbum" {
@@ -588,6 +589,7 @@ fn run_desktop(config:Launch) -> u8
         host = move updated.host
         scene = move updated.scene
         d = move updated.desktop
+        d.volume.apply()
         if !alive {
             quit = true
             scene.quit = false
@@ -664,6 +666,8 @@ fn run_desktop(config:Launch) -> u8
                     }
                     move reader
                 } else { pod_desktop(d) }
+                // A preloaded device can predate the latest volume change.
+                fresh.volume = d.volume
                 d.device_status = ""
                 parked = .Some(std.mem.replace(mut d,move fresh))
                 scene.invalidate()
@@ -685,6 +689,7 @@ fn run_desktop(config:Launch) -> u8
         if d.pod.active && d.pod.leave && pod_copying(d.pod) && parked.take() is .Some(plex) {
             d.pod.leave = false
             return_device(mut plex,d)
+            plex.volume = d.volume
             plex.copy_status = d.pod.message.clone()
             plex.transfer = transfer_display(d.pod)
             plex.session.viewport_dirty = true
@@ -704,6 +709,7 @@ fn run_desktop(config:Launch) -> u8
                 }
                 if parked.take() is .Some(previous) {
                     return_device(mut previous,d)
+                    previous.volume = d.volume
                     d = move previous
                 }
                 if !cleaned { d.status = "Temporary iPod files will be cleaned up at quit." }
@@ -838,7 +844,9 @@ fn run_desktop(config:Launch) -> u8
             let status = std.mem.take(mut d.device_status)
             let progress = std.mem.take(mut d.copy_status)
             let display = d.transfer
+            let volume = d.volume
             d = preview_state()
+            d.volume = volume
             d.transfer = display
             d.copy_status = move progress
             d.device_name = move name

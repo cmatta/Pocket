@@ -8,6 +8,7 @@ void pocket_player_stop(void);
 void pocket_player_play(void);
 void pocket_player_pause(void);
 void pocket_player_seek(uint64_t ms);
+void pocket_player_volume(uint64_t percent, int32_t mute);
 uint64_t pocket_player_elapsed(void);
 uint64_t pocket_player_duration(void);
 int32_t pocket_player_state(void);
@@ -36,7 +37,9 @@ static void exercise(NSURL *url) {
     const uint8_t *path = (const uint8_t *)url.fileSystemRepresentation;
     size_t length = strlen((const char *)path);
     AVPlayer *player = PocketPlayer();
-    player.muted = YES;
+    assert(player.volume == 1.0f && !player.muted);
+    pocket_player_volume(37, 1);
+    assert(player.volume == 0.37f && player.muted);
     pocket_player_play();
     pocket_player_seek(100);
     assert(!pocket_player_open(NULL, 0));
@@ -58,6 +61,9 @@ static void exercise(NSURL *url) {
     assert(pocket_player_elapsed() == 500);
     pocket_player_play();
     waitForState(2);
+    pocket_player_volume(37, 0);
+    assert(player.volume == 0.37f && !player.muted);
+    pocket_player_volume(61, 1);
     [player pause]; // Unexpected stop cannot advance the queue.
     waitForState(3);
 
@@ -65,6 +71,7 @@ static void exercise(NSURL *url) {
     [center postNotificationName:AVPlayerItemFailedToPlayToEndTimeNotification object:first];
     PocketPlayerLoad([AVPlayerItem playerItemWithURL:url]);
     assert(PocketPlayer() == player && player.currentItem != first);
+    assert(player.volume == 0.61f && player.muted);
     [center postNotificationName:AVPlayerItemDidPlayToEndTimeNotification object:first];
     pocket_player_seek(250); // Seek before asynchronous preparation finishes.
     waitForState(3);
@@ -107,7 +114,7 @@ static void exercise(NSURL *url) {
         PocketPlayerLoad([AVPlayerItem playerItemWithURL:url]);
         assert(PocketPlayer() != player && !player.currentItem);
         player = PocketPlayer();
-        player.muted = YES;
+        assert(player.volume == 0.61f && player.muted);
         assert(player.actionAtItemEnd == AVPlayerActionAtItemEndPause);
         assert(player.automaticallyWaitsToMinimizeStalling);
         [center postNotificationName:AVPlayerItemFailedToPlayToEndTimeNotification object:oldItem];
