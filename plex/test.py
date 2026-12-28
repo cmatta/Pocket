@@ -727,10 +727,18 @@ def resource_test():
                     # Exactly one response, rejected by the production
                     # delegate at headers, with no interrupted-body retries.
                     assert (root / "range-status").read_text() == "-4\n"
-            start()
-            fixtures({media: dict(httpStatus=403)})
-            read(1)
-            assert receive(False)["requestStatus"] == 403
+            # The desktop must see denials at every stage, including before
+            # ready, so it never retries a forbidden stream as a download.
+            for status in (401, 403):
+                for route in (lookup, media):
+                    key += 1
+                    fixtures({route: dict(httpStatus=status)})
+                    send(id=key, args=["resource", scoped_id(12)])
+                    assert receive(False)["requestStatus"] == status
+                start()
+                fixtures({media: dict(httpStatus=status)})
+                read(1)
+                assert receive(False)["requestStatus"] == status
 
             for seq, offset, length in [(0, 0, 1), (True, 0, 1), (1.5, 0, 1), (1, -1, 1),
                                         (1, 8, 1), (1, 7, 2), (1, 2**64-1, 2), (1, 0, 0),
