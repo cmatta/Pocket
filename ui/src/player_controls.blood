@@ -1,48 +1,39 @@
 namespace pocket
 
 extern service DeckAudio {
-    fn url(allocator: Option<std.ffi.Ptr<()>>, path: [u8], directory: u8) -> Option<std.ffi.Ptr<()>> = "CFURLCreateFromFileSystemRepresentation";
-    fn free_url(url: std.ffi.Ptr<()>) = "CFRelease";
-    @objc_class("AVAudioPlayer") fn players() -> std.ffi.Ptr<()>;
-    @objc("alloc") fn alloc(cls: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
-    @objc("initWithContentsOfURL:error:") fn open(player: std.ffi.Ptr<()>, url: std.ffi.Ptr<()>, error: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>>;
-    @objc("duration") fn length(player: std.ffi.Ptr<()>) -> f64;
-    @objc("currentTime") fn time(player: std.ffi.Ptr<()>) -> f64;
-    @objc("setCurrentTime:") fn seek(player: std.ffi.Ptr<()>, seconds: f64);
-    @objc("setNumberOfLoops:") fn loops(player: std.ffi.Ptr<()>, count:i64);
-    @objc("isPlaying") fn playing(player: std.ffi.Ptr<()>) -> bool;
-    @objc("play") fn play(player: std.ffi.Ptr<()>) -> bool;
-    @objc("pause") fn pause(player: std.ffi.Ptr<()>);
-    @objc("stop") fn stop(player: std.ffi.Ptr<()>);
-    @objc("release") fn release(player: std.ffi.Ptr<()>);
+    fn open(path: [u8]) -> i32 = "pocket_player_open";
+    fn stop() = "pocket_player_stop";
+    fn play() = "pocket_player_play";
+    fn pause() = "pocket_player_pause";
+    fn seek(ms: u64) = "pocket_player_seek";
+    fn elapsed() -> u64 = "pocket_player_elapsed";
+    fn duration() -> u64 = "pocket_player_duration";
+    fn state() -> i32 = "pocket_player_state";
+}
+
+@derive(Copy, Eq)
+enum DeckState { Empty, Preparing, Playing, Paused, Ended, Failed }
+
+fn deck_state() -> DeckState needs { DeckAudio } {
+    match DeckAudio.state() {
+        0 => .Empty, 1 => .Preparing, 2 => .Playing, 3 => .Paused, 4 => .Ended, _ => .Failed
+    }
 }
 
 // The desktop owns one player. Stop before removing the local file or quitting.
 pub struct Deck {
-    priv player: Option<std.ffi.Ptr<()>> = .None,
+    priv attached: bool = false,
     priv track: Option<Track> = .None,
     playing: bool = false, elapsed: u64 = 0, total: u64 = 0, looping:bool = false
 }
 
-fn Deck.set_loop(mut d:Deck,enabled:bool) needs { DeckAudio } {
-    if d.looping == enabled { return }
-    if d.player is .Some(p) {
-        DeckAudio.loops(p,if enabled { -1i64 } else { 0i64 })
-        d.looping = enabled
-    }
+fn Deck.detach(mut d: Deck) needs { DeckAudio } {
+    if d.attached { DeckAudio.stop(); d.attached = false }
 }
 
 pub fn Deck.stop(mut d: Deck) needs { DeckAudio } {
-    if d.player is .Some(p) {
-        DeckAudio.stop(p)
-        DeckAudio.release(p)
-    }
-    d.player = .None
-    d.looping = false
-    d.track = .None
-    d.playing = false
-    d.elapsed = 0
-    d.total = 0
+    d.detach()
+    d = Deck {}
 }
 
 fn Deck.loading(mut d: Deck, track: Track, autoplay: bool) {
@@ -53,65 +44,66 @@ fn Deck.loading(mut d: Deck, track: Track, autoplay: bool) {
 pub fn Deck.start(mut d: Deck, path: str, track: Track, autoplay: bool = true) -> bool needs { DeckAudio } {
     d.stop()
     if path.is_empty() || path.contains("\0") { return false }
-    let .Some(url) = DeckAudio.url(.None,path,0) else { return false }
-    let result = DeckAudio.open(DeckAudio.alloc(DeckAudio.players()),url,.None)
-    DeckAudio.free_url(url)
-    let .Some(p) = result else { return false }
-    let ms = (DeckAudio.length(p)*1000.0).to_u64()
-    if ms == 0 || (autoplay && !DeckAudio.play(p)) {
-        DeckAudio.release(p)
-        return false
-    }
-    d.player = .Some(p)
-    d.track = .Some(track.clone())
-    d.playing = autoplay
-    d.total = ms
+    if DeckAudio.open(path) != 1 { return false }
+    d.attached = true
+    d.loading(track,autoplay)
+    if autoplay { DeckAudio.play() }
     true
 }
 
 pub fn Deck.play(mut d: Deck) -> bool needs { DeckAudio } {
-    let .Some(p) = d.player else { return false }
-    if d.elapsed >= d.total { DeckAudio.seek(p,0.0); d.elapsed = 0 }
-    d.playing = DeckAudio.play(p)
-    d.playing
+    if !d.attached { return false }
+    if deck_state() is .Ended { d.seek(0) }
+    DeckAudio.play()
+    d.playing = true
+    true
 }
 
 pub fn Deck.pause(mut d: Deck) needs { DeckAudio } {
-    let .Some(p) = d.player else { return }
-    DeckAudio.pause(p)
-    d.elapsed = (DeckAudio.time(p)*1000.0).to_u64()
+    if !d.attached { return }
+    DeckAudio.pause()
     d.playing = false
 }
 
 // The seek action carries absolute milliseconds.
 pub fn Deck.seek(mut d: Deck, ms: u64) needs { DeckAudio } {
-    let .Some(p) = d.player else { return }
-    d.elapsed = std.num.min(ms,d.total)
-    DeckAudio.seek(p,d.elapsed.to_f64()/1000.0)
+    if !d.attached { return }
+    d.elapsed = if d.total == 0 { ms } else { std.num.min(ms,d.total) }
+    DeckAudio.seek(d.elapsed)
 }
 
 @derive(Copy)
-enum DeckTick { Steady, Ended, Interrupted }
+enum DeckTick { Steady, Ended, Interrupted, Failed }
 
-fn Deck.observe(mut d: Deck, running: bool, ms: u64) -> DeckTick {
-    if !d.playing { return .Steady }
-    d.playing = running
-    // AVAudioPlayer can reset currentTime to zero after reaching duration.
-    // Keep the last sample on reset; a stopped transport alone proves nothing.
-    if running || ms != 0 { d.elapsed = std.num.min(ms,d.total) }
-    if running { return .Steady }
-    if d.total > 0 && d.elapsed == d.total { return .Ended }
+fn Deck.observe(mut d: Deck, state: DeckState, ms: u64, total: u64) -> DeckTick {
+    // An accepted item can fail before the first play, even when opened paused.
+    if state is .Failed { return .Failed }
+    if total > 0 { d.total = total }
+    if state is .Preparing { return .Steady }
+    if state is .Playing || ms != 0 {
+        d.elapsed = if d.total == 0 { ms } else { std.num.min(ms,d.total) }
+    }
+    if !d.playing || state is .Playing { return .Steady }
+    d.playing = false
+    if state is .Ended { return .Ended }
     .Interrupted
 }
 
 fn Deck.tick(mut d: Deck) -> DeckTick needs { DeckAudio } {
-    if !d.playing { return .Steady }
-    let .Some(p) = d.player else { return .Steady }
-    let running = DeckAudio.playing(p)
-    let ms = (DeckAudio.time(p)*1000.0).to_u64()
-    let result = d.observe(running,ms)
-    if result is .Interrupted && ms == 0 && d.elapsed > 0 {
-        DeckAudio.seek(p,d.elapsed.to_f64()/1000.0)
+    if !d.attached { return .Steady }
+    let state = deck_state()
+    let ms = DeckAudio.elapsed()
+    let result = d.observe(state,ms,DeckAudio.duration())
+    if result is .Interrupted {
+        DeckAudio.pause()
+        if ms == 0 && d.elapsed > 0 { d.seek(d.elapsed) }
+    } else if result is .Ended && d.looping {
+        d.seek(0)
+        DeckAudio.play()
+        d.playing = true
+        return .Steady
+    } else if !d.playing && state is .Playing {
+        DeckAudio.pause()
     }
     result
 }
@@ -168,8 +160,9 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
     let wide = width >= 660.0
     let cover = width >= 472.0
     let pad = if cover { 16.0f32 } else { 4.0f32 }
-    let detail = if wide { std.num.min(240.0f32,width*0.26) } else { 0.0f32 }
-    let center = (width-240.0-3.0*pad-detail-if cover { 60.0f32 } else { 0.0f32 }).max(64.0)
+    // Leave at least 160 points for the timeline at the minimum window width.
+    let detail = if wide { std.num.min(240.0f32,width*0.26).min(width-548.0) } else { 0.0f32 }
+    let center = (width-280.0-3.0*pad-detail-if cover { 60.0f32 } else { 0.0f32 }).max(64.0)
     let base = v.style(ui.Style { bg:.Some(canvas_rgb(0xf8f8fa)) })
     let rule = v.style(ui.Style { bg:.Some(canvas_rgb(0xe4e4e9)) })
     v.col("deck",ui.Box { h:.Fixed(76.0),style:base }) { mut v =>
@@ -209,6 +202,8 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
                 }
                 if center > 140.0 { deck_timeline(d,mut v,center) }
             }
+            // AirPlay.m positions the native picker here, before Queue and the detail column.
+            v.spacer("airplay",.Fixed(40.0),.Fixed(40.0))
             deck_button(mut v,"queue","Play Queue","list.bullet",17.0,queue_state)
             if wide {
                 v.col("info",ui.Box { w:.Fixed(detail),h:.Fill,justify:.Center,gap:3.0 }) { mut v =>

@@ -99,6 +99,12 @@ with tempfile.TemporaryDirectory() as folder:
         mode = ".Standard { min_w_pt:900.0,min_h_pt:560.0 }"
         assert source.count(mode) == 1
         source = source.replace(mode, ".Headless {}")
+        # Dispatch AVFoundation events normally handled by the AppKit loop.
+        (package / "src/deck_loop_tests.blood").rename(package / "src/deck_loop.blood")
+        source = source.replace("ResizeCallback, AirPlay }", "ResizeCallback, AirPlay, DeckTestLoop }")
+        source = source.replace("let quit = false", """DeckTestLoop.run_until(
+            DeckTestLoop.main_loop(DeckTestLoop.loops()),DeckTestLoop.after(DeckTestLoop.dates(),0.001))
+        let quit = false""")
     for before, after in (
         ("needs { ui.WindowHost, std.sys.Process,", "needs { std.sys.Env, std.sys.Stdio, ui.WindowHost, std.sys.Process,"),
         ("let result = 0u8", "let result = 0u8\n    let stage = 0u64"),

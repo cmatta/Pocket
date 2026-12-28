@@ -453,8 +453,20 @@ extern service AppMenu {
     fn install_about() = "pocket_install_about";
 }
 
+extern service AirPlay {
+    fn update(visible:i32) = "pocket_airplay_update";
+    fn uninstall() = "pocket_airplay_uninstall";
+}
+
+fn show_airplay(d:Desktop) -> bool {
+    !d.session.closing && !d.signin.active && !account_open(d) &&
+    (!d.pod.active || d.pod.page == "Library") && d.menu.is_none() &&
+    d.local_menu.title.is_empty() && !d.picker.open && d.rename.title.is_empty() &&
+    !(d.playback.source is .Streaming) && (d.pod.active || (d.playback.track.is_some() && d.playback.job == 0))
+}
+
 fn run_desktop(config:Launch) -> u8
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput, ResizeCallback } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
     let shot = config.shot
     let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
         else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
@@ -466,6 +478,7 @@ fn run_desktop(config:Launch) -> u8
         PlaylistInput.install()
     }
     defer PlaylistInput.uninstall()
+    defer AirPlay.uninstall()
     let scene = ui.Scene.new<UiMsg>(1120.0,740.0)
     let d = preview_state()
     let helper = config.helper
@@ -526,6 +539,7 @@ fn run_desktop(config:Launch) -> u8
         let frame = scene.step_host_with(d,mut host,desktop_draw)
         let _ = host.present(mut scene,frame,false)
         if shot is .Some(path) { result = if host.screenshot(path) { 0u8 } else { 3u8 }; break }
+        AirPlay.update(if !finishing && !draining && show_airplay(d) { 1i32 } else { 0i32 })
         let wait = if sliding || d.picker.dragging { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
         let quit = false
         let (updated,alive) = poll_desktop(ResizeFrame { host:move host,scene:move scene,desktop:move d },wait,mut events)
@@ -795,7 +809,7 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
         let mode = SessionKeychain.dispatch()
         if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
         let config = try { prepare_desktop(mode == -2)? } catch {

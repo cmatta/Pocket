@@ -83,7 +83,7 @@ fn pocket.close_ready(mut d:Desktop,home:str) -> bool needs { std.sys.Fs }
 fn pocket.pixel_average(rgba:[u8]) -> ui.Color
 fn pocket.read_pixels(path: str) -> Option<CoverPixels> needs { CoverIO }
 fn pocket.cover_step(mut d:Desktop,mut host:ui.Window,width:f32,height:f32) needs {ui.WindowHost,CoverIO,std.sys.Fs}
-fn pocket.playback_tick(mut d: Desktop, tick: DeckTick) -> bool
+fn pocket.playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio }
 fn pocket.playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs }
 fn pocket.start_decoder(helper:str,path:str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError }
 fn pocket.decoder_step(mut d:Desktop,mut task:Option<std.sys.IoChild>,helper:str) -> bool needs { std.sys.Process }
@@ -107,7 +107,7 @@ fn pocket.restore_copy(mut reader:Desktop,plex:Desktop,dir:str,key:str) -> bool 
 fn pocket.prepare_desktop(broker:bool) -> Launch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError, std.os.Errno }
 pub fn pocket_live_resize(target:u64, event:ui.engine.HostEvent, id:u64) -> u64 needs { ui.WindowHost }
 fn pocket.poll_desktop(move frame:ResizeFrame, wait:u64, mut events:[ui.engine.HostEvent]) -> (ResizeFrame,bool) needs { ui.WindowHost, ResizeCallback }
-fn pocket.run_desktop(config:Launch) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput, ResizeCallback }
+fn pocket.run_desktop(config:Launch) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput, ResizeCallback, AirPlay }
 ```
 
 ## plex

@@ -1,6 +1,6 @@
 namespace pocket
 
-// Only use the bundled, file-only decoder after AVAudioPlayer rejects an
+// Only use the bundled, file-only decoder after AVPlayer rejects an
 // original. Input and output share the per-request scratch file prefix.
 fn start_decoder(helper:str,path:str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let dir = try { std.path.parent(helper)? } catch {

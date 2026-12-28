@@ -343,6 +343,7 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
     } else if stage == 4 {
         if d.playback.media.loading != 0 || d.playback.reset { return false }
         if std.sys.Env.var_non_empty("DECODE_TEST").is_some() {
+            if d.playback.source is .Original || d.deck.total == 0 { return false }
             assert d.playback.source is .Converted
         } else {
             assert d.playback.source is .Streaming

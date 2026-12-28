@@ -32,6 +32,14 @@ tests/playback.sh
   clang -fobjc-arc -Wall -Wextra -Werror tests/playlist_input.m ui/src/PlaylistInput.m -framework AppKit -o "$work/playlist-input"
   "$work/playlist-input"
   echo "Playlist secondary-click routing passed."
+  clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror ui/src/Player.m tests/player.m \
+    -framework Foundation -framework AVFoundation -framework CoreMedia -o "$work/player"
+  TMPDIR="$work/" "$work/player"
+  echo "Silent AVPlayer item replacement, interruption and seek checks passed."
+  clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror ui/src/AirPlay.m tests/airplay.m \
+    -framework AppKit -framework Foundation -framework AVKit -framework AVFoundation -o "$work/airplay"
+  "$work/airplay"
+  echo "Offscreen AirPlay picker binding, hit testing and resize checks passed."
 )
 python3 tests/pipeline.py
 if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then

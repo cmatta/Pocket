@@ -134,7 +134,7 @@ albums, Pocket uses Plex's album duration if supplied and omits the runtime
 when only a partial track list is available.
 
 Playing a song leaves the Collection unchanged. For unsupported streams,
-Pocket downloads a temporary original. If AVAudioPlayer rejects it, Pocket runs the bundled file-only FFmpeg
+Pocket downloads a temporary original. If AVPlayer rejects it, Pocket runs the bundled file-only FFmpeg
 in the background and plays a temporary 256 kbps AAC copy. Skipping a track
 cancels pending conversion. The original on Plex stays untouched. See the
 [FFmpeg source and distribution notes](../audio/README.md#building-and-shipping-ffmpeg).

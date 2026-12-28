@@ -1,0 +1,79 @@
+namespace pocket
+
+fn await_deck(expected: DeckState) -> bool needs { DeckTestLoop, std.sys.Clock, DeckAudio } {
+    let timer = std.time.Timer.start()
+    let runloop = DeckTestLoop.main_loop(DeckTestLoop.loops())
+    while timer.elapsed_ms() < 8000 {
+        let state = deck_state()
+        if state == expected { return true }
+        if state is .Failed || state is .Empty { return false }
+        DeckTestLoop.run_until(runloop,DeckTestLoop.after(DeckTestLoop.dates(),0.01))
+    }
+    false
+}
+
+test "only recognized local audio headers get a filename hint" {
+    assert local_audio_suffix("RIFF1234WAVE") == ".wav"
+    assert local_audio_suffix("RIFF1234xxxx").is_empty()
+    assert local_audio_suffix("0000ftypM4A ") == ".m4a"
+    assert local_audio_suffix("FORM1234AIFF") == ".aiff"
+    assert local_audio_suffix("fLaC12345678") == ".flac"
+    assert local_audio_suffix("ID3abcdefghi") == ".mp3"
+    assert local_audio_suffix([255,251,0,0,0,0,0,0,0,0,0,0]) == ".mp3"
+    assert local_audio_suffix([255,241,0,0,0,0,0,0,0,0,0,0]) == ".aac"
+    assert local_audio_suffix("RIFF").is_empty()
+}
+
+test "preparing and seeking keep playback intent and the requested timeline position" {
+    let deck = Deck {}
+    deck.playing = true
+    assert deck.observe(.Preparing,0,0) is .Steady && deck.playing
+    assert deck.observe(.Playing,400,1000) is .Steady
+    assert deck.observe(.Preparing,0,0) is .Steady && deck.elapsed == 400 && deck.total == 1000
+    deck.playing = false
+    assert deck.observe(.Preparing,700,1000) is .Steady && deck.elapsed == 400
+    assert deck.observe(.Paused,700,1000) is .Steady && deck.elapsed == 700
+    assert deck.observe(.Failed,0,0) is .Failed && deck.elapsed == 700
+}
+
+test "a paused asynchronous item failure requests conversion once and keeps the seek" {
+    provide { std.sys.Host, DeckAudio, DeckTestLoop } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        defer DeckAudio.stop()
+        let d = preview_state()
+        d.scratch = temp.path()
+        d.core.lib.tracks[0].id = "invalid-audio"
+        play_indices(mut d,[0,1],"play",0)
+        playback_action(mut d,"pause","")
+        playback_action(mut d,"seek","250")
+        let path = d.playback.path.clone()
+        std.sys.Fs.write_atomic(path,"invalid original")?
+        let id = d.playback.job
+        assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true}")
+        assert playback_step(mut d)
+        if d.playback.source is .Original {
+            assert await_deck(.Failed)
+            assert playback_step(mut d)
+        }
+        assert d.playback.source is .NeedsDecode && d.playback.media.loading == 1
+        assert !d.deck.playing && deck_state() is .Empty && d.playback.seek == .Some(250)
+        assert !playback_step(mut d) && std.sys.Fs.exists(path)?
+
+        // Simulate the decoder returning an unreadable output.
+        d.playback.discard.push(path.clone())
+        d.playback.path = "$path.m4a"
+        std.sys.Fs.write_atomic(d.playback.path,"invalid conversion")?
+        d.playback.source = .Converted
+        d.playback.media.loading = 0
+        d.playback.reset = true
+        assert playback_step(mut d)
+        if d.playback.track.is_some() {
+            assert await_deck(.Failed)
+            assert playback_step(mut d)
+        }
+        assert d.playback.track.is_none() && d.core.position == 0 && deck_state() is .Empty
+        assert d.status == "Unable to play this audio format."
+        assert playback_step(mut d) && !std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$path.m4a")?
+    }
+}

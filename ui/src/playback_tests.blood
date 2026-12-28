@@ -80,39 +80,43 @@ test "desktop player isolates late downloads and preserves queue order" {
 }
 
 test "only an observed end advances playback, once even when the player rewinds" {
+    provide { DeckAudio } { check_observed_end() }
+}
+
+fn check_observed_end() needs { DeckAudio, std.test.Asserts } {
     let d = preview_state()
     d.scratch = "/mock"
     for i in 0..2 { d.core.lib.tracks[i].id = "test-$i" }
     play_indices(mut d,[0,1],"play",0)
     let id = d.playback.job
     assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true}")
-    d.deck.total = 1000
     d.deck.playing = true
-    assert d.deck.observe(true,400) is .Steady
-    let stopped = d.deck.observe(false,0)
+    assert d.deck.observe(.Playing,400,1000) is .Steady
+    let stopped = d.deck.observe(.Paused,0,0)
     assert playback_tick(mut d,stopped)
     assert d.core.position == 0 && d.playback.job == 0 && d.playback.track.is_some()
     assert !d.deck.playing && d.deck.elapsed == 400 && d.playback.media.playing == 0
     assert d.status == "Playback interrupted."
-    assert d.deck.observe(false,0) is .Steady
+    assert d.deck.observe(.Paused,0,1000) is .Steady
     playback_action(mut d,"pause","")
     assert d.playback.media.playing == 1
     d.deck.playing = true
-    assert d.deck.observe(false,999) is .Interrupted
+    assert d.deck.observe(.Paused,999,1000) is .Interrupted
     d.deck.playing = true
-    assert d.deck.observe(true,1000) is .Steady
-    let ended = d.deck.observe(false,0)
+    assert d.deck.observe(.Playing,1000,1000) is .Steady
+    assert d.deck.observe(.Paused,1000,1000) is .Interrupted
+    d.deck.playing = true
+    let ended = d.deck.observe(.Ended,0,1000)
     assert playback_tick(mut d,ended)
     assert d.core.position == 1 && d.playback.job != 0
-    assert d.deck.observe(false,0) is .Steady
-    d.deck.playing = true
-    assert d.deck.observe(false,1000) is .Ended
+    assert d.deck.observe(.Ended,0,1000) is .Steady
 }
 
 test "desktop player loads a silent WAV paused, seeks and releases its file" {
-    provide { std.sys.Host, DeckAudio } {
+    provide { std.sys.Host, DeckAudio, DeckTestLoop } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
+        defer DeckAudio.stop()
         let d = preview_state()
         d.scratch = temp.path()
         d.core.lib.tracks[0].id = "test-audio"
@@ -133,21 +137,32 @@ test "desktop player loads a silent WAV paused, seeks and releases its file" {
         std.sys.Fs.write_atomic(path,wav.view_of())?
         let id = d.playback.job
         assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true,\"data\":null}")
-        assert playback_step(mut d) && !d.deck.playing && d.deck.total == 1000
+        assert playback_step(mut d) && !d.deck.playing
+        let local = d.playback.path.clone()
+        assert await_deck(.Paused)
+        let _ = playback_step(mut d)
+        assert !d.deck.playing && d.deck.total == 1000
         playback_action(mut d,"seek","400")
         assert playback_step(mut d) && d.deck.elapsed == 400
+        assert await_deck(.Paused) && DeckAudio.elapsed() == 400
         playback_action(mut d,"pause","")
         assert playback_step(mut d) && d.deck.playing
+        assert await_deck(.Playing)
         // Stop the transport behind the deck's back, as an interruption would.
-        let .Some(player) = d.deck.player else { assert false; return }
-        DeckAudio.pause(player)
+        DeckAudio.pause()
+        assert await_deck(.Paused)
         assert playback_step(mut d) && !d.deck.playing
         assert d.status == "Playback interrupted." && d.playback.media.playing == 0
-        assert !playback_step(mut d) && !d.deck.playing && std.sys.Fs.exists(path)?
+        assert !playback_step(mut d) && !d.deck.playing && std.sys.Fs.exists(local)?
         playback_action(mut d,"pause","")
         assert playback_step(mut d) && d.deck.playing
+        playback_action(mut d,"repeat","")
+        assert await_deck(.Ended)
+        let _ = playback_step(mut d)
+        assert d.deck.playing && d.deck.elapsed == 0 && d.playback.job == 0
+        assert await_deck(.Playing) && std.sys.Fs.exists(local)?
         stop_playback(mut d)
-        assert !d.deck.playing && d.core.queue.is_empty()
-        assert !std.sys.Fs.exists(path)?
+        assert !d.deck.playing && d.core.queue.is_empty() && deck_state() is .Empty
+        assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(local)?
     }
 }

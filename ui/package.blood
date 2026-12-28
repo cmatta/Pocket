@@ -6,13 +6,12 @@ Package {
         symbols: ["pocket_*","CFURLCreateFromFileSystemRepresentation","CFRelease",
             "CGImageSourceCreateWithURL","CGImageSourceCreateImageAtIndex",
             "CGImageGetWidth","CGImageGetHeight","CGColorSpaceCreateDeviceRGB",
-            "CGBitmapContextCreate","CGContextDrawImage","AVAudioPlayer","alloc",
-            "initWithContentsOfURL:error:","duration","currentTime","setCurrentTime:",
-            "isPlaying","play","pause","stop","release","setNumberOfLoops:"]
+            "CGBitmapContextCreate","CGContextDrawImage",
+            "NSRunLoop","mainRunLoop","NSDate","dateWithTimeIntervalSinceNow:","runUntilDate:"]
         macos: Link {
-            c_sources: ["src/Keychain.m","src/About.m","src/PlaylistInput.m"]
+            c_sources: ["src/Keychain.m","src/About.m","src/PlaylistInput.m","src/Player.m","src/AirPlay.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFAudio","Security","Foundation"]
+            frameworks: ["CoreFoundation","ImageIO","CoreGraphics","AVFoundation","CoreMedia","AVKit","Security","Foundation"]
         }
     }
     deps: [

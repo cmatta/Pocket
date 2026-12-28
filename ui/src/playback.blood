@@ -250,7 +250,7 @@ fn playback_reply(mut d: Desktop, id: u64, line: str) -> bool {
     true
 }
 
-fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool {
+fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio } {
     match tick {
         .Steady => return false,
         .Ended => playback_action(mut d,"ended",""),
@@ -258,13 +258,59 @@ fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool {
             d.playback.media.playing = 0
             d.status = "Playback interrupted."
         },
+        .Failed => {
+            let elapsed = d.deck.elapsed
+            d.deck.stop()
+            if d.playback.source is .Original && d.playback.track is .Some(t) {
+                if elapsed > 0 && d.playback.seek.is_none() { d.playback.seek = .Some(elapsed) }
+                d.playback.source = .NeedsDecode
+                d.playback.media.loading = 1
+                d.deck.loading(t,d.playback.media.playing != 0)
+                d.status = "Preparing audio…"
+            } else {
+                retire_audio(mut d)
+                d.status = "Unable to play this audio format."
+            }
+        },
     }
     true
 }
 
+// The workers intentionally write extensionless files. AVPlayer can reject
+// even a PCM WAV without a type hint. Rename only a completed scratch copy;
+// the decoder and retirement then use that same path.
+fn local_audio_suffix(bytes: [u8]) -> str {
+    if bytes.len() < 12 { return "" }
+    if std.bytes.starts_with(bytes,"RIFF") && std.bytes.starts_with(bytes[8..],"WAVE") { return ".wav" }
+    if std.bytes.starts_with(bytes[4..],"ftyp") { return ".m4a" }
+    if std.bytes.starts_with(bytes,"fLaC") { return ".flac" }
+    if std.bytes.starts_with(bytes,"FORM") && std.bytes.starts_with(bytes[8..],"AIF") { return ".aiff" }
+    if std.bytes.starts_with(bytes,"ID3") { return ".mp3" }
+    if bytes[0] == 255 && (bytes[1] & 224) == 224 {
+        return if (bytes[1] & 6) == 0 { ".aac" } else { ".mp3" }
+    }
+    ""
+}
+
+fn hint_local_audio(mut path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let header = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd,0,12,mut header)?
+    let suffix = local_audio_suffix(header.view_of())
+    if suffix.is_empty() { return }
+    let named = "$path$suffix"
+    std.sys.Fs.rename(path,named)?
+    path = move named
+}
+
 fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
     let changed = d.playback.reset
-    if changed && !(d.playback.source is .Streaming) { d.deck.stop() }
+    if changed {
+        // A first stream clock can arrive before the old file is retired.
+        if d.playback.source is .Streaming { d.deck.detach() }
+        else { d.deck.stop() }
+    }
     for path in d.playback.discard {
         try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => continue }
     }
@@ -292,19 +338,20 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
         d.deck.loading(t,autoplay)
         return true
     }
-    if changed && !d.deck.start(d.playback.path,t,autoplay) {
-        if d.playback.source is .Original {
-            d.playback.source = .NeedsDecode
-            d.playback.media.loading = 1
-            d.deck.loading(t,autoplay)
-            d.status = "Preparing audio…"
-            return true
+    if changed && d.playback.source is .Original {
+        try { hint_local_audio(mut d.playback.path)? } catch {
+            std.sys.IoError { .. } => {
+                retire_audio(mut d)
+                d.status = "Unable to prepare the local audio file."
+                return true
+            }
         }
-        retire_audio(mut d)
-        d.status = "Unable to play this audio format."
-        return true
     }
-    d.deck.set_loop(d.core.repeat == "song")
+    // Apply a saved position before starting a fallback or converted item.
+    if changed && !d.deck.start(d.playback.path,t,autoplay && d.playback.seek.is_none()) {
+        return playback_tick(mut d,.Failed)
+    }
+    d.deck.looping = d.core.repeat == "song"
     if d.playback.seek is .Some(ms) {
         d.deck.seek(ms)
         d.playback.seek = .None
@@ -321,8 +368,9 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
     }
     if changed { d.status = if autoplay { "Playing" } else { "Paused" } }
     let before = d.deck.elapsed
+    let total = d.deck.total
     let tick = d.deck.tick()
-    playback_tick(mut d,tick) || changed || before/100 != d.deck.elapsed/100
+    playback_tick(mut d,tick) || changed || total != d.deck.total || before/100 != d.deck.elapsed/100
 }
 
 fn stop_playback(mut d: Desktop) needs { DeckAudio,std.sys.Fs } {

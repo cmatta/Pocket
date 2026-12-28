@@ -53,7 +53,7 @@ desktop without opening a window or replacing the app:
     case "$f" in *_tests.blood) continue ;; esac
     cp "$f" "$work/src/"
   done
-  cp ui/src/*.blood ui/src/Keychain.m ui/src/About.m ui/src/PlaylistInput.m "$work/src/"
+  cp ui/src/*.blood ui/src/{Keychain,About,PlaylistInput,Player,AirPlay}.m "$work/src/"
   cd "$work"
   export MACOSX_DEPLOYMENT_TARGET=26.0
   blood check

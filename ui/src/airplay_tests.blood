@@ -1,0 +1,26 @@
+namespace pocket
+
+test "AirPlay follows the desktop player and stays clear of overlays" {
+    let d = preview_state()
+    assert !show_airplay(d)
+    d.playback.track = .Some(d.core.lib.tracks[0].clone())
+    d.playback.job = 1
+    d.playback.source = .Streaming
+    assert !show_airplay(d)
+    d.playback.source = .Original
+    d.playback.job = 0
+    assert show_airplay(d)
+    d.picker.open = true
+    assert !show_airplay(d)
+    d.picker.open = false
+    d.menu = .Some(0)
+    assert !show_airplay(d)
+    d.menu = .None
+    d.pod.active = true
+    d.pod.page = "Overview"
+    assert !show_airplay(d)
+    d.pod.page = "Library"
+    assert show_airplay(d)
+    d.session.closing = true
+    assert !show_airplay(d)
+}

@@ -1,0 +1,11 @@
+namespace pocket
+
+// Headless polling services the UI inbox but doesn't dispatch AVFoundation
+// main-queue events. Only the offscreen test harness needs this adapter.
+extern service DeckTestLoop {
+    @objc_class("NSRunLoop") fn loops() -> std.ffi.Ptr<()>;
+    @objc("mainRunLoop") fn main_loop(cls: std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc_class("NSDate") fn dates() -> std.ffi.Ptr<()>;
+    @objc("dateWithTimeIntervalSinceNow:") fn after(cls: std.ffi.Ptr<()>, seconds: f64) -> std.ffi.Ptr<()>;
+    @objc("runUntilDate:") fn run_until(runloop: std.ffi.Ptr<()>, date: std.ffi.Ptr<()>);
+}
