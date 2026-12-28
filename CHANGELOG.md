@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.11
+
+- Resume from the displayed position if the audio player resets to the beginning while a song is paused.
+
 ## 0.5.0-beta.10
 
 - When you quit during an iPod transfer, playback stops as the window closes. Pocket still finishes pending device writes safely.

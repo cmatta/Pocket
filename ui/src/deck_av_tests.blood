@@ -184,6 +184,31 @@ test "only recognized local audio headers get a filename hint" {
     assert local_audio_suffix("RIFF").is_empty()
 }
 
+test "a transport reset while already paused preserves the resume position" {
+    provide { std.sys.Host,DeckAudio,DeckTestLoop } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        defer DeckAudio.stop()
+        let path = "${temp.path()}/silent.wav"
+        let wav = silent_second()
+        std.sys.Fs.write_atomic(path,wav.view_of())?
+        let deck = Deck {}
+        assert deck.start(path,preview_state().core.lib.tracks[0],false) && await_deck(.Paused)
+        deck.seek(400)
+        assert await_deck(.Paused) && deck.tick() is .Steady && deck.elapsed == 400
+        // Reset AVPlayer directly, without a user seek or a receiver.
+        DeckAudio.seek(0)
+        assert await_deck(.Paused) && DeckAudio.elapsed() == 0
+        assert deck.tick() is .Steady && !deck.playing && deck.elapsed == 400
+        assert deck.play()
+        deck.pause()
+        assert await_deck(.Paused) && DeckAudio.elapsed() >= 400
+        deck.seek(0)
+        assert await_deck(.Paused) && deck.tick() is .Steady && deck.elapsed == 0
+        assert !deck.restore_position && !deck.interrupted
+    }
+}
+
 test "preparing and seeking keep playback intent and the requested timeline position" {
     let deck = Deck {}
     deck.playing = true

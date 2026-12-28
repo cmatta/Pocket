@@ -116,6 +116,11 @@ fn Deck.observe(mut d: Deck, state: DeckState, ms: u64, total: u64) -> DeckTick 
         d.clear_observation()
         return .Ended
     }
+    // A transport reset can also happen after an explicit pause. Preserve
+    // the displayed position without treating a late end as permission to play.
+    if !d.playing && state is .Paused && ms == 0 && d.elapsed > 0 {
+        d.restore_position = true
+    }
     if !d.playing || state is .Playing { return .Steady }
     d.playing = false
     d.interrupted = state is .Paused
