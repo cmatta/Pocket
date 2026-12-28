@@ -1,5 +1,12 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.12
+
+- Adjust Pocket’s volume in the player. Click the speaker to mute or restore the previous level.
+- Open Queue beside your library. The track list adjusts to fit, and the player stays in place.
+- Click the player artwork to open the current album, then click the artist’s name to browse their albums. Back now names the playlist you came from.
+- Drag the space beside the window controls to move Pocket. Double-click there to use your macOS title-bar setting: Fill, Zoom, Minimize, or Do Nothing.
+
 ## 0.5.0-beta.11
 
 - Resume from the displayed position if the audio player resets to the beginning while a song is paused.

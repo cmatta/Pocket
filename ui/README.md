@@ -141,7 +141,10 @@ when only a partial track list is available.
 
 The AirPlay button beside Queue opens the system picker for the desktop
 player. Pocket uses one AVPlayer for Plex ranges, iPod copies and converted
-files. See [AirPlay verification](../docs/airplay.md) for receiver checks
+files. macOS supplies the device list and its icons. Use the slider at the
+right of the player to adjust Pocket’s volume, or click the speaker to mute
+and unmute. The receiving device may have a separate volume control.
+See [AirPlay verification](../docs/airplay.md) for receiver checks
 that require a physical speaker.
 
 While a track is loaded, Pocket publishes title, artist, album, elapsed
@@ -156,7 +159,10 @@ in the background and plays a temporary 256 kbps AAC copy. Skipping a track
 cancels pending conversion. The original on Plex stays untouched. See the
 [FFmpeg source and distribution notes](../audio/README.md#building-and-shipping-ffmpeg).
 
-The list button beside the timeline opens **Queue**. Play an album to queue
+Click the player artwork to open the current album without interrupting
+playback. Click the artist name on an album to browse that artist’s records.
+The list button beside AirPlay opens **Queue** alongside the library.
+Play an album to queue
 the whole record, or start on any song for the rest of the album. Use **Play
 Next** or **Add to Queue** from a song’s menu. Click an upcoming song to jump
 to it, drag its handle to reorder, or click the minus to remove it. A dark
