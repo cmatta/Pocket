@@ -7,10 +7,13 @@ test "desktop volume follows pointer capture and the speaker restores the last l
         let sh = ui.FakeShell {}
         w.prefer(.Instant)
         let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
-        let slider = if width == 900.0 { 119.0f32 } else { 132.0f32 }
+        let slider = if width == 900.0 { 77.0f32 } else { 132.0f32 }
         let x = width-16.0-slider*0.5
         let y = 721.0f32
         let speaker = width-16.0-slider-14.0
+        // The Pocket label is outside both the mute target and the drag area.
+        w.input_with(mut d,.Down { x:speaker-30.0,y },desktop_draw,route_desktop)
+        w.input_with(mut d,.Up { x:speaker-30.0,y },desktop_draw,route_desktop)
         w.input_with(mut d,.Move { x,y },desktop_draw,route_desktop)
         assert d.volume.percent == 100 && !d.volume.muted && !d.volume.dirty
         w.input_with(mut d,.Down { x,y },desktop_draw,route_desktop)

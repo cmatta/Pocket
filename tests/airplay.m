@@ -105,6 +105,10 @@ int main(void) {
                   picker.player == player, @"Bind one picker above the host to the desktop player");
         NSCAssert([picker.accessibilityRole isEqual:NSAccessibilityButtonRole] &&
                   picker.accessibilityLabel.length, @"Missing native accessible button");
+        NSCAssert([picker.toolTip containsString:@"volume"] &&
+                  [picker.accessibilityHelp containsString:@"player volume"] &&
+                  [picker.accessibilityHelp containsString:@"AirPlay speakers"],
+                  @"Explain speaker and player volume without replacing the native button");
         checkSlot(picker, host, 786.1);
         player = [AVPlayer new];
         player.muted = YES;

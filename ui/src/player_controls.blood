@@ -246,7 +246,9 @@ pub fn draw_deck(d: Deck, mut v: ui.View<UiMsg>, width: f32, status: str, summar
                 if center > 140.0 { deck_timeline(d,mut v,center,request) }
             }
             // AirPlay.m positions the native picker here, before Queue and the detail column.
-            v.spacer("airplay",.Fixed(40.0),.Fixed(40.0))
+            v.col("airplay",ui.Box { w:.Fixed(40.0),h:.Fill,justify:.End }) { mut v =>
+                canvas_label(mut v,"label","AirPlay",40.0,17.0,11.0,ui.FACE_MEDIUM,0x55555c,.Center)
+            }
             deck_button(mut v,"queue","Play Queue","list.bullet",17.0,queue_state)
             if wide {
                 v.col("info",ui.Box { w:.Fixed(detail),h:.Fill,justify:.Center,gap:1.0 }) { mut v =>

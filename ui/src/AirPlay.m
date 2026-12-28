@@ -94,8 +94,11 @@ void pocket_airplay_update(int32_t visible) {
     if (visible && !picker) {
         picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 40, 40)];
         picker.routePickerButtonBordered = NO;
-        // AVKit supplies a localized accessibility label and the button action.
-        picker.toolTip = @"AirPlay";
+        // AVKit owns the selected routes. The Mac's default Core Audio output
+        // can be unrelated to this player, even when it too uses AirPlay.
+        picker.toolTip = @"AirPlay: choose speakers and adjust their volume where available";
+        picker.accessibilityHelp = @"Choose AirPlay speakers and adjust their volume where available. "
+                                    "The Pocket slider adjusts player volume.";
         layoutPicker(root);
         // Blood dispatches native input to siblings above its Metal view.
         [root addSubview:picker positioned:NSWindowAbove relativeTo:nil];
