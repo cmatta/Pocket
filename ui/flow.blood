@@ -354,14 +354,14 @@ fn flow(mut d:Desktop,mut stage:u64) -> bool needs {std.sys.Env,std.sys.Stdio} {
         desktop_action(mut d,"seek","${d.deck.total-200}")
     } else if stage == 5 {
         if d.playback.media.loading != 0 || d.playback.reset { return false }
-        if d.playback.source is .Streaming && d.playback.media.request == 1 { return false }
+        // Repeat one seeks the same player item, including on Plex streams.
+        assert d.playback.media.request == 1
         if d.deck.elapsed > d.deck.total-300 { return false }
         assert d.deck.playing && d.deck.looping
         desktop_action(mut d,"repeat","")
         desktop_action(mut d,"seek","${d.deck.total-200}")
     } else if stage == 6 {
-        let previous = if std.sys.Env.var_non_empty("DECODE_TEST").is_some() { 1u64 } else { 2u64 }
-        if d.playback.media.request <= previous { assert d.status != "Playback interrupted."; return false }
+        if d.playback.media.request <= 1 { assert d.status != "Playback interrupted."; return false }
         if d.playback.media.loading != 0 || d.playback.reset || d.deck.elapsed == 0 { return false }
         assert d.deck.playing && !d.deck.looping
         desktop_action(mut d,"repeat","")

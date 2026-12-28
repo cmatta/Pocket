@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.2
+
+- Use the AirPlay picker for Plex streams and iPod tracks. Pocket keeps the same player when you change songs, seek or switch to a temporary local copy.
+
 ## 0.5.0-beta.1
 
 - Try the native AirPlay picker beside Queue when playing iPod tracks or temporary local copies. Direct Plex streams still use the existing player in this beta.

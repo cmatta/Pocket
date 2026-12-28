@@ -1,5 +1,6 @@
 """Exercise the Blood desktop offscreen unless POCKET_VISIBLE_TESTS=1."""
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import urllib.parse
+import wave
 
 root = Path(__file__).resolve().parents[1]
 fixtures = runpy.run_path(str(root / "plex/test.py"))
@@ -58,7 +60,17 @@ def routes(sample="silence.flac"):
 with tempfile.TemporaryDirectory() as folder:
     tmp = Path(folder)
     env = dict(os.environ, MOCK_DIR=folder, MOCK_COUNT_LOADS="1", HOME=folder, TMPDIR=folder)
-    (tmp / "routes").write_text(json.dumps(routes()))
+    # Drive multiple 128 KiB resource reads, including a seek near EOF.
+    table = routes("silence.wav")
+    pcm = io.BytesIO()
+    with wave.open(pcm, "wb") as wav:
+        wav.setparams((2, 2, 44100, 0, "NONE", ""))
+        wav.writeframes(bytes(44100 * 4 * 4))
+    part = fixtures["part"].replace(".flac", ".wav")
+    for suffix in ("", "?stripTags=0"):
+        table[f"GET {fixtures['server']}{part}{suffix} access"] = dict(
+            base64=base64.b64encode(pcm.getvalue()).decode())
+    (tmp / "routes").write_text(json.dumps(table))
     shutil.copytree(root / "plex", tmp / "plex", ignore=shutil.ignore_patterns(".blood", "plex", "plex-mock"))
     # Exceed the old three-retry ceiling after restoring two stalled songs.
     # The fifth request must succeed without another UI action.

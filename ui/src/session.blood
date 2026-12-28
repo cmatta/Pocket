@@ -7,13 +7,13 @@ enum WorkerRequest {
     Browse { kind:str, parent:str, offset:u64, limit:u64, query:str },
     Members { kind:str, parent:str },
     Thumbnail { key:str, serial:u64 },
-    Stream { track:str },
+    Resource { track:str },
     Audio { track:str, serial:u64 },
     CreatePlaylist { title:str, ids:Vec<str> },
     AppendPlaylist { playlist:str, track:str },
 }
 
-enum Outgoing { Send(u64,WorkerRequest), Cancel(u64), Control(u64,u64,u64) }
+enum Outgoing { Send(u64,WorkerRequest), Cancel(u64), Range(str) }
 
 struct Session {
     closing:bool = false, discard:bool = false, viewport_dirty:bool = true,
@@ -130,10 +130,22 @@ fn session_error(mut d:Desktop, message:str) {
     d.session.disconnect = true
 }
 
-fn receive_line(mut d:Desktop,line:str,home:str) needs { std.sys.Fs } {
+// Range traffic can arrive many times per second. Let playback_step update
+// the clock; don't rebuild the library or schedule artwork for every chunk.
+fn receive_worker_line(mut d:Desktop,line:str,home:str) -> bool needs { std.sys.Fs } {
     let env = try { std.json.decode<Envelope>(line)? } catch {
-        std.json.Bad { .. } => { session_error(mut d,"Plex disconnected. Try connecting again."); return }
+        std.json.Bad { .. } => { session_error(mut d,"Plex disconnected. Try connecting again."); return true }
     }
+    receive_visible(mut d,env,line,home)
+}
+
+fn receive_visible(mut d:Desktop,env:Envelope,line:str,home:str) -> bool needs { std.sys.Fs } {
+    let audio = env.ok && env.id != 0 && env.id == d.playback.resource.job
+    receive_envelope(mut d,env,line,home)
+    !audio
+}
+
+fn receive_envelope(mut d:Desktop,env:Envelope,line:str,home:str) needs { std.sys.Fs } {
     // Zero is the local sentinel for no handshake. A reply must never use it.
     if env.id == 0 {
         session_error(mut d,"Invalid Plex response ID.")
@@ -199,8 +211,9 @@ fn send_pending(mut d:Desktop,mut link:Connection) {
     for item in move pending {
         match move item {
             .Cancel(id) => cancel_request(mut link,id),
-            .Control(id,play,seek) => {
-                link.outgoing.push_str("{\"control\":$id,\"play\":$play,\"seek\":$seek}\n")
+            .Range(line) => {
+                link.outgoing.push_str(line)
+                link.outgoing.push_str("\n")
                 flush_worker(mut link)
             },
             .Send(id,command) => {

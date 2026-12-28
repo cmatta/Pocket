@@ -1,5 +1,6 @@
 """Exercise the helper as a subprocess with fake Plex responses only."""
 import base64
+import fcntl
 import json
 import os
 import select
@@ -573,6 +574,199 @@ def launch(*args, hold=""):
 def finish(p, expected=0):
     stdout, stderr = p.communicate(b"\n", timeout=15)
     assert p.returncode == expected, (stdout, stderr)
+
+
+def resource_test():
+    fixtures()
+    run("login")
+    run("library", run("profile", "42", line="\n")[0]["id"])
+    lookup = f"GET {server}/library/metadata/12 access"
+    media = f"GET {server}{part} access"
+    stale = dict(track, Media=[dict(Part=[dict(key=part, size=1)])])
+    date = "Wed, 21 Oct 2015 07:28:00 GMT"
+    tag = '"version-one"'
+    gate = root / "failure-gate"
+    key = 0
+    with subprocess.Popen([here / "plex-mock", "worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, bufsize=0, env=dict(os.environ, MOCK_DIR=str(root),
+                          MOCK_COUNT_LOADS="1", MOCK_RANGE_FAILURE_GATE=str(gate))) as p:
+        def send(**msg):
+            p.stdin.write(json.dumps(msg).encode() + b"\n")
+
+        def receive(ok=True, event_id=None):
+            assert select.select([p.stdout], [], [], 5)[0], key
+            raw = p.stdout.readline(192*1024)
+            assert raw.endswith(b"\n") and not any(s in raw for s in
+                [b"https:", b"access", b"switched", b"endpoint", b"version-one", b"library/parts"])
+            event = json.loads(raw)
+            assert event["id"] == (key if event_id is None else event_id) and event["ok"] is ok, event
+            return event["data"] if ok else event
+
+        def start(total=8, **params):
+            nonlocal key
+            key += 1
+            fixtures({lookup: dict(MediaContainer=dict(Metadata=[stale])),
+                      media: dict({"base64": "b3JpZ2luYWw="}, **params),
+                      f"GET {server}{original} access": dict(httpStatus=403)})
+            send(id=key, args=["resource", scoped_id(12)])
+            assert receive() == dict(stream="ready", ext="flac", total=total)
+
+        def read(seq, offset=0, length=3):
+            send(read=key, seq=seq, offset=offset, length=length)
+
+        def expect(seq, offset, data):
+            event = receive()
+            assert base64.b64decode(event.pop("bytes"), validate=True) == data
+            assert event == dict(stream="bytes", seq=seq, offset=offset, length=len(data))
+
+        def cancel():
+            send(cancel=key)
+            assert receive(False)["error"] == "Cancelled."
+
+        try:
+            send(id=0, args=["resource", scoped_id(12)])
+            assert receive(False)["error"]
+            key += 1
+            send(id=key, args=["resource", scoped_id(12, ("42", "machine", "8"))])
+            assert receive(False)["error"]
+            key += 1
+            unsupported = dict(track, Media=[dict(Part=[dict(key=part.replace(".flac", ".xyz"))])])
+            fixtures({lookup: dict(MediaContainer=dict(Metadata=[unsupported]))})
+            send(id=key, args=["resource", scoped_id(12)])
+            assert receive() == dict(stream="fallback")
+
+            # Long-lived resources and legacy streams share two slots. A
+            # saturated playback queue must still allow finite worker jobs.
+            start()
+            idle = key
+            start()
+            for i, command in enumerate(["resource"]*8 + ["stream"], 600):
+                send(id=i, args=[command, scoped_id(12)])
+                assert receive(False, i)["error"] == "Too many active playback requests."
+            send(id=610, args=["scope"])
+            assert json.loads(base64.urlsafe_b64decode(receive(event_id=610))) == ["42", "machine", "7"]
+            cancel()
+            start()
+            cancel()
+            send(cancel=idle)
+            assert receive(False, idle)["error"] == "Cancelled."
+
+            # A worst-case base64 slash run still fits a bounded frame.
+            limit = 128*1024
+            payload = b"\xff"*limit + b"\0\x80\x01"
+            start(len(payload), base64=base64.b64encode(payload).decode(), firstStatus=500)
+            read(1, 0, limit)
+            expect(1, 0, payload[:limit])
+            read(2, limit, 3)
+            expect(2, limit, payload[limit:])
+            read(3, 2, 1)
+            expect(3, 2, payload[2:3])
+            cancel()
+
+            # Drop the slow read, seek, then let its uncancellable mock
+            # completion arrive. A stale drop cannot retire the new read.
+            start(ranges={"bytes=0-2": dict(base64="b3JpZ2luYWw=", mockDelay=.6)})
+            read(1)
+            send(drop=key, seq=1)
+            read(2, 5)
+            send(drop=key, seq=1)
+            expect(2, 5, b"nal")
+            assert not select.select([p.stdout], [], [], .8)[0]
+            read(3, 1)
+            expect(3, 1, b"rig")
+            cancel()
+            start(ranges={"bytes=0-2": dict(httpStatus=503)})
+            read(1)
+            assert not select.select([p.stdout], [], [], .1)[0]
+            send(drop=key, seq=1)
+            read(2, 4)
+            expect(2, 4, b"ina")
+            assert not select.select([p.stdout], [], [], .4)[0]
+            cancel()
+
+            # The failed event has left the child. Hold it before admission,
+            # then use scope as a barrier behind both controls on broker stdin.
+            for failure in [dict(response=200, base64="b3JpZ2luYWw="), dict(httpStatus=403),
+                            dict(stall=True, base64="b3JpZ2luYWw=")]:
+                start(ranges={"bytes=0-2": failure})
+                with gate.open("w") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    read(1)
+                    assert select.select([p.stderr], [], [], 12 if failure.get("stall") else 5)[0]
+                    assert p.stderr.readline() == b"range failure pending\n"
+                    send(drop=key, seq=1)
+                    read(2, 5)
+                    send(id=620, args=["scope"])
+                    assert receive(event_id=620)
+                gate.unlink()
+                expect(2, 5, b"nal")
+                read(3, 1)
+                expect(3, 1, b"rig")
+                cancel()
+
+            # Preserve both validators even when only one can be used for If-Range.
+            for etag, validator in [(tag, tag), ('W/"weak"', date)]:
+                start(etag=etag, modified=date, ifRange="")
+                fixtures({media: dict(base64="b3JpZ2luYWw=", etag=etag, modified=date, ifRange=validator)})
+                read(1)
+                expect(1, 0, b"ori")
+                cancel()
+            for change in [dict(etag='"new"'), dict(modified="Wed, 21 Oct 2015 07:28:01 GMT"),
+                           dict(etag=None), dict(modified=None), dict(base64="b3JpZ2luYWwh", traceRange=True),
+                           dict(contentRange="bytes 1-3/8"), dict(response=200),
+                           dict(response=302, redirect="https://other.example/part"),
+                           dict(encoding="gzip"), dict(type="multipart/byteranges"), dict(length=99),
+                           dict(overflow=True), dict(short=True)]:
+                start(etag=tag, modified=date)
+                replacement = dict(base64="b3JpZ2luYWw=", etag=tag, modified=date, ifRange=tag)
+                replacement.update(change)
+                fixtures({media: {k: v for k, v in replacement.items() if v is not None}})
+                read(1)
+                assert receive() == dict(stream="fallback"), change
+                if change.get("traceRange"):
+                    # Exactly one response, rejected by the production
+                    # delegate at headers, with no interrupted-body retries.
+                    assert (root / "range-status").read_text() == "-4\n"
+            start()
+            fixtures({media: dict(httpStatus=403)})
+            read(1)
+            assert receive(False)["requestStatus"] == 403
+
+            for seq, offset, length in [(0, 0, 1), (True, 0, 1), (1.5, 0, 1), (1, -1, 1),
+                                        (1, 8, 1), (1, 7, 2), (1, 2**64-1, 2), (1, 0, 0),
+                                        (1, 0, "3"), (1, 0, limit+1)]:
+                start()
+                read(seq, offset, length)
+                assert receive(False)["error"] == "Invalid playback range."
+            start()
+            read(1)
+            expect(1, 0, b"ori")
+            read(1)
+            assert receive(False)["error"] == "Invalid playback range."
+            start(ranges={"bytes=0-2": dict(base64="b3JpZ2luYWw=", mockDelay=2)})
+            read(1)
+            read(2)
+            assert receive(False)["error"] == "Invalid playback range."
+            start(ranges={"bytes=0-2": dict(base64="b3JpZ2luYWw=", mockDelay=2)})
+            read(1)
+            send(id=500, args=["scope"])
+            assert receive(event_id=500)
+            cancel()
+
+            start()
+            eof_job = key
+            start(ranges={"bytes=0-2": dict(base64="b3JpZ2luYWw=", mockDelay=.8)})
+            read(1)
+            assert not select.select([p.stdout], [], [], .1)[0]
+            run("logout")
+            assert "Session changed" in receive(False)["error"]
+            assert (root / "state.loads").read_bytes() == b"."
+            stdout, stderr = p.communicate(timeout=5)
+            assert not stderr and p.returncode == 0
+            assert json.loads(stdout) == dict(id=eof_job, ok=False, error="Cancelled.")
+        finally:
+            if p.poll() is None:
+                p.kill()
 
 
 def worker_test(first, album):
@@ -1189,6 +1383,9 @@ def suite():
     assert not state.exists()
 if __name__ == "__main__":
     subprocess.run([here / "build.sh", "--mock"], check=True)
+    with tempfile.TemporaryDirectory(dir=here / ".blood") as tmp:
+        root = Path(tmp)
+        resource_test()
     with tempfile.TemporaryDirectory(dir=here / ".blood") as tmp:
         root = Path(tmp)
         preview = root / "preview-build"

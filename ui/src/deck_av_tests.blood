@@ -1,15 +1,147 @@
 namespace pocket
 
+fn deck_turn() needs { DeckTestLoop } {
+    let runloop = DeckTestLoop.main_loop(DeckTestLoop.loops())
+    DeckTestLoop.run_until(runloop,DeckTestLoop.after(DeckTestLoop.dates(),0.01))
+}
+
 fn await_deck(expected: DeckState) -> bool needs { DeckTestLoop, std.sys.Clock, DeckAudio } {
     let timer = std.time.Timer.start()
-    let runloop = DeckTestLoop.main_loop(DeckTestLoop.loops())
     while timer.elapsed_ms() < 8000 {
         let state = deck_state()
         if state == expected { return true }
         if state is .Failed || state is .Empty { return false }
-        DeckTestLoop.run_until(runloop,DeckTestLoop.after(DeckTestLoop.dates(),0.01))
+        deck_turn()
     }
     false
+}
+
+test "skip closes an unsent resource read before pumping the replacement" {
+    provide { std.sys.Host,DeckAudio,DeckTestLoop,AssetLoader } {
+        defer AssetLoader.close()
+        let d = preview_state()
+        d.scratch = "/mock"
+        d.core.lib.tracks[0].id = "duplicate"
+        play_indices(mut d,[0,0],"play",0)
+        let old = d.playback.job
+        assert playback_reply(mut d,old,session_ready_line(old)) && playback_step(mut d)
+        let timer = std.time.Timer.start()
+        while AssetLoader.kind() == 0 && timer.elapsed_ms() < 8000 { deck_turn() }
+        assert AssetLoader.kind() == 1 && AssetLoader.generation() == old
+        playback_action(mut d,"next","")
+        let job = d.playback.job
+        assert job != old && d.playback.resource.job == job && AssetLoader.generation() == old
+        assert playback_step(mut d) && deck_state() is .Empty && AssetLoader.kind() == 0
+        assert !d.playback.resource.failed && d.playback.job == job && d.session.pending.len() == 3
+        assert playback_reply(mut d,job,session_ready_line(job)) && playback_step(mut d)
+        let next = std.time.Timer.start()
+        while AssetLoader.kind() == 0 && next.elapsed_ms() < 8000 { deck_turn() }
+        assert AssetLoader.generation() == job && AssetLoader.kind() == 1
+        let _ = playback_step(mut d)
+        assert d.session.pending[3] is .Range(_) && d.playback.resource.waiting()
+        stop_playback(mut d)
+        assert deck_state() is .Empty && AssetLoader.kind() == 0 && !d.playback.resource.waiting()
+    }
+}
+
+fn serve_ranges(mut d:Desktop,job:u64,wav:std.bytes.Bytes) -> u64
+    needs { std.test.Asserts } fails { std.json.Bad,std.Malformed } {
+    let commands = std.mem.take(mut d.session.pending)
+    let reads = 0u64
+    for item in move commands {
+        let .Range(line) = move item else { assert false; return reads }
+        let cmd = std.json.decode<PumpCommand>(line)?
+        if cmd.drop == job { continue }
+        assert cmd.read == job && playback_reply(mut d,job,pump_chunk(cmd,wav)?)
+        reads = reads+1
+    }
+    reads
+}
+
+test "AVPlayer rejecting validly framed bytes triggers one listen even when paused" {
+    provide { std.sys.Host,DeckAudio,DeckTestLoop,AssetLoader } {
+        defer AssetLoader.close()
+        let d = preview_state()
+        d.scratch = "/mock"
+        d.core.lib.tracks[0].id = "bad-audio"
+        play_indices(mut d,[0],"play",0)
+        let job = d.playback.job
+        d.session.pending.clear()
+        playback_action(mut d,"pause","")
+        let data = std.bytes.Bytes.zeroed(200000)
+        assert playback_reply(mut d,job,session_ready_line(job))
+        let timer = std.time.Timer.start()
+        let reads = 0u64
+        while timer.elapsed_ms() < 8000 {
+            let _ = playback_step(mut d)
+            if d.playback.job != job { break }
+            reads = reads+serve_ranges(mut d,job,data)?
+            assert !d.playback.resource.failed
+            deck_turn()
+        }
+        assert reads > 0 && d.playback.source is .Original && d.playback.job != job
+        assert d.playback.media.loading == 1 && !d.deck.playing && deck_state() is .Empty
+        assert !playback_step(mut d) && d.session.pending.len() == 2
+        assert d.session.pending[0] is .Cancel(_) && d.session.pending[1] is .Send(_,.Audio { .. })
+    }
+}
+
+test "desktop streams silent bytes paused, seeks, repeats and resumes locally after fallback" {
+    provide { std.sys.Host,DeckAudio,DeckTestLoop,AssetLoader } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        defer DeckAudio.stop()
+        defer AssetLoader.close()
+        let wav = silent_second()
+        let d = preview_state()
+        d.scratch = temp.path()
+        d.core.lib.tracks[0].id = "audio"
+        play_indices(mut d,[0],"play",0)
+        let job = d.playback.job
+        d.session.pending.clear()
+        playback_action(mut d,"pause","")
+        let ready = "{\"id\":$job,\"ok\":true,\"data\":{\"stream\":\"ready\",\"ext\":\"wav\",\"total\":${wav.len()}}}"
+        assert playback_reply(mut d,job,ready) && playback_step(mut d)
+        assert !d.deck.playing && d.playback.media.loading == 1 && d.deck.total == 0
+        let timer = std.time.Timer.start()
+        let reads = 0u64
+        let sought = false
+        let resumed = false
+        let repeated = false
+        while timer.elapsed_ms() < 12000 {
+            deck_turn()
+            let ended = deck_state() is .Ended
+            let _ = playback_step(mut d)
+            assert d.playback.job == job && d.playback.source is .Streaming && d.core.position == 0
+            reads = reads+serve_ranges(mut d,job,wav)?
+            if !sought && deck_state() is .Paused {
+                assert d.playback.media.loading == 0 && d.deck.total == 1000 && reads > 0
+                playback_action(mut d,"seek","400")
+                sought = true
+            } else if sought && !resumed && deck_state() is .Paused && DeckAudio.elapsed() == 400 {
+                assert !d.deck.playing && d.deck.elapsed == 400
+                playback_action(mut d,"repeat","")
+                playback_action(mut d,"pause","")
+                resumed = true
+            } else if resumed && ended {
+                assert d.deck.playing && d.deck.elapsed == 0
+                repeated = true
+            } else if repeated && deck_state() is .Playing && d.deck.elapsed > 0 { break }
+        }
+        assert repeated && d.deck.playing && d.deck.elapsed > 0
+        playback_action(mut d,"pause","")
+        assert playback_step(mut d) && !d.deck.playing
+        let elapsed = d.deck.elapsed
+        assert playback_reply(mut d,job,"{\"id\":$job,\"ok\":true,\"data\":{\"stream\":\"fallback\"}}")
+        assert playback_step(mut d) && deck_state() is .Empty && AssetLoader.kind() == 0
+        let listen = d.playback.job
+        assert listen != job && d.playback.seek == .Some(elapsed) && d.playback.media.playing == 0
+        std.sys.Fs.write_atomic(d.playback.path,wav.view_of())?
+        assert !playback_reply(mut d,job,ready) && playback_reply(mut d,listen,"{\"id\":$listen,\"ok\":true}")
+        assert playback_step(mut d) && !d.deck.playing && await_deck(.Paused)
+        assert DeckAudio.elapsed() == elapsed && d.playback.job == 0 && d.playback.source is .Original
+        stop_playback(mut d)
+    }
 }
 
 test "only recognized local audio headers get a filename hint" {
@@ -37,7 +169,7 @@ test "preparing and seeking keep playback intent and the requested timeline posi
 }
 
 test "a paused asynchronous item failure requests conversion once and keeps the seek" {
-    provide { std.sys.Host, DeckAudio, DeckTestLoop } {
+    provide { std.sys.Host, DeckAudio, DeckTestLoop, AssetLoader } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         defer DeckAudio.stop()
@@ -47,6 +179,10 @@ test "a paused asynchronous item failure requests conversion once and keeps the 
         play_indices(mut d,[0,1],"play",0)
         playback_action(mut d,"pause","")
         playback_action(mut d,"seek","250")
+        let resource = d.playback.job
+        assert playback_reply(mut d,resource,"{\"id\":$resource,\"ok\":true,\"data\":{\"stream\":\"fallback\"}}")
+        assert playback_step(mut d) && d.playback.source is .Original && d.playback.job != resource
+        assert d.playback.resource.job == 0 && d.playback.seek == .Some(250) && !d.deck.playing
         let path = d.playback.path.clone()
         std.sys.Fs.write_atomic(path,"invalid original")?
         let id = d.playback.job

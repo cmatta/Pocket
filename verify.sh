@@ -40,6 +40,10 @@ tests/playback.sh
     -framework AppKit -framework Foundation -framework AVKit -framework AVFoundation -o "$work/airplay"
   "$work/airplay"
   echo "Offscreen AirPlay picker binding, hit testing and resize checks passed."
+  clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror ui/src/ResourceLoader.m tests/resource_loader.m \
+    -framework AVFoundation -framework Foundation -framework CoreMedia -framework UniformTypeIdentifiers -o "$work/resource-loader"
+  "$work/resource-loader"
+  echo "Silent AVFoundation resource loading and cancellation checks passed."
 )
 python3 tests/pipeline.py
 if [[ ${POCKET_VISIBLE_TESTS:-0} == 1 ]]; then

@@ -75,7 +75,9 @@ static id decode(NSData *data) {
     return x;
 }
 static void output(id x) {
-    NSData *data = encode(x);
+    // Escaping every slash can double the size of a base64 range.
+    NSData *data = [NSJSONSerialization dataWithJSONObject:x options:NSJSONWritingWithoutEscapingSlashes error:nil];
+    check(data != nil, @"Cannot encode response.");
     fwrite(data.bytes, 1, data.length, stdout);
     puts("");
     fflush(stdout);
@@ -284,8 +286,11 @@ static void requestFailed(NSInteger code) {
 @property NSInteger status;
 @property uint64_t offset, width, total, received;
 @property BOOL streaming;
+@property BOOL resource;
 #ifdef MOCK
 @property BOOL repeated;
+@property NSDictionary *rangeFixture;
+@property NSString *mockContentRange;
 #endif
 @end
 @implementation AudioAttempt
@@ -321,6 +326,67 @@ static NSInteger audioStatus(AudioAttempt *a, NSInteger status, NSError *error,
     a.total = total;
     return a.width ? 206 : 200;
 }
+typedef void (^Completion)(NSData *, NSInteger);
+#define HTTPS_OBJECT(object) ((__bridge const void *)(object))
+static const NSUInteger resourceLimit = 128 * 1024;
+
+// Reject a full representation (including an If-Range miss) before URLSession
+// downloads it. The per-task delegate receives callbacks on a serial queue.
+@interface RangeReader : Transport <NSURLSessionDataDelegate>
+@property (copy) Completion complete;
+@property AudioAttempt *attempt;
+@property NSMutableData *bytes;
+@property NSInteger status;
+@end
+@implementation RangeReader
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task
+ didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))reply {
+    NSHTTPURLResponse *r = (NSHTTPURLResponse *)response;
+    AudioAttempt *a = _attempt;
+    if (_status) {
+        _bytes = nil;
+        _status = -4;
+        reply(NSURLSessionResponseCancel);
+        return;
+    }
+    _status = r.statusCode;
+    if (_status == 206) {
+        NSString *coding = [r valueForHTTPHeaderField:@"Content-Encoding"];
+        NSString *range = [r valueForHTTPHeaderField:@"Content-Range"];
+        NSString *length = [r valueForHTTPHeaderField:@"Content-Length"];
+        NSString *etag = [r valueForHTTPHeaderField:@"ETag"];
+        NSString *modified = [r valueForHTTPHeaderField:@"Last-Modified"];
+        // After the probe the attempt carries the original validators, even
+        // a weak ETag unsuitable for If-Range. Reject changes before buffering.
+        BOOL changed = a.total && ((a.etag != etag && ![a.etag isEqual:etag]) ||
+                                    (a.modified != modified && ![a.modified isEqual:modified]));
+        if (!a.width || a.width > resourceLimit || (coding && ![coding.lowercaseString isEqual:@"identity"]) ||
+            changed || [r.MIMEType.lowercaseString hasPrefix:@"multipart/"] ||
+            (length && (!digits(length) || length.longLongValue != (int64_t)a.width)) ||
+            audioStatus(a, 206, nil, range, r.expectedContentLength, a.width) != 206) {
+            _status = -4; // Protocol mismatch; do not retry a different representation.
+        } else {
+            a.etag = etag;
+            a.modified = modified;
+            _bytes = [NSMutableData dataWithCapacity:a.width];
+        }
+    }
+    reply(_bytes ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)chunk {
+    if (!_bytes || chunk.length > _attempt.width - _bytes.length) {
+        _status = -4;
+        _bytes = nil;
+        [task cancel];
+    } else [_bytes appendData:chunk];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (_status == 206 && (error || !_bytes || _bytes.length != _attempt.width)) _status = -2;
+    _attempt.received = _bytes.length;
+    _complete(_status == 206 ? _bytes : nil, _status);
+}
+@end
+
 #ifdef MOCK
 static id fixtureReply(NSString *url, NSString *token, NSString *method, AudioAttempt *a) {
     NSDictionary *routes = decode([NSData dataWithContentsOfFile:
@@ -344,6 +410,11 @@ static NSData *fixture(NSString *url, NSString *token, NSString *method,
         check(getchar() != EOF, @"Test interrupted.");
     }
     id result = fixtureReply(url, token, method, a);
+    if (a.resource && [result isKindOfClass:NSDictionary.class]) {
+        NSDictionary *override = result[@"ranges"][a.range];
+        a.rangeFixture = override ?: result;
+        if (override) result = override;
+    }
     if ([result isKindOfClass:NSDictionary.class] && result[@"firstStatus"]) {
         static BOOL injected[2];
         @synchronized (Transport.class) {
@@ -366,7 +437,10 @@ static NSData *fixture(NSString *url, NSString *token, NSString *method,
         [file seekToFileOffset:a.offset];
         NSData *bytes = [file readDataOfLength:count];
         NSString *range = [NSString stringWithFormat:@"bytes %llu-%llu/%llu", a.offset, a.offset+count-1, total];
-        *status = audioStatus(a, 206, nil, range, count, bytes.length);
+        if (a.resource) {
+            a.mockContentRange = range;
+            *status = 206;
+        } else *status = audioStatus(a, 206, nil, range, count, bytes.length);
         return bytes;
     }
     if ([result isKindOfClass:NSDictionary.class] && result[@"mockDelay"]) {
@@ -390,7 +464,12 @@ static NSData *fixture(NSString *url, NSString *token, NSString *method,
             NSUInteger n = MIN(data.length-a.offset, a.width);
             NSString *range = [NSString stringWithFormat:@"bytes %llu-%llu/%lu", a.offset,
                 a.offset+n-1, (unsigned long)data.length];
-            *status = audioStatus(a, 206, nil, range, n, n);
+            // Resource responses must reach RangeReader with the actual
+            // representation size, independent of the probe's pinned total.
+            if (a.resource) {
+                a.mockContentRange = range;
+                *status = 206;
+            } else *status = audioStatus(a, 206, nil, range, n, n);
             return [data subdataWithRange:NSMakeRange(a.offset,n)];
         }
         NSError *err = params[@"interrupted"] ? [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNetworkConnectionLost userInfo:nil] : nil;
@@ -403,16 +482,17 @@ static NSData *fixture(NSString *url, NSString *token, NSString *method,
     }
     return data;
 }
-#endif
 
-typedef void (^Completion)(NSData *, NSInteger);
-#define HTTPS_OBJECT(object) ((__bridge const void *)(object))
-#ifdef MOCK
 // Exercise Blood's real request builder without starting a network task.
 @interface MockRequestSession : NSObject
 @property NSURLRequest *request;
+@property RangeReader *delegate;
 @end
 @implementation MockRequestSession
+- (id)dataTaskWithRequest:(NSURLRequest *)request {
+    self.request = request;
+    return self;
+}
 - (id)dataTaskWithRequest:(NSURLRequest *)request completionHandler:(id)callback {
     (void)callback;
     self.request = request;
@@ -430,7 +510,80 @@ typedef void (^Completion)(NSData *, NSInteger);
     return self;
 }
 - (void)resume {}
+- (void)cancel {}
 @end
+
+// Exercise the production request builder, response checks and chunk limit.
+// Return no cancellable task, so delayed completions also test supersession.
+static void mockRange(NSURL *u, NSString *token, NSString *method, NSTimeInterval timeout,
+                      AudioAttempt *a, Completion complete, const plexcatalog_HttpOptions *options) {
+    MockRequestSession *mock = [MockRequestSession new];
+    RangeReader *reader = [RangeReader new];
+    reader.attempt = a;
+    reader.complete = complete;
+    check(plex_https_start(HTTPS_OBJECT(mock), HTTPS_OBJECT(u), HTTPS_OBJECT(state[@"client"]),
+        HTTPS_OBJECT(token), HTTPS_OBJECT(method), options, timeout, HTTPS_OBJECT(a.range),
+        HTTPS_OBJECT(a.validator), HTTPS_OBJECT(a.playbackID), HTTPS_OBJECT(reader)) != NULL &&
+        mock.delegate == reader, @"Missing range delegate.");
+    NSURLRequest *req = mock.request;
+    static NSString *identity;
+    if (!identity) identity = a.playbackID;
+    check([[req valueForHTTPHeaderField:@"X-Plex-Session-Identifier"] isEqual:identity] &&
+          [[NSUUID alloc] initWithUUIDString:identity] && ![identity isEqual:state[@"client"]] &&
+          [[req valueForHTTPHeaderField:@"X-Plex-Client-Identifier"] isEqual:state[@"client"]] &&
+          [[req valueForHTTPHeaderField:@"Accept-Encoding"] isEqual:@"identity"] &&
+          [[req valueForHTTPHeaderField:@"Range"] isEqual:a.range], @"Invalid playback headers.");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSInteger status;
+            NSData *data = fixture(req.URL.absoluteString, [req valueForHTTPHeaderField:@"X-Plex-Token"],
+                                   req.HTTPMethod, timeout, a, &status);
+            NSDictionary *params = a.rangeFixture;
+            if ([params[@"stall"] boolValue]) return; // exercise the real resource watchdog
+            if (params[@"ifRange"] && ![([req valueForHTTPHeaderField:@"If-Range"] ?: @"") isEqual:params[@"ifRange"]])
+                status = 412;
+            if (status != 206) { complete(nil, status); return; }
+            NSMutableDictionary *headers = [@{@"Content-Range":params[@"contentRange"] ?: a.mockContentRange} mutableCopy];
+            if (params[@"length"]) headers[@"Content-Length"] = str(params[@"length"]);
+            if (params[@"etag"]) headers[@"ETag"] = params[@"etag"];
+            if (params[@"modified"]) headers[@"Last-Modified"] = params[@"modified"];
+            if (params[@"encoding"]) headers[@"Content-Encoding"] = params[@"encoding"];
+            if (params[@"type"]) headers[@"Content-Type"] = params[@"type"];
+            if (params[@"redirect"]) headers[@"Location"] = params[@"redirect"];
+            NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:u
+                statusCode:params[@"response"] ? [params[@"response"] integerValue] : 206
+                HTTPVersion:@"HTTP/1.1" headerFields:headers];
+            if (headers[@"Location"]) {
+                NSMutableURLRequest *redirect = req.mutableCopy;
+                redirect.URL = [NSURL URLWithString:headers[@"Location"]];
+                check(response.statusCode == 302 && ![redirect.URL.host isEqual:u.host],
+                      @"Invalid mock redirect.");
+                __block NSUInteger calls = 0;
+                [reader URLSession:(id)mock task:(id)mock willPerformHTTPRedirection:response
+                       newRequest:redirect completionHandler:^(NSURLRequest *next) {
+                    ++calls;
+                    check(!next, @"Unexpected playback redirect.");
+                }];
+                check(calls == 1, @"Missing redirect decision.");
+            }
+            [reader URLSession:(id)mock dataTask:(id)mock didReceiveResponse:response
+                completionHandler:^(NSURLSessionResponseDisposition disposition) {
+                    if (disposition != NSURLSessionResponseAllow) return;
+                    NSUInteger n = data.length - [params[@"short"] boolValue];
+                    [reader URLSession:(id)mock dataTask:(id)mock didReceiveData:[data subdataWithRange:NSMakeRange(0,n)]];
+                    if (params[@"overflow"]) [reader URLSession:(id)mock dataTask:(id)mock didReceiveData:data];
+                }];
+            if (params[@"traceRange"]) {
+                NSString *path = [NSProcessInfo.processInfo.environment[@"MOCK_DIR"]
+                    stringByAppendingPathComponent:@"range-status"];
+                int fd = open(path.fileSystemRepresentation, O_CREAT | O_APPEND | O_WRONLY | O_NOFOLLOW, 0600);
+                check(fd >= 0 && dprintf(fd, "%ld\n", (long)reader.status) > 0, @"Cannot trace mock range.");
+                close(fd);
+            }
+            [reader URLSession:(id)mock task:(id)mock didCompleteWithError:nil];
+        }
+    });
+}
 #else
 // Bound even chunked originals from servers without a photo transcoder.
 // NSURLSession serializes these callbacks on its delegate queue.
@@ -456,10 +609,14 @@ static NSURLSessionTask *startTransfer(NSString *url, NSString *token, NSString 
                                       NSTimeInterval timeout, AudioAttempt *a, Completion complete) {
     NSURL *u = [NSURL URLWithString:url];
     const plexcatalog_HttpOptions options = {
-        .xml = xml, .download = a != nil, .thumbnail = thumbnailCommand
+        .xml = xml, .download = a != nil, .bounded = thumbnailCommand || a.resource
     };
 #ifdef MOCK
     check(plex_https_valid(HTTPS_OBJECT(u)), @"Invalid HTTPS URL.");
+    if (a.resource) {
+        mockRange(u, token, method, timeout, a, complete, &options);
+        return nil;
+    }
     if (a || ![method isEqual:@"GET"]) {
         MockRequestSession *mock = [MockRequestSession new];
         check(plex_https_start(HTTPS_OBJECT(mock), HTTPS_OBJECT(u), HTTPS_OBJECT(state[@"client"]),
@@ -490,7 +647,12 @@ static NSURLSessionTask *startTransfer(NSString *url, NSString *token, NSString 
         check(!blood_last_trap_code() && session, @"Could not initialize HTTPS.");
     });
     __attribute__((objc_precise_lifetime)) id callback;
-    if (thumbnailCommand) {
+    if (a.resource) {
+        RangeReader *reader = [RangeReader new];
+        reader.attempt = a;
+        reader.complete = complete;
+        callback = reader;
+    } else if (thumbnailCommand) {
         ThumbnailReader *reader = [ThumbnailReader new];
         reader.complete = complete;
         reader.bytes = [NSMutableData data];
@@ -1359,7 +1521,7 @@ static BOOL readCommand(NSArray *args) {
     for (id arg in args) if (![arg isKindOfClass:NSString.class]) return NO;
     if ([args[0] isEqual:@"browse"]) return args.count == 6;
     if ([args[0] isEqual:@"playlistTargets"]) return args.count == 1;
-    if ([args[0] isEqual:@"stream"]) return args.count == 2;
+    if ([args[0] isEqual:@"stream"] || [args[0] isEqual:@"resource"]) return args.count == 2;
     if ([args[0] isEqual:@"listen"]) return args.count == 3;
     return args.count == 3 && [@[@"members", @"audio", @"thumbnail", @"cover"] containsObject:args[0]];
 }
@@ -1379,7 +1541,10 @@ static void runRead(NSArray *args) {
     }
     else if ([cmd isEqual:@"browse"]) browse(args, NO);
     else if ([cmd isEqual:@"members"]) browse(args, YES);
-    else if ([cmd isEqual:@"stream"]) {
+    else if ([cmd isEqual:@"resource"]) {
+        check(workerChild, @"Resources require a worker.");
+        resourceTrack(audioPart(local(args[2]), plex_route_now()));
+    } else if ([cmd isEqual:@"stream"]) {
         check(workerChild, @"Streaming requires a worker.");
         streamTrack(audioPart(local(args[2]), plex_route_now()));
     }

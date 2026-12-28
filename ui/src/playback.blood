@@ -5,13 +5,9 @@ namespace pocket
 @derive(Copy)
 enum AudioSource { Original, Streaming, NeedsDecode, Decoding, Converted }
 
-@derive(std.Json)
-struct StreamEvent { stream:str, elapsed:u64 = 0, total:u64 = 0 }
-@derive(std.Json)
-struct StreamReply { data:StreamEvent }
-
 struct PlayerQueue {
     source:AudioSource = .Original,
+    resource:ResourceSession = ResourceSession {},
     shuffled:bool = false, slots:Vec<u64> = [], shuffle_serial:u64 = 0,
     media: Playback = Playback { request:0, loading:0, playing:0 },
     job: u64 = 0, path: str = "", track: Option<Track> = .None,
@@ -73,15 +69,25 @@ fn queue_slot(mut slots:Vec<u64>,position:u64,next:bool) {
     slots[j] = slot
 }
 
+// Drop staged bytes and disarm the playback watchdog. Native read sequences
+// are monotonic across replacements, even if a local fallback intervenes.
+fn ResourceSession.retire(mut s:ResourceSession) {
+    s = ResourceSession { last:s.last }
+}
+
 fn retire_audio(mut d: Desktop) {
     if d.playback.source is .Decoding { d.playback.discard.push("${d.playback.path}.m4a") }
-    d.playback.source = .Original
+    // Only download jobs write files. Late resource replies must never
+    // discard a local fallback that shares this media generation.
+    let resource = d.playback.resource.job != 0
     if d.playback.job != 0 {
         let id = d.playback.job
-        d.playback.cancelled.insert(id,d.playback.path.clone())
+        if !resource { d.playback.cancelled.insert(id,d.playback.path.clone()) }
         cancel(mut d,id)
     }
-    if !d.playback.path.is_empty() { d.playback.discard.push(d.playback.path.clone()) }
+    if !resource && !d.playback.path.is_empty() { d.playback.discard.push(d.playback.path.clone()) }
+    d.playback.source = .Original
+    d.playback.resource.retire()
     d.playback.media = Playback { request:d.playback.media.request+1,loading:0,playing:0 }
     d.playback.job = 0
     d.playback.path = ""
@@ -109,10 +115,16 @@ fn load_current(mut d: Desktop) {
     }
     let serial = d.playback.media.request
     let path = audio_path(d.scratch,serial)
-    let id = request(mut d,.Stream { track:t.id.clone() })
+    let command:WorkerRequest = if d.pod.active { .Audio { track:t.id.clone(),serial } }
+        else { .Resource { track:t.id.clone() } }
+    let id = request(mut d,move command)
     if id == 0 {
         d.status = "Playback worker unavailable."
         return
+    }
+    if !d.pod.active {
+        d.playback.resource.begin(id)
+        d.playback.source = .Streaming
     }
     d.playback.media.loading = 1
     d.playback.media.playing = 1
@@ -198,43 +210,16 @@ fn playback_action(mut d: Desktop, action: str, arg: str) {
 }
 
 fn playback_reply(mut d: Desktop, id: u64, line: str) -> bool {
-    if id == 0 || (id != d.playback.job && d.playback.cancelled.lookup(id).is_none()) { return false }
-    let event = try { std.json.decode<StreamReply>(line)?.data } catch {
-        std.json.Bad { .. } => StreamEvent { stream:"" }
-    }
-    if d.playback.cancelled.lookup(id) is .Some(path) {
-        if event.stream == "clock" { return true }
+    if id == 0 { return false }
+    if id != d.playback.job {
+        let .Some(path) = d.playback.cancelled.lookup(id) else { return false }
         d.playback.discard.push(path.clone())
         let _ = d.playback.cancelled.remove(id)
         return true
     }
-    if !d.pod.active {
-        if event.stream == "clock" && event.total > 0 {
-            if !(d.playback.source is .Streaming) {
-                d.playback.source = .Streaming
-                d.playback.media.loading = 0
-                d.playback.reset = true
-            }
-            d.deck.total = event.total
-            d.deck.elapsed = std.num.min(event.elapsed,event.total)
-            return true
-        }
-        if event.stream == "ended" {
-            d.playback.job = 0
-            playback_action(mut d,"ended","")
-            return true
-        }
-        if event.stream == "fallback" && d.playback.track is .Some(t) {
-            let track = t.id.clone()
-            let serial = d.playback.media.request
-            if d.deck.elapsed > 0 && d.playback.seek.is_none() { d.playback.seek = .Some(d.deck.elapsed) }
-            d.playback.job = request(mut d,.Audio { track:move track,serial })
-            d.playback.source = .Original
-            d.playback.media.loading = 1
-            d.playback.reset = true
-            d.status = "Preparing local playback…"
-            return true
-        }
+    if id == d.playback.resource.job {
+        d.playback.resource.receive(id,line)
+        return true
     }
     d.playback.job = 0
     let reply = try { std.json.decode<Envelope>(line)? } catch {
@@ -250,7 +235,15 @@ fn playback_reply(mut d: Desktop, id: u64, line: str) -> bool {
     true
 }
 
-fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio } {
+fn close_deck(mut deck: Deck) needs { DeckAudio,AssetLoader } {
+    AssetLoader.close()
+    // The worker receives a whole-job cancellation. Retire its last native
+    // read too, even when no replacement will be opened to drain the drop.
+    if AssetLoader.kind() == 2 { AssetLoader.pop() }
+    deck.stop()
+}
+
+fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio,AssetLoader } {
     match tick {
         .Steady => return false,
         .Ended => playback_action(mut d,"ended",""),
@@ -260,17 +253,27 @@ fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio } {
         },
         .Failed => {
             let elapsed = d.deck.elapsed
-            d.deck.stop()
-            if d.playback.source is .Original && d.playback.track is .Some(t) {
-                if elapsed > 0 && d.playback.seek.is_none() { d.playback.seek = .Some(elapsed) }
+            close_deck(mut d.deck)
+            if elapsed > 0 && d.playback.seek.is_none() { d.playback.seek = .Some(elapsed) }
+            if d.playback.source is .Streaming && d.playback.track is .Some(t) {
+                let track = t.id.clone()
+                let serial = d.playback.media.request
+                let old = d.playback.job
+                cancel(mut d,old)
+                d.playback.resource.retire()
+                d.playback.job = request(mut d,.Audio { track:move track,serial })
+                d.playback.source = .Original
+                d.status = "Preparing local playback…"
+            } else if d.playback.source is .Original {
                 d.playback.source = .NeedsDecode
-                d.playback.media.loading = 1
-                d.deck.loading(t,d.playback.media.playing != 0)
                 d.status = "Preparing audio…"
             } else {
                 retire_audio(mut d)
                 d.status = "Unable to play this audio format."
+                return true
             }
+            d.playback.media.loading = 1
+            if d.playback.track is .Some(t) { d.deck.loading(t,d.playback.media.playing != 0) }
         },
     }
     true
@@ -304,13 +307,9 @@ fn hint_local_audio(mut path: str) needs { std.sys.Fs } fails { std.sys.IoError 
     path = move named
 }
 
-fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
+fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,AssetLoader,std.sys.Fs } {
     let changed = d.playback.reset
-    if changed {
-        // A first stream clock can arrive before the old file is retired.
-        if d.playback.source is .Streaming { d.deck.detach() }
-        else { d.deck.stop() }
-    }
+    if changed { close_deck(mut d.deck) }
     for path in d.playback.discard {
         try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => continue }
     }
@@ -318,22 +317,20 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
     d.playback.reset = false
     let .Some(t) = d.playback.track else { return changed }
     let autoplay = d.playback.media.playing != 0
-    if d.playback.source is .Streaming {
-        d.deck.looping = d.core.repeat == "song"
-        if changed || autoplay != d.deck.playing || d.playback.seek.is_some() {
-            let seek = 0u64
-            if d.playback.seek.take() is .Some(ms) {
-                d.deck.elapsed = std.num.min(ms,d.deck.total)
-                seek = d.deck.elapsed+1
-            }
-            d.session.pending.push(.Control(d.playback.job,if autoplay { 1 } else { 0 },seek))
-            d.deck.loading(t,autoplay)
-            d.status = if autoplay { "Streaming" } else { "Paused" }
-            return true
+    let streaming = d.playback.source is .Streaming
+    let start_playing = autoplay && d.playback.seek.is_none()
+    if streaming {
+        // Continue servicing range requests while paused, buffering or seeking.
+        let opened = resource_pump(mut d.playback.resource,mut d.session.pending)
+        if d.playback.resource.failed { return playback_tick(mut d,.Failed) }
+        if opened {
+            d.deck.attach(t,start_playing)
+            changed = true
         }
-        return false
     }
-    if d.playback.media.loading != 0 {
+    // Loading continues after attachment until the player reports duration.
+    // Only an unattached deck must wait before applying controls and ticking.
+    if d.playback.media.loading != 0 && !d.deck.attached {
         if !changed && d.deck.playing == autoplay { return false }
         d.deck.loading(t,autoplay)
         return true
@@ -348,7 +345,7 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
         }
     }
     // Apply a saved position before starting a fallback or converted item.
-    if changed && !d.deck.start(d.playback.path,t,autoplay && d.playback.seek.is_none()) {
+    if changed && !streaming && !d.deck.start(d.playback.path,t,start_playing) {
         return playback_tick(mut d,.Failed)
     }
     d.deck.looping = d.core.repeat == "song"
@@ -366,14 +363,21 @@ fn playback_step(mut d: Desktop) -> bool needs { DeckAudio,std.sys.Fs } {
         }
         changed = true
     }
-    if changed { d.status = if autoplay { "Playing" } else { "Paused" } }
     let before = d.deck.elapsed
     let total = d.deck.total
     let tick = d.deck.tick()
+    if streaming && d.playback.media.loading != 0 && d.deck.total > 0 {
+        d.playback.media.loading = 0
+        changed = true
+    }
+    if changed {
+        d.status = if !autoplay { "Paused" } else if !streaming { "Playing" }
+            else if d.playback.media.loading != 0 { "Loading audio…" } else { "Streaming" }
+    }
     playback_tick(mut d,tick) || changed || total != d.deck.total || before/100 != d.deck.elapsed/100
 }
 
-fn stop_playback(mut d: Desktop) needs { DeckAudio,std.sys.Fs } {
+fn stop_playback(mut d: Desktop) needs { DeckAudio,AssetLoader,std.sys.Fs } {
     playback_action(mut d,"stop","")
     let _ = playback_step(mut d)
 }

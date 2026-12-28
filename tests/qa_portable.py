@@ -175,6 +175,7 @@ def main(work):
         with zipfile.ZipFile(ROOT / "build/Pocket-sources.zip") as sources:
             for name in ["LICENSE", "CHANGELOG.md", "AGENTS.md", "BLOOD_GUIDE.md", "ui/src/About.m", "ui/src/PlaylistInput.m",
                          "ui/src/Player.m", "ui/src/AirPlay.m", "ui/src/player_controls.blood",
+                         "ui/src/ResourceLoader.m", "ui/src/resource_pump.blood", "plex/stream.inc", "plex/worker.inc",
                          "ui/src/playlist_gestures.blood", "ui/src/shell.blood", "plex/main.m",
                          "native/Info.plist", "src/appkit/entry.blood", "device/bridge.m", "audio/src/main.blood", "ui/build.sh"]:
                 require(sources.read(name) == (ROOT / name).read_bytes(), "source mismatch: " + name)

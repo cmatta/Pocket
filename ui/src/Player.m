@@ -84,6 +84,9 @@ void PocketPlayerLoad(AVPlayerItem *item) {
                 });
             }];
         PocketPlayer();
+        // Let AVPlayer wait for data after a seek. Disabling automatic waiting
+        // makes a cold range miss indistinguishable from an external pause.
+        player.automaticallyWaitsToMinimizeStalling = YES;
     }
     [player replaceCurrentItemWithPlayerItem:item];
 }

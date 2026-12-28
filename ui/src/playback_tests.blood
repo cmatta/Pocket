@@ -1,7 +1,8 @@
 namespace pocket
 
 test "previewing a Plex song leaves collection and copy state untouched" {
-    provide { std.sys.Host, DeckAudio } {
+    provide { std.sys.Host, DeckAudio, AssetLoader } {
+        defer AssetLoader.close()
         let d = preview_state()
         d.scratch = "/mock"
         d.core.chosen = Chosen {}
@@ -9,16 +10,19 @@ test "previewing a Plex song leaves collection and copy state untouched" {
         play_indices(mut d,[0],"play",0)
         let id = d.playback.job
         assert playback_step(mut d)
-        let clock = "{\"id\":$id,\"ok\":true,\"data\":{\"stream\":\"clock\",\"elapsed\":250,\"total\":90000}}"
-        assert playback_reply(mut d,id,clock) && playback_step(mut d)
-        assert d.deck.playing && d.deck.elapsed == 250 && d.playback.job == id
+        let ready = session_ready_line(id)
+        assert playback_reply(mut d,id,ready) && deck_state() is .Empty
+        assert playback_step(mut d)
+        assert d.deck.playing && d.deck.total == 0 && d.playback.job == id
+        assert d.playback.media.loading == 1 && d.playback.resource.total == 200000
         assert d.playback.source is .Streaming && d.core.chosen.is_empty()
         assert !d.session.dirty && d.transfer.total == 0
         playback_action(mut d,"pause","")
         assert playback_step(mut d) && !d.deck.playing
         stop_playback(mut d)
-        assert playback_reply(mut d,id,clock) && !d.deck.playing && d.playback.job == 0
-        assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":false,\"error\":\"Cancelled.\"}")
+        assert !playback_reply(mut d,id,ready) && !d.deck.playing && d.playback.job == 0
+        assert !playback_reply(mut d,id,"{\"id\":$id,\"ok\":false,\"error\":\"Cancelled.\"}")
+        assert deck_state() is .Empty && d.playback.resource.job == 0
         assert d.core.chosen.is_empty() && !d.session.dirty
     }
 }
@@ -52,13 +56,13 @@ test "repeat cycles one, all, off and permits manual skips" {
     assert d.core.repeat == "off" && !advance(mut d.core,"ended")
 }
 
-test "desktop player isolates late downloads and preserves queue order" {
+test "desktop player isolates late resources and preserves queue order" {
     let d = preview_state()
     d.scratch = "/mock"
     for i in 0..3 { d.core.lib.tracks[i].id = "test-$i" }
     play_indices(mut d,[0,1],"play",0)
     let old = d.playback.job
-    assert d.session.pending[0] is .Send(_, .Stream { .. })
+    assert d.session.pending[0] is .Send(_, .Resource { .. })
     play_indices(mut d,[2],"playNext",0)
     assert d.core.queue == [0,2,1]
     playback_action(mut d,"next","")
@@ -66,11 +70,11 @@ test "desktop player isolates late downloads and preserves queue order" {
     assert id == old
     let current = d.playback.job
     assert current != old && d.playback.path != "/mock/audio-1"
-    assert playback_reply(mut d,old,"{\"id\":$old,\"ok\":true,\"data\":null}")
+    assert !playback_reply(mut d,old,session_ready_line(old))
     assert d.playback.job == current && d.playback.media.loading == 1
     assert !playback_reply(mut d,old,"")
-    assert playback_reply(mut d,current,"{\"id\":$current,\"ok\":false,\"error\":\"Offline\"}")
-    assert d.status == "Offline" && d.playback.track.is_none()
+    assert playback_reply(mut d,current,session_ready_line(current))
+    assert d.playback.resource.job == current && !d.playback.resource.failed
     playback_action(mut d,"previous","")
     assert d.core.position == 0 && d.playback.job != 0
     playback_action(mut d,"ended","")
@@ -79,22 +83,70 @@ test "desktop player isolates late downloads and preserves queue order" {
     assert d.playback.job == 0 && d.core.position == 2
 }
 
-test "only an observed end advances playback, once even when the player rewinds" {
-    provide { DeckAudio } { check_observed_end() }
+test "a rejected resource falls back once and a failed listen ends the attempt" {
+    provide { std.sys.MemFs,DeckAudio,AssetLoader } {
+        let d = preview_state()
+        d.scratch = "/mock"
+        d.core.lib.tracks[0].id = "track"
+        play_indices(mut d,[0],"play",0)
+        let job = d.playback.job
+        assert playback_step(mut d)
+        assert playback_reply(mut d,job,"{\"id\":$job,\"ok\":true,\"data\":{\"stream\":\"bytes\"}}")
+        assert d.playback.resource.failed && d.playback.job == job && d.session.pending.len() == 1
+        assert playback_step(mut d)
+        let listen = d.playback.job
+        assert listen != 0 && listen != job && d.playback.source is .Original
+        assert d.playback.resource.job == 0 && d.playback.media.loading == 1
+        assert d.session.pending.len() == 3
+        let .Cancel(old) = d.session.pending[1] else { assert false; return }
+        let .Send(id,.Audio { track,serial }) = d.session.pending[2] else { assert false; return }
+        assert old == job && id == listen && track == "track" && serial == d.playback.media.request
+        assert !playback_reply(mut d,job,session_ready_line(job)) && !playback_step(mut d)
+        assert d.playback.job == listen && d.session.pending.len() == 3
+        assert playback_reply(mut d,listen,"{\"id\":$listen,\"ok\":false,\"error\":\"Offline\"}")
+        assert playback_step(mut d) && d.playback.track.is_none() && d.status == "Offline"
+        assert d.session.pending.len() == 3 && d.core.position == 0
+    }
 }
 
-fn check_observed_end() needs { DeckAudio, std.test.Asserts } {
+test "a late cancelled listen only cleans its own scratch file" {
+    provide { std.sys.MemFs,DeckAudio,AssetLoader } {
+        let d = preview_state()
+        d.scratch = "/"
+        d.core.lib.tracks[0].id = "duplicate"
+        play_indices(mut d,[0,0],"play",0)
+        let resource = d.playback.job
+        assert playback_reply(mut d,resource,"{\"id\":$resource,\"ok\":false}")
+        assert playback_step(mut d)
+        let listen = d.playback.job
+        let old = d.playback.path.clone()
+        playback_action(mut d,"next","")
+        assert playback_step(mut d)
+        let current = d.playback.job
+        assert current != listen && d.playback.resource.job == current && d.playback.path != old
+        std.sys.Fs.write_atomic(old,"finished after skip")?
+        assert playback_reply(mut d,listen,"{\"id\":$listen,\"ok\":true}")
+        let _ = playback_step(mut d)
+        assert !std.sys.Fs.exists(old)? && d.playback.cancelled.is_empty()
+        assert !playback_reply(mut d,listen,"") && d.playback.job == current && !d.playback.resource.failed
+    }
+}
+
+test "only an observed end advances playback, once even when the player rewinds" {
+    provide { DeckAudio,AssetLoader } { check_observed_end() }
+}
+
+fn check_observed_end() needs { DeckAudio,AssetLoader, std.test.Asserts } {
     let d = preview_state()
     d.scratch = "/mock"
     for i in 0..2 { d.core.lib.tracks[i].id = "test-$i" }
     play_indices(mut d,[0,1],"play",0)
     let id = d.playback.job
-    assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true}")
     d.deck.playing = true
     assert d.deck.observe(.Playing,400,1000) is .Steady
     let stopped = d.deck.observe(.Paused,0,0)
     assert playback_tick(mut d,stopped)
-    assert d.core.position == 0 && d.playback.job == 0 && d.playback.track.is_some()
+    assert d.core.position == 0 && d.playback.job == id && d.playback.track.is_some()
     assert !d.deck.playing && d.deck.elapsed == 400 && d.playback.media.playing == 0
     assert d.status == "Playback interrupted."
     assert d.deck.observe(.Paused,0,1000) is .Steady
@@ -108,32 +160,38 @@ fn check_observed_end() needs { DeckAudio, std.test.Asserts } {
     d.deck.playing = true
     let ended = d.deck.observe(.Ended,0,1000)
     assert playback_tick(mut d,ended)
-    assert d.core.position == 1 && d.playback.job != 0
+    assert d.core.position == 1 && d.playback.job != 0 && d.playback.job != id
     assert d.deck.observe(.Ended,0,1000) is .Steady
 }
 
-test "desktop player loads a silent WAV paused, seeks and releases its file" {
-    provide { std.sys.Host, DeckAudio, DeckTestLoop } {
+fn silent_second() -> std.bytes.Bytes {
+    // One second of 8 kHz mono signed 16-bit PCM.
+    let header: [u8;44] = [
+        82,73,70,70,164,62,0,0,87,65,86,69,102,109,116,32,
+        16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,
+        100,97,116,97,128,62,0,0
+    ]
+    let wav = std.bytes.Bytes.new()
+    wav.push_bytes(header)
+    wav.resize(16044,0)
+    wav
+}
+
+test "desktop player loads a silent iPod copy paused, seeks and releases its file" {
+    provide { std.sys.Host, DeckAudio, DeckTestLoop, AssetLoader } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         defer DeckAudio.stop()
         let d = preview_state()
+        d.pod.active = true
         d.scratch = temp.path()
         d.core.lib.tracks[0].id = "test-audio"
         play_indices(mut d,[0],"play",0)
+        assert d.session.pending.is_empty() && d.playback.resource.job == 0
         playback_action(mut d,"pause","")
         assert playback_step(mut d) && !d.deck.playing
         let path = d.playback.path.clone()
-        // One second of 8 kHz mono signed 16-bit PCM.
-        let header: [u8;44] = [
-            82,73,70,70,164,62,0,0,87,65,86,69,102,109,116,32,
-            16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,
-            100,97,116,97,128,62,0,0
-        ]
-        let wav = std.bytes.Bytes.new()
-        wav.push_bytes(header)
-        let silence = std.bytes.Bytes.zeroed(16000)
-        wav.push_bytes(silence.view_of())
+        let wav = silent_second()
         std.sys.Fs.write_atomic(path,wav.view_of())?
         let id = d.playback.job
         assert playback_reply(mut d,id,"{\"id\":$id,\"ok\":true,\"data\":null}")

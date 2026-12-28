@@ -1,0 +1,160 @@
+namespace pocket
+
+@derive(Copy,std.Json)
+struct PumpCommand {
+    read:u64 = 0,drop:u64 = 0,seq:u64,offset:u64 = 0,length:u64 = 0
+}
+
+// 256 seconds of mono PCM at 8192 Hz, held entirely in memory.
+fn pump_silence() -> std.bytes.Bytes {
+    let wav = std.bytes.Bytes.new()
+    wav.push_str("RIFF")
+    wav.push_u32_le(4194304 + 36)
+    wav.push_str("WAVEfmt ")
+    wav.push_u32_le(16)
+    wav.push_u16_le(1)
+    wav.push_u16_le(1)
+    wav.push_u32_le(8192)
+    wav.push_u32_le(16384)
+    wav.push_u16_le(2)
+    wav.push_u16_le(16)
+    wav.push_str("data")
+    wav.push_u32_le(4194304)
+    wav.resize(4194304 + 44,0)
+    wav
+}
+
+fn pump_chunk(cmd:PumpCommand,wav:std.bytes.Bytes) -> str fails { std.Malformed } {
+    let data = wav.view_of()[cmd.offset..cmd.offset+cmd.length]
+    let size = std.enc.base64_encoded_len(cmd.length,.Standard)
+    let encoded = std.bytes.Bytes.new()
+    encoded.resize(size,0)
+    let dst = encoded.slice_mut(0,size)
+    let _ = std.enc.base64_encode_into(data,.Standard,mut dst)
+    let payload = encoded.to_str()?
+    "{\"id\":${cmd.read},\"ok\":true,\"data\":{\"stream\":\"bytes\",\"seq\":${cmd.seq},\"offset\":${cmd.offset},\"length\":${cmd.length},\"bytes\":\"$payload\"}}"
+}
+
+fn pump_ready(mut s:ResourceSession,job:u64,total:u64) {
+    s.begin(job)
+    s.receive(job,"{\"id\":$job,\"ok\":true,\"data\":{\"stream\":\"ready\",\"ext\":\"wav\",\"total\":$total}}")
+}
+
+// Headless polling alone does not dispatch AVFoundation callbacks.
+fn pump_turn(host:ui.Window) needs { ui.WindowHost,DeckTestLoop } {
+    let events = [ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 }]
+    let _ = host.poll(0,mut events)
+    let loop_handle = DeckTestLoop.main_loop(DeckTestLoop.loops())
+    DeckTestLoop.run_until(loop_handle,DeckTestLoop.after(DeckTestLoop.dates(),0.005))
+}
+
+test "resource pump closes an unsent read before waiting for a replacement" {
+    provide { std.sys.Host,ui.WindowHost,DeckTestLoop,DeckAudio,AssetLoader } {
+        let host = ui.Window.open(64.0,64.0,"ranges",.Light,.Headless {})
+        defer host.close()
+        defer AssetLoader.close()
+        let s = ResourceSession {}
+        let pending:Vec<Outgoing> = []
+        pump_ready(mut s,41,4194348)
+        assert resource_pump(mut s,mut pending)
+        let timer = std.time.Timer.start()
+        while AssetLoader.kind() == 0 && timer.elapsed_ms() < 8000 { pump_turn(host) }
+        assert AssetLoader.kind() == 1 && AssetLoader.generation() == 41
+        AssetLoader.close()
+        s.begin(42)
+        assert !resource_pump(mut s,mut pending)
+        assert !s.failed && pending.is_empty() && AssetLoader.kind() == 0
+    }
+}
+
+test "resource pump cancels staged bytes and replaces a pending read before a paused seek" {
+    provide { std.sys.Host,ui.WindowHost,DeckTestLoop,DeckAudio,AssetLoader } {
+        let host = ui.Window.open(64.0,64.0,"ranges",.Light,.Headless {})
+        defer host.close()
+        defer AssetLoader.close()
+        let wav = pump_silence()
+        let s = ResourceSession {}
+        let pending:Vec<Outgoing> = []
+        let last = 0u64
+        let stale = ""
+        // First close with a reply staged. Then replace a sent read directly.
+        for job in 41u64..43u64 {
+            pump_ready(mut s,job,wav.len())
+            assert resource_pump(mut s,mut pending)
+            let timer = std.time.Timer.start()
+            while pending.is_empty() && timer.elapsed_ms() < 8000 {
+                pump_turn(host)
+                let _ = resource_pump(mut s,mut pending)
+                assert !s.failed && !(deck_state() is .Failed)
+            }
+            assert pending.len() == 1
+            let .Range(line) = pending.pop()? else { assert false; return }
+            let cmd = std.json.decode<PumpCommand>(line)?
+            assert cmd.read == job && cmd.seq > last
+            assert resource_read(job,cmd.seq,cmd.offset,cmd.length,wav.len()) == .Some(line.clone())
+            last = cmd.seq
+            stale = pump_chunk(cmd,wav)?
+            if job == 41 {
+                s.receive(job,stale)
+                AssetLoader.close()
+                assert !resource_pump(mut s,mut pending) && !s.failed
+                let .Range(drop) = pending.pop()? else { assert false; return }
+                assert resource_drop(job,last) == .Some(drop.clone())
+                assert pending.is_empty() && s.take().is_none() && deck_state() is .Empty
+            }
+        }
+
+        pump_ready(mut s,43,wav.len())
+        assert resource_pump(mut s,mut pending)
+        s.receive(42,stale)
+        assert !s.failed && s.take().is_none()
+        let seeking = false
+        let sought = false
+        let target = 44u64 + 230 * 16384
+        let staged_target = false
+        let supplied_target = false
+        let timer = std.time.Timer.start()
+        while timer.elapsed_ms() < 12000 {
+            pump_turn(host)
+            let deliver_target = staged_target && AssetLoader.kind() != 2
+            let _ = resource_pump(mut s,mut pending)
+            assert !s.failed && pending.len() <= 2
+            if deliver_target { supplied_target = true }
+            staged_target = false
+            let commands = std.mem.take(mut pending)
+            for item in move commands {
+                let .Range(line) = move item else { assert false; return }
+                let cmd = std.json.decode<PumpCommand>(line)?
+                if cmd.drop != 0 {
+                    assert cmd.drop == 43 && cmd.seq == last
+                    continue
+                }
+                assert cmd.read == 43 && cmd.seq > last
+                assert resource_read(43,cmd.seq,cmd.offset,cmd.length,wav.len()) == .Some(line.clone())
+                last = cmd.seq
+                if cmd.offset <= target && target - cmd.offset < cmd.length {
+                    staged_target = true
+                }
+                s.receive(42,stale)
+                s.receive(43,pump_chunk(cmd,wav)?)
+                assert !s.failed
+            }
+            let state = deck_state()
+            assert state is .Preparing || state is .Paused
+            if state is .Paused {
+                assert DeckAudio.duration() == 256000
+                if !seeking {
+                    DeckAudio.seek(230000)
+                    seeking = true
+                } else if DeckAudio.elapsed() == 230000 && supplied_target {
+                    sought = true
+                    break
+                }
+            }
+        }
+        assert sought && supplied_target
+        AssetLoader.close()
+        let _ = resource_pump(mut s,mut pending)
+        assert !s.failed && AssetLoader.kind() == 0 && deck_state() is .Empty
+    }
+}

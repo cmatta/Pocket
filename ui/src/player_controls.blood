@@ -45,10 +45,15 @@ pub fn Deck.start(mut d: Deck, path: str, track: Track, autoplay: bool = true) -
     d.stop()
     if path.is_empty() || path.contains("\0") { return false }
     if DeckAudio.open(path) != 1 { return false }
+    d.attach(track,autoplay)
+    true
+}
+
+// The resource loader installs its own item on the same desktop player.
+fn Deck.attach(mut d: Deck, track: Track, autoplay: bool) needs { DeckAudio } {
     d.attached = true
     d.loading(track,autoplay)
     if autoplay { DeckAudio.play() }
-    true
 }
 
 pub fn Deck.play(mut d: Deck) -> bool needs { DeckAudio } {

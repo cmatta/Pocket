@@ -1,6 +1,6 @@
 # Pocket 0.5.0: AirPlay plan
 
-Research and proposed milestones, pending receiver tests. Target native
+Implementation plan and remaining receiver tests. Target native
 AppKit on Apple silicon, macOS 26 and 27. The picker and player binding
 compiled against SDK 27.3 with a macOS 26 deployment target.
 
@@ -14,16 +14,16 @@ route survives these transitions before migrating production playback.
 
 ## Architecture
 
-- Today `plex/stream.inc` owns an `AVPlayer` in a separate child for each
-  stream. The Blood desktop uses `AVAudioPlayer` for temporary originals,
-  converted files and iPod copies (`ui/src/player_controls.blood`). The
-  picker takes an in-process player object. Reuse one `AVPlayer` and replace
-  its item. Blood retains queue order, repeat, shuffle, playback intent and
-  recovery; the native adapter delivers player events tagged by request ID.
-- Move the [resource loader](https://developer.apple.com/documentation/avfoundation/avassetresourceloader)
-  next to the player. Design a bounded private byte channel to the verified
-  Plex helper. Keep HTTPS, tokens, scoped track resolution, per-stream IDs,
-  range and validator checks there. Cancel obsolete reads on seek or skip.
+- Pocket 0.4.1 used a separate Plex playback process per song and an
+  `AVAudioPlayer` for local files. The picker takes an in-process player.
+  `ui/src/Player.m` now retains one `AVPlayer` and replaces its item.
+  Blood owns queue order, repeat, shuffle, playback intent and recovery.
+  Item and seek generations guard asynchronous native events.
+- The [resource loader](https://developer.apple.com/documentation/avfoundation/avassetresourceloader)
+  runs next to the desktop player. Blood sends one bounded read at a time
+  through the existing [private worker pipes](../plex/README.md). The helper
+  handles HTTPS, tokens, scoped track resolution, per-stream IDs and validator
+  checks. Sequence numbers distinguish obsolete reads after a seek or skip.
   Keep credentials out of asset URLs, logs and metadata. Avoid a LAN server
   and undocumented [header options](https://developer.apple.com/forums/thread/20421).
 - Preserve the temporary-file fallback. Handle asynchronous item readiness
@@ -31,8 +31,9 @@ route survives these transitions before migrating production playback.
   Use the player timeline. Only a confirmed end advances the queue. On an
   unexpected stop retain position and wait for explicit resume. Test whether
   route loss causes automatic local playback before promising pause behavior.
-- Reserve space beside Queue in Blood and position the native picker there
-  through AppKit. Test live resize, overlays, focus, keyboard and VoiceOver.
+- Blood reserves space beside Queue and AppKit positions the native picker.
+  Offscreen tests cover resizing, hiding and hit testing. Check focus,
+  keyboard and VoiceOver with the visible app.
   Use the native active appearance. Picker delegate callbacks describe
   presentation; `AVRouteDetector` describes availability. `isExternalPlaybackActive`
   concerns video. None reliably identifies the current audio speaker.

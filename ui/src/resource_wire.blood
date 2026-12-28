@@ -1,0 +1,63 @@
+namespace pocket
+
+enum ResourceReply {
+    Ready { ext:str,total:u64 },
+    Bytes { seq:u64,offset:u64,data:std.bytes.Bytes },
+    Invalid
+}
+
+priv fn resource_range(offset:u64,length:u64,total:u64) -> bool {
+    total <= std.i64.MAX.to_u64() && offset < total &&
+        length > 0 && length <= 131072 && length <= total - offset
+}
+
+fn resource_read(job:u64,seq:u64,offset:u64,length:u64,total:u64) -> Option<str> {
+    if job == 0 || seq == 0 || !resource_range(offset,length,total) { return .None }
+    .Some("{\"read\":$job,\"seq\":$seq,\"offset\":$offset,\"length\":$length}")
+}
+
+fn resource_drop(job:u64,seq:u64) -> Option<str> {
+    if job == 0 || seq == 0 { return .None }
+    .Some("{\"drop\":$job,\"seq\":$seq}")
+}
+
+priv fn resource_number(object:std.json.Value,key:str) -> Option<u64> {
+    let .Some(field) = object.get_view(key) else { return .None }
+    field.as_u64()
+}
+
+fn resource_reply(line:str,job:u64) -> ResourceReply {
+    if job == 0 || line.len() > 192 * 1024 { return .Invalid }
+    let root = try { std.json.decode<std.json.Value>(line)? } catch {
+        std.json.Bad { .. } => return .Invalid
+    }
+    // Count members as well as requiring each key to reject duplicate fields.
+    if root.len() != 3 || resource_number(root,"id") != .Some(job) { return .Invalid }
+    let .Some(.Bool { value:true }) = root.get_view("ok") else { return .Invalid }
+    let .Some(body) = root.get_view("data") else { return .Invalid }
+    let .Some(.Str { value:event }) = body.get_view("stream") else { return .Invalid }
+    if event == "ready" {
+        if body.len() != 3 { return .Invalid }
+        let .Some(.Str { value:ext }) = body.get_view("ext") else { return .Invalid }
+        let .Some(total) = resource_number(body,"total") else { return .Invalid }
+        if total == 0 || total > std.i64.MAX.to_u64() { return .Invalid }
+        match ext {
+            "mp3" | "flac" | "m4a" | "aac" | "wav" | "aiff" | "aif" | "mp4" =>
+                .Ready { ext:ext.clone(),total },
+            _ => .Invalid
+        }
+    } else {
+        if event != "bytes" || body.len() != 5 { return .Invalid }
+        let .Some(seq) = resource_number(body,"seq") else { return .Invalid }
+        let .Some(offset) = resource_number(body,"offset") else { return .Invalid }
+        let .Some(length) = resource_number(body,"length") else { return .Invalid }
+        if seq == 0 || !resource_range(offset,length,std.i64.MAX.to_u64()) { return .Invalid }
+        let .Some(.Str { value:encoded }) = body.get_view("bytes") else { return .Invalid }
+        if encoded.len() != ((length + 2) / 3) * 4 { return .Invalid }
+        let decoded = try { std.enc.base64_decode_vec(encoded,.Standard)? } catch {
+            std.Malformed { .. } => return .Invalid
+        }
+        if decoded.len() != length { return .Invalid }
+        .Bytes { seq,offset,data:std.bytes.Bytes.from_vec(move decoded) }
+    }
+}

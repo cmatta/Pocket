@@ -139,7 +139,7 @@ Failures are remembered for the worker lifetime to avoid repeated prompts.
 Send one UTF-8 JSON object per line to stdin. Use a unique nonnegative integer
 `id` per outstanding request. `args` contains the CLI command followed by its
 arguments, all strings. Supported commands are `scope`, `browse`,
-`members`, `thumbnail`, `cover`, `stream`, `listen` and `audio`, plus the
+`members`, `thumbnail`, `cover`, `resource`, `stream`, `listen` and `audio`, plus the
 worker-only commands `playlistTargets`, `createPlaylist` and `appendPlaylist`.
 Use a separate destination for each concurrent file transfer.
 
@@ -164,7 +164,22 @@ may arrive out of order. `data` is the usual browse object, members array or
 {"id":3,"ok":true,"data":{"total":0,"nextOffset":0,"rows":[],"tracks":[]}}
 ```
 
-`["stream", TRACK]` opens a playback child. AVPlayer requests ranges of the
+`["resource", TRACK]` opens the desktop player's verified playback child.
+The child probes the first two bytes and replies with `stream:"ready"`,
+`ext` and the actual byte count `total`. The desktop sends
+`{"read":41,"seq":1,"offset":0,"length":131072}` on the same private pipe,
+where 41 is the job ID. Only one read can be outstanding. Each response
+has `stream:"bytes"`, matching sequence, offset and length, and standard
+Base64 `bytes`. Send `{"drop":41,"seq":1}` to abandon a read on seek, or
+`{"cancel":41}` to retire the whole resource. Sequence numbers increase
+across reads. A `fallback` event ends the job and allows temporary playback.
+
+The child keeps the URL, playback identifier, authorization and validators.
+It rejects redirects, changed validators and incorrect range responses.
+Without validators, a same-length replacement may go undetected. Audio
+reaches the desktop's AVPlayer through an opaque custom asset URL.
+
+The legacy `["stream", TRACK]` command opens a playback child. AVPlayer requests ranges of the
 validated original through a private resource loader. Each range uses the
 existing HTTPS adapter, with the token confined to the helper. The first
 two bytes establish the current length from Content-Range. Subsequent reads

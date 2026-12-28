@@ -1,0 +1,52 @@
+namespace pocket
+
+// AVFoundation owns the loading requests. Deliver one validated reply and
+// drain cancellation before issuing the next read on the verified pipe.
+extern service AssetLoader {
+    fn open(job:u64, ext:[u8], total:u64) -> i32 = "pocket_resource_open";
+    fn close() = "pocket_resource_close";
+    fn kind() -> u64 = "pocket_resource_kind";
+    fn generation() -> u64 = "pocket_resource_generation";
+    fn seq() -> u64 = "pocket_resource_seq";
+    fn offset() -> u64 = "pocket_resource_offset";
+    fn length() -> u64 = "pocket_resource_length";
+    fn pop() = "pocket_resource_pop";
+    fn supply(job:u64,seq:u64,offset:u64,data:[u8]) -> i32 = "pocket_resource_supply";
+}
+
+fn resource_events(mut s:ResourceSession,mut pending:Vec<Outgoing>) needs { AssetLoader } {
+    for _ in 0..2 {
+        let kind = AssetLoader.kind()
+        if kind == 0 || s.failed { return }
+        if AssetLoader.generation() != s.job {
+            if kind != 2 { s.failed = true; return }
+            AssetLoader.pop()
+            continue
+        }
+        let seq = AssetLoader.seq()
+        let line = if kind == 2 { s.drop_read(seq) }
+            else { s.read(seq,AssetLoader.offset(),AssetLoader.length()) }
+        if line is .Some(text) { pending.push(.Range(text.clone())) }
+        AssetLoader.pop()
+    }
+}
+
+fn resource_pump(mut s:ResourceSession,mut pending:Vec<Outgoing>) -> bool needs { AssetLoader } {
+    if s.job == 0 || s.failed { return false }
+    let opened = false
+    if AssetLoader.kind() == 2 { resource_events(mut s,mut pending) }
+    if s.take() is .Some(reply) {
+        match reply {
+            .Ready { ext,total } => {
+                opened = AssetLoader.open(s.job,ext,total) == 1
+                if !opened { s.failed = true }
+            },
+            .Bytes { seq,offset,data } => {
+                if AssetLoader.supply(s.job,seq,offset,data.view_of()) < 0 { s.failed = true }
+            },
+            .Invalid => s.failed = true
+        }
+    }
+    resource_events(mut s,mut pending)
+    opened
+}

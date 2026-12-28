@@ -207,10 +207,7 @@ fn prep_download(mut d:Desktop,mut plex:Desktop,mut worker:Connection,home:str,n
             std.json.Bad { .. } => { session_error(mut plex,"Plex disconnected."); continue }
         }
         if prep_reply(mut d.pod.prep,reply,now) { received = true }
-        else {
-            receive_line(mut plex,line,home)
-            plex.session.viewport_dirty = true
-        }
+        else if receive_visible(mut plex,reply,line,home) { plex.session.viewport_dirty = true }
     }
     if worker.disconnected && !plex.session.disconnect {
         session_error(mut plex,"Plex disconnected. Try connecting again.")

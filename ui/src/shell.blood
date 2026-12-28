@@ -462,11 +462,11 @@ fn show_airplay(d:Desktop) -> bool {
     !d.session.closing && !d.signin.active && !account_open(d) &&
     (!d.pod.active || d.pod.page == "Library") && d.menu.is_none() &&
     d.local_menu.title.is_empty() && !d.picker.open && d.rename.title.is_empty() &&
-    !(d.playback.source is .Streaming) && (d.pod.active || (d.playback.track.is_some() && d.playback.job == 0))
+    (d.session.live || d.pod.active)
 }
 
 fn run_desktop(config:Launch) -> u8
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, CoverIO, DeckAudio, AssetLoader, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
     let shot = config.shot
     let surface:ui.SurfaceMode = if shot.is_some() { .Headless {} }
         else { .Standard { min_w_pt:900.0,min_h_pt:560.0 } }
@@ -498,6 +498,7 @@ fn run_desktop(config:Launch) -> u8
     let task:Option<std.sys.IoChild> = .None
     let decoder:Option<std.sys.IoChild> = .None
     let clock = std.time.Timer.start()
+    let stream_watch = ResourceWatch {}
     let result = 0u8
     let last_width = 0.0f32
     let last_height = 0.0f32
@@ -540,7 +541,8 @@ fn run_desktop(config:Launch) -> u8
         let _ = host.present(mut scene,frame,false)
         if shot is .Some(path) { result = if host.screenshot(path) { 0u8 } else { 3u8 }; break }
         AirPlay.update(if !finishing && !draining && show_airplay(d) { 1i32 } else { 0i32 })
-        let wait = if sliding || d.picker.dragging { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
+        let wait = if d.playback.resource.waiting() { 8u64 }
+            else if sliding || d.picker.dragging { 12u64 } else if d.session.live || d.pod.active || d.signin.active || link.is_some() { 32u64 } else { 160u64 }
         let quit = false
         let (updated,alive) = poll_desktop(ResizeFrame { host:move host,scene:move scene,desktop:move d },wait,mut events)
         host = move updated.host
@@ -754,6 +756,10 @@ fn run_desktop(config:Launch) -> u8
                 cover_step(mut d,mut host,width,height)
             }
             if decoder_step(mut d,mut decoder,helper) { scene.invalidate() }
+            if stream_watch.stalled(d.playback.resource.job,d.deck.elapsed,
+                d.playback.media.loading != 0 || d.playback.media.playing != 0,clock.elapsed_ms()) {
+                d.playback.resource.failed = true
+            }
             if playback_step(mut d) { scene.invalidate() }
         }
         if background_step(mut d,mut background,mut link,mut prep_job,mut device_job,helper,clock.elapsed_ms(),home) {
@@ -765,7 +771,7 @@ fn run_desktop(config:Launch) -> u8
             send_pending(mut d,mut worker)
             for line in poll_replies(mut worker) {
                 if d.session.disconnect { break }
-                receive_line(mut d,line,home)
+                if !receive_worker_line(mut d,line,home) { continue }
                 d.session.viewport_dirty = true
                 scene.invalidate()
             }
@@ -809,7 +815,7 @@ fn run_desktop(config:Launch) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, CoverIO, DeckAudio, AssetLoader, SessionKeychain, AppMenu, PlaylistInput, ResizeCallback, AirPlay } {
         let mode = SessionKeychain.dispatch()
         if mode >= 0 { return if mode == 0 { 0u8 } else { 1u8 } }
         let config = try { prepare_desktop(mode == -2)? } catch {

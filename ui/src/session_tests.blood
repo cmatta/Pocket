@@ -1,5 +1,9 @@
 namespace pocket
 
+fn receive_line(mut d:Desktop,line:str,home:str) needs { std.sys.Fs } {
+    let _ = receive_worker_line(mut d,line,home)
+}
+
 test "an unsolicited scope cannot replace a live collection" {
     provide { std.sys.MemFs } {
         let d = preview_state()
@@ -13,7 +17,7 @@ test "an unsolicited scope cannot replace a live collection" {
 test "worker media destinations depend only on scratch and serial" {
     let audio = worker_args(.Audio { track:"../outside",serial:5 },"/private/session")
     assert audio == ["listen","../outside","/private/session/audio-5"]
-    assert worker_args(.Stream { track:"id" },"/private/session") == ["stream","id"]
+    assert worker_args(.Resource { track:"id" },"/private/session") == ["resource","id"]
     let thumb = worker_args(.Thumbnail { key:"/absolute",serial:6 },"/private/session")
     assert thumb == ["thumbnail","/absolute","/private/session/thumb-6.jpg"]
 }

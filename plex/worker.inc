@@ -15,7 +15,16 @@ static int child(void) {
     // The broker keeps stdin open as a lifeline. Never outlive a killed app's
     // broker while waiting for a slot, transferring media or holding the write lock.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        if ([args[0] isEqual:@"stream"]) {
+        if ([args[0] isEqual:@"resource"]) {
+            char command[128];
+            while (fgets(command, sizeof command, stdin)) @autoreleasepool {
+                uint64_t seq, offset, length;
+                if (sscanf(command, "%llu %llu %llu", &seq, &offset, &length) != 3) _exit(1);
+                dispatch_sync(dispatch_get_main_queue(), ^{
+                    @autoreleasepool { resourceControl(seq, offset, length); }
+                });
+            }
+        } else if ([args[0] isEqual:@"stream"]) {
             char command[128];
             while (fgets(command, sizeof command, stdin)) {
                 long long position;
@@ -32,6 +41,7 @@ static int child(void) {
     uint64_t current = readGeneration(LOCK_SH);
     if (!write) flock(sessionFD, LOCK_UN);
     check(current == [packet[@"generation"] unsignedLongLongValue], @"Session changed. Restart the worker.");
+    generation = current;
     state = [packet[@"session"] mutableCopy];
     NSArray *urls = endpoints(state[@"server"]);
     if (write) {
@@ -56,6 +66,8 @@ static int child(void) {
 @property NSNumber *requestStatus;
 @property NSFileHandle *control;
 @property BOOL streaming;
+@property BOOL resource, invalidRange, resourceEnded;
+@property uint64_t total, sequence, offset, length;
 @end
 @implementation WorkerJob
 @end
@@ -107,6 +119,118 @@ static NSData *codeHash(pid_t pid) {
 }
 
 static void sendReply(NSNumber *, id, NSString *);
+static BOOL resourceNumber(id n) {
+    if (![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n) == CFBooleanGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)n)) return NO;
+    return [[n stringValue] isEqual:@([n unsignedLongLongValue]).stringValue];
+}
+
+// Exactly one outstanding range. Drop releases credit immediately; a completion
+// already in either pipe can safely be ignored by its sequence number.
+static void routeResource(WorkerJob *job, NSDictionary *msg) {
+    @synchronized (job) {
+        if (!job.resource || job.cancelled || job.invalidRange || job.resourceEnded) return;
+        BOOL drop = msg[@"drop"] != nil;
+        BOOL valid = resourceNumber(msg[@"seq"]) && [msg[@"seq"] unsignedLongLongValue] != 0;
+        uint64_t seq = valid ? [msg[@"seq"] unsignedLongLongValue] : 0;
+        uint64_t offset = 0, length = 0;
+        if (drop) {
+            if (valid && (seq != job.sequence || !job.length)) return;
+            valid = valid && msg.count == 2;
+        } else {
+            valid = valid && msg.count == 4 && !job.length && seq > job.sequence &&
+                resourceNumber(msg[@"offset"]) && resourceNumber(msg[@"length"]);
+            if (valid) {
+                offset = [msg[@"offset"] unsignedLongLongValue];
+                length = [msg[@"length"] unsignedLongLongValue];
+                valid = length && length <= resourceLimit && offset < job.total && length <= job.total-offset;
+            }
+        }
+        if (valid && job.control) {
+            char buf[128];
+            int n = snprintf(buf, sizeof buf, "%llu %llu %llu\n", seq, offset, length);
+            ssize_t sent;
+            do { sent = write(job.control.fileDescriptor, buf, n); } while (sent < 0 && errno == EINTR);
+            if (sent == n) {
+                job.sequence = seq;
+                job.offset = offset;
+                job.length = length;
+                return;
+            }
+        }
+        job.invalidRange = YES;
+        if (job.task.running) [job.task terminate];
+    }
+}
+
+static id resourceEvents(WorkerJob *job, FILE *events) {
+    const int cap = 192 * 1024;
+    NSMutableData *frame = [NSMutableData dataWithLength:cap+1];
+    char *line = frame.mutableBytes;
+    while (fgets(line, cap+1, events)) @autoreleasepool {
+        size_t size = strlen(line);
+        check(size && (line[size-1] == '\n' || feof(events)), @"Invalid resource frame.");
+        NSDictionary *event = decode([NSData dataWithBytesNoCopy:line length:size freeWhenDone:NO]);
+        check([event isKindOfClass:NSDictionary.class], @"Invalid resource event.");
+        if (event[@"error"]) {
+            job.requestStatus = event[@"requestStatus"];
+            check(NO, event[@"error"]);
+        }
+        BOOL failed = [event[@"stream"] isEqual:@"failed"];
+#ifdef MOCK
+        // Let the test deliver drop + read after the failure reached the
+        // broker but before it takes the same lock as routeResource.
+        const char *gate = getenv("MOCK_RANGE_FAILURE_GATE");
+        if (failed && gate) {
+            int fd = open(gate, O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                fprintf(stderr, "range failure pending\n");
+                fflush(stderr);
+                int result = flock(fd, LOCK_SH);
+                close(fd);
+                check(result == 0, @"Mock failure gate unavailable.");
+            }
+        }
+#endif
+        workerSession(); // revalidate the generation for every published event
+        @synchronized (job) {
+            check(!job.cancelled && !job.invalidRange, @"Playback stopped.");
+            if (!job.total && [event[@"data"] isEqual:@{@"stream":@"fallback"}]) {
+                job.resourceEnded = YES;
+                return event[@"data"];
+            }
+            if ([event[@"stream"] isEqual:@"ready"]) {
+                check(!job.total && event.count == 3 && playableExtension(event[@"ext"]) &&
+                      resourceNumber(event[@"total"]) && [event[@"total"] longLongValue] >= 2,
+                      @"Invalid resource metadata.");
+                job.total = [event[@"total"] unsignedLongLongValue];
+            } else {
+                check((failed || [event[@"stream"] isEqual:@"bytes"]) && resourceNumber(event[@"seq"]),
+                      @"Invalid resource event.");
+                if (!job.length || job.sequence != [event[@"seq"] unsignedLongLongValue]) continue;
+                if (failed) {
+                    job.resourceEnded = YES;
+                    NSNumber *status = event[@"status"];
+                    check(event.count == 3 && resourceNumber(status) &&
+                          [@[@0, @401, @403] containsObject:status], @"Invalid resource failure.");
+                    if (status.integerValue) {
+                        job.requestStatus = status;
+                        requestFailed(status.integerValue);
+                    }
+                    return @{@"stream":@"fallback"};
+                }
+                check(event.count == 5 && [event[@"offset"] isEqual:@(job.offset)] &&
+                      [event[@"length"] isEqual:@(job.length)] && [event[@"bytes"] isKindOfClass:NSString.class] &&
+                      [event[@"bytes"] length] == 4*((job.length+2)/3), @"Invalid resource bytes.");
+                job.length = 0;
+            }
+        }
+        sendReply(job.key, event, nil);
+    }
+    check(NO, @"Resource stopped unexpectedly.");
+    return nil;
+}
+
 static id runJob(WorkerJob *job, NSArray *args) {
     NSDictionary *session = workerSession();
     if ([args.firstObject isEqual:@"authorize"]) return NSNull.null;
@@ -125,6 +249,7 @@ static id runJob(WorkerJob *job, NSArray *args) {
     @try {
         @synchronized (job) {
             check(!job.cancelled, @"Cancelled.");
+            check(!job.invalidRange, @"Invalid playback range.");
             check([task launchAndReturnError:nil], @"Cannot launch helper.");
             job.task = task;
             job.started = YES;
@@ -134,11 +259,18 @@ static id runJob(WorkerJob *job, NSArray *args) {
         dispatch_once(&once, ^{ identity = codeHash(getpid()); });
         check([identity isEqual:codeHash(task.processIdentifier)], @"Cannot verify helper identity.");
         check([input.fileHandleForWriting writeData:packet error:nil], @"Cannot send helper request.");
-        if ([args.firstObject isEqual:@"stream"]) {
+        if (job.streaming) {
+            if (job.resource) {
+                // A stalled child must never block the broker's cancellation loop.
+                int fd = input.fileHandleForWriting.fileDescriptor;
+                int flags = fcntl(fd, F_GETFL);
+                check(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, @"Cannot open range channel.");
+            }
             @synchronized (job) { job.control = input.fileHandleForWriting; }
             FILE *events = fdopen(dup(result.fileHandleForReading.fileDescriptor), "r");
             check(events != NULL, @"Cannot open playback channel.");
             @try {
+                if (job.resource) return resourceEvents(job, events);
                 size_t size;
                 char *line;
                 while ((line = fgetln(events, &size))) @autoreleasepool {
@@ -176,8 +308,9 @@ static id runJob(WorkerJob *job, NSArray *args) {
         }
         return response[@"data"];
     } @finally {
-        [input.fileHandleForWriting closeFile];
         @synchronized (job) {
+            job.control = nil;
+            [input.fileHandleForWriting closeFile];
             if (task.running) [task terminate];
             job.task = nil;
         }
@@ -219,10 +352,19 @@ static int worker(void) {
     while ((line = fgetln(stdin, &length))) @autoreleasepool {
         id msg = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:length] options:0 error:nil];
         if (![msg isKindOfClass:NSDictionary.class]) msg = nil;
+        if (msg[@"read"] || msg[@"drop"]) {
+            NSNumber *key = msg[@"read"] ?: msg[@"drop"];
+            if (resourceNumber(key) && key.unsignedLongLongValue) {
+                WorkerJob *job;
+                @synchronized (jobs) { job = jobs[key]; }
+                if (job) routeResource(job, msg);
+            }
+            continue;
+        }
         if (validID(msg[@"control"])) {
             WorkerJob *job;
             @synchronized (jobs) { job = jobs[msg[@"control"]]; }
-            if (job && validID(msg[@"play"]) && validID(msg[@"seek"])) {
+            if (job && !job.resource && validID(msg[@"play"]) && validID(msg[@"seek"])) {
                 NSString *line = [NSString stringWithFormat:@"%d %lld\n", [msg[@"play"] boolValue],
                                   [msg[@"seek"] longLongValue]-1];
                 @synchronized (job) {
@@ -256,6 +398,8 @@ static int worker(void) {
         NSArray *args = msg[@"args"];
         BOOL allowed = awaitingApproval ? [args isEqual:@[@"authorize"]] :
             ([args isEqual:@[@"scope"]] || readCommand(args) || writeCommand(args));
+        if (allowed && [args.firstObject isEqual:@"resource"])
+            allowed = resourceNumber(key) && key.unsignedLongLongValue && [msg count] == 2;
         if (!key || !allowed) {
             sendReply(key, nil, @"Invalid worker request.");
             continue;
@@ -263,12 +407,25 @@ static int worker(void) {
         awaitingApproval = NO;
         WorkerJob *job = [WorkerJob new];
         job.key = key;
-        job.streaming = [args.firstObject isEqual:@"stream"];
+        job.resource = [args.firstObject isEqual:@"resource"];
+        job.streaming = job.resource || [args.firstObject isEqual:@"stream"];
         job.write = writeCommand(args);
         @synchronized (jobs) {
             if (jobs[key] || jobs.count >= 256) {
                 sendReply(key, nil, @"Duplicate request or worker queue full.");
                 continue;
+            }
+            // Allow overlap during item replacement, while keeping eight
+            // worker slots available for finite requests. Count queued jobs too.
+            if (job.streaming) {
+                NSUInteger playback = 0;
+                for (WorkerJob *other in jobs.allValues) {
+                    if (other.streaming && !other.cancelled) ++playback;
+                }
+                if (playback >= 2) {
+                    sendReply(key, nil, @"Too many active playback requests.");
+                    continue;
+                }
             }
             jobs[key] = job;
         }
@@ -288,6 +445,7 @@ static int worker(void) {
                     [jobs removeObjectForKey:key];
                 }
                 @synchronized (job) {
+                    if (job.invalidRange) error = @"Invalid playback range.";
                     // A verified write result is final; otherwise cancellation
                     // after launch leaves a non-idempotent write uncertain.
                     if (job.cancelled && !(job.write && data != nil)) {

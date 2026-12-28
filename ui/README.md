@@ -133,6 +133,11 @@ date or year, song count, runtime and copyright when available. For paged
 albums, Pocket uses Plex's album duration if supplied and omits the runtime
 when only a partial track list is available.
 
+The AirPlay button beside Queue opens the system picker for the desktop
+player. Pocket uses one AVPlayer for Plex ranges, iPod copies and converted
+files. See [AirPlay verification](../docs/airplay.md) for receiver checks
+that require a physical speaker.
+
 Playing a song leaves the Collection unchanged. For unsupported streams,
 Pocket downloads a temporary original. If AVPlayer rejects it, Pocket runs the bundled file-only FFmpeg
 in the background and plays a temporary 256 kbps AAC copy. Skipping a track

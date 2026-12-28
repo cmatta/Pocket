@@ -1,0 +1,155 @@
+namespace pocket
+
+test "stream stall deadline resets on progress, pause and replacement" {
+    let w = ResourceWatch {}
+    assert !w.stalled(1,0,true,1)
+    assert !w.stalled(1,0,true,30000)
+    assert w.stalled(1,0,true,30001)
+    assert !w.stalled(1,200,true,30002)
+    assert !w.stalled(1,200,false,80000)
+    assert !w.stalled(1,200,true,180000)
+    assert !w.stalled(2,200,true,240000)
+    assert !w.stalled(0,0,true,300000)
+}
+
+fn session_ready_line(job:u64) -> str {
+    "{\"id\":$job,\"ok\":true,\"data\":{\"stream\":\"ready\",\"ext\":\"wav\",\"total\":200000}}"
+}
+
+fn session_chunk_line(seq:u64,offset:u64) -> str {
+    "{\"id\":41,\"ok\":true,\"data\":{\"stream\":\"bytes\",\"seq\":$seq,\"offset\":$offset,\"length\":2,\"bytes\":\"AQI=\"}}"
+}
+
+fn opened_resource() -> ResourceSession {
+    let s = ResourceSession {}
+    s.begin(41)
+    s.receive(41,session_ready_line(41))
+    let _ = s.take()
+    s
+}
+
+test "resource session stages ready and exact bytes once per read" {
+    let s = ResourceSession {}
+    assert s.job == 0 && s.total == 0 && !s.failed
+    s.receive(0,"bad")
+    assert s.take().is_none() && !s.failed
+    s.begin(41)
+    s.receive(41,session_ready_line(41))
+    assert s.job == 41 && s.total == 200000 && !s.failed
+    let .Some(.Ready { ext,total }) = s.take() else { assert false; return }
+    assert ext == "wav" && total == 200000 && s.take().is_none()
+    assert s.read(7,199998,2) == .Some(r#"{"read":41,"seq":7,"offset":199998,"length":2}"#)
+    assert s.take().is_none()
+    s.receive(41,session_chunk_line(7,199998))
+    let .Some(.Bytes { seq,offset,data }) = s.take() else { assert false; return }
+    assert seq == 7 && offset == 199998 && data.len() == 2 && data.view_of()[1] == 2
+    assert s.take().is_none() && s.drop_read(7).is_none()
+    s.receive(41,session_chunk_line(7,199998))
+    assert s.take().is_none() && !s.failed
+    assert s.read(10,0,131072) is .Some(_)
+}
+
+test "resource session cancel before and after staging cannot disturb a newer read" {
+    let s = opened_resource()
+    assert s.read(1,0,2) is .Some(_)
+    assert s.drop_read(1) == .Some(r#"{"drop":41,"seq":1}"#)
+    assert s.drop_read(1).is_none()
+    s.receive(41,session_chunk_line(1,0))
+    assert s.take().is_none() && !s.failed
+    assert s.read(3,20,2) is .Some(_)
+    s.receive(41,session_chunk_line(1,0))
+    assert s.take().is_none() && !s.failed
+    s.receive(41,session_chunk_line(3,20))
+    assert s.drop_read(3) == .Some(r#"{"drop":41,"seq":3}"#)
+    assert s.take().is_none() && !s.failed
+    assert s.read(4,40,2) is .Some(_)
+    s.receive(41,session_chunk_line(4,40))
+    s.receive(41,session_chunk_line(3,20))
+    assert s.drop_read(3).is_none()
+    assert s.take() is .Some(.Bytes { seq:4,offset:40,.. })
+    assert !s.failed
+}
+
+test "resource session replaces a generation without reusing native sequences" {
+    let s = opened_resource()
+    assert s.read(7,0,2) is .Some(_)
+    s.receive(41,session_chunk_line(7,0))
+    s.begin(42)
+    assert s.job == 42 && s.total == 0 && s.take().is_none()
+    s.receive(41,"malformed")
+    s.receive(41,session_chunk_line(7,0))
+    s.receive(42,session_ready_line(42))
+    assert s.drop_read(7).is_none() && !s.failed
+    assert s.take() is .Some(.Ready { .. })
+    assert s.read(7,0,2).is_none() && s.failed
+    s.begin(43)
+    s.receive(43,session_ready_line(43))
+    assert s.take() is .Some(.Ready { .. })
+    assert s.read(8,0,2) is .Some(_)
+}
+
+test "resource session fails closed on malformed current envelopes and worker failures" {
+    for line in ["{",session_ready_line(42),session_chunk_line(1,0),
+        r#"{"id":41,"ok":false,"error":"unavailable"}"#,
+        r#"{"id":41,"ok":true,"data":{"stream":"fallback"}}"#] {
+        let s = ResourceSession {}
+        s.begin(41)
+        s.receive(41,line)
+        s.receive(41,session_ready_line(41))
+        assert s.failed && s.take().is_none() && s.read(1,0,2).is_none()
+    }
+    let s = ResourceSession {}
+    s.begin(0)
+    assert s.failed && s.read(1,0,2).is_none()
+    s.begin(41)
+    s.receive(41,session_ready_line(41))
+    s.receive(41,session_ready_line(41))
+    assert s.failed && s.take().is_none()
+}
+
+test "resource session rejects unsolicited future duplicate and mismatched data" {
+    for line in [session_chunk_line(6,10),session_chunk_line(5,11),session_ready_line(41),
+        r#"{"id":41,"ok":true,"data":{"stream":"bytes","seq":5,"offset":10,"length":1,"bytes":"AQ=="}}"#] {
+        let s = opened_resource()
+        assert s.read(5,10,2) is .Some(_)
+        s.receive(41,line)
+        assert s.failed && s.take().is_none() && s.drop_read(5).is_none()
+    }
+    let s = opened_resource()
+    s.receive(41,session_chunk_line(1,0))
+    assert s.failed && s.take().is_none()
+    s = opened_resource()
+    assert s.read(1,0,2) is .Some(_)
+    s.receive(41,session_chunk_line(1,0))
+    s.receive(41,session_chunk_line(1,0))
+    assert s.failed && s.take().is_none()
+}
+
+test "resource session refuses premature concurrent and out of bounds reads" {
+    let s = ResourceSession {}
+    s.begin(41)
+    assert s.read(1,0,1).is_none() && s.failed
+    s.begin(41)
+    s.receive(41,session_ready_line(41))
+    assert s.read(1,0,1).is_none() && s.failed && s.take().is_none()
+    s = opened_resource()
+    assert s.read(1,0,2) is .Some(_)
+    assert s.read(2,0,2).is_none() && s.failed
+    s = opened_resource()
+    assert s.read(1,0,2) is .Some(_)
+    s.receive(41,session_chunk_line(1,0))
+    assert s.read(2,0,2).is_none() && s.failed && s.take().is_none()
+    s = opened_resource()
+    assert s.read(0,0,1).is_none() && s.failed
+    s = opened_resource()
+    assert s.read(1,199999,2).is_none() && s.failed
+    s = opened_resource()
+    assert s.read(1,std.u64.MAX,1).is_none() && s.failed
+    s = opened_resource()
+    assert s.read(1,0,131073).is_none() && s.failed
+    s = opened_resource()
+    assert s.read(1,0,0).is_none() && s.failed
+    s = opened_resource()
+    assert s.read(1,0,2) is .Some(_)
+    assert s.drop_read(2).is_none() && s.failed
+}

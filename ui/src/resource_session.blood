@@ -1,0 +1,94 @@
+namespace pocket
+
+@derive(Copy)
+struct ResourceRange { offset:u64,length:u64 }
+
+struct ResourceSession {
+    job:u64=0,
+    total:u64=0,
+    failed:bool=false,
+    priv last:u64=0,
+    priv active:Option<ResourceRange> = .None,
+    priv pending:Option<ResourceReply> = .None
+}
+
+fn ResourceSession.waiting(s:ResourceSession) -> bool {
+    s.job != 0 && !s.failed && (s.active.is_some() || s.pending.is_some())
+}
+
+// Track the player's timeline, independent of range traffic. A paused item
+// can buffer indefinitely; restarting playback grants a fresh deadline.
+struct ResourceWatch { job:u64=0, elapsed:u64=0, since:u64=0, armed:bool=false }
+
+fn ResourceWatch.stalled(mut w:ResourceWatch,job:u64,elapsed:u64,running:bool,now:u64) -> bool {
+    if job == 0 || !running || !w.armed || job != w.job || elapsed != w.elapsed || now < w.since {
+        w = ResourceWatch { job,elapsed,since:now,armed:running && job != 0 }
+        return false
+    }
+    now-w.since >= 30000
+}
+
+fn ResourceSession.begin(mut s:ResourceSession,job:u64) {
+    // The loader allocates sequences across opens, including unsent reads.
+    s = ResourceSession { job,last:s.last,failed:job == 0 }
+}
+
+priv fn ResourceSession.reject(mut s:ResourceSession) {
+    s.failed = true
+    s.active = .None
+    s.pending = .None
+}
+
+fn ResourceSession.receive(mut s:ResourceSession,job:u64,line:str) {
+    if s.failed || s.job == 0 || job != s.job { return }
+    let reply = resource_reply(line,job)
+    match reply {
+        .Ready { total,.. } => {
+            if s.total != 0 { s.reject(); return }
+            s.total = total
+        },
+        .Bytes { seq,offset,data } => {
+            // Dropped or already delivered reads can race a later request.
+            if seq < s.last || (seq == s.last && s.active.is_none()) { return }
+            let .Some(range) = s.active else { s.reject(); return }
+            if seq != s.last || !s.pending.is_none() ||
+                offset != range.offset || data.len() != range.length {
+                s.reject()
+                return
+            }
+        },
+        .Invalid => { s.reject(); return }
+    }
+    s.pending = .Some(move reply)
+}
+
+fn ResourceSession.take(mut s:ResourceSession) -> Option<ResourceReply> {
+    if s.failed || s.pending.is_none() { return .None }
+    s.active = .None
+    s.pending.take()
+}
+
+fn ResourceSession.read(mut s:ResourceSession,seq:u64,offset:u64,length:u64) -> Option<str> {
+    if s.job == 0 || s.failed { return .None }
+    if seq <= s.last || !s.active.is_none() || !s.pending.is_none() {
+        s.reject()
+        return .None
+    }
+    let .Some(line) = resource_read(s.job,seq,offset,length,s.total) else {
+        s.reject()
+        return .None
+    }
+    s.last = seq
+    s.active = .Some(ResourceRange { offset,length })
+    .Some(move line)
+}
+
+fn ResourceSession.drop_read(mut s:ResourceSession,seq:u64) -> Option<str> {
+    if s.job == 0 || s.failed { return .None }
+    if seq == 0 || seq > s.last { s.reject(); return .None }
+    if seq < s.last || s.active.is_none() { return .None }
+    // Cancellation can arrive after receive but before native supply.
+    s.active = .None
+    s.pending = .None
+    resource_drop(s.job,seq)
+}

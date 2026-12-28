@@ -75,16 +75,16 @@ fn image_url(url: std.ffi.Ptr<()>) -> bool needs { URLSession } {
 }
 
 @derive(Copy) @repr(C)
-pub struct HttpOptions { xml: bool, download: bool, thumbnail: bool }
+pub struct HttpOptions { xml: bool, download: bool, bounded: bool }
 
-// The callback is a task delegate for bounded thumbnails, otherwise a
+// The callback is a task delegate for bounded thumbnails and playback ranges, otherwise a
 // Foundation completion block. NSURLSession takes ownership before resume.
 @export("plex_https_start")
 pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, client: std.ffi.Ptr<()>,
                    token: Option<std.ffi.Ptr<()>>, method: std.ffi.Ptr<()>, options: HttpOptions, timeout: f64,
                    range: Option<std.ffi.Ptr<()>>, validator: Option<std.ffi.Ptr<()>>,
                    playback: Option<std.ffi.Ptr<()>>, callback: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> {
-    let HttpOptions { xml, download, thumbnail } = options
+    let HttpOptions { xml, download, bounded } = options
     if !https_valid(value) { return .None }
     let .Some(url) = value else { return .None }
     provide { URLSession } {
@@ -108,7 +108,7 @@ pub fn https_start(session: std.ffi.Ptr<()>, value: Option<std.ffi.Ptr<()>>, cli
             if validator is .Some(tag) { URLSession.header(req, tag, ns(c"If-Range")) }
         }
         if token is .Some(key) { URLSession.header(req, key, ns(c"X-Plex-Token")) }
-        let task = if thumbnail {
+        let task = if bounded {
             let stream = URLSession.stream(session, req)
             URLSession.delegate(stream, callback)
             stream

@@ -1,0 +1,88 @@
+namespace pocket
+
+fn resource_test_ready(ext:str,total:str) -> str {
+    "{\"id\":41,\"ok\":true,\"data\":{\"stream\":\"ready\",\"ext\":\"$ext\",\"total\":$total}}"
+}
+
+fn resource_test_bytes(seq:str,offset:str,length:str,payload:str) -> ResourceReply {
+    resource_reply("{\"id\":41,\"ok\":true,\"data\":{\"stream\":\"bytes\",\"seq\":$seq,\"offset\":$offset,\"length\":$length,\"bytes\":\"$payload\"}}",41)
+}
+
+test "resource commands are single frames with nonzero identifiers" {
+    assert resource_read(41,1,0,131072,131072) == .Some(r#"{"read":41,"seq":1,"offset":0,"length":131072}"#)
+    assert resource_drop(41,1) == .Some(r#"{"drop":41,"seq":1}"#)
+    assert resource_read(0,1,0,1,1).is_none()
+    assert resource_read(41,0,0,1,1).is_none()
+    assert resource_drop(0,1).is_none()
+    assert resource_drop(41,0).is_none()
+}
+
+test "resource reads stay within signed file bounds without addition overflow" {
+    let end = std.i64.MAX.to_u64()
+    assert resource_read(41,2,end-1,1,end) == .Some(r#"{"read":41,"seq":2,"offset":9223372036854775806,"length":1}"#)
+    assert resource_read(41,2,end-1,2,end).is_none()
+    assert resource_read(41,2,0,1,end+1).is_none()
+    assert resource_read(41,2,std.u64.MAX,1,end).is_none()
+    assert resource_read(41,2,1,1,1).is_none()
+    assert resource_read(41,2,0,1,0).is_none()
+    assert resource_read(41,2,0,0,1).is_none()
+    assert resource_read(41,2,0,131073,end).is_none()
+}
+
+test "resource ready validates media extensions and exact integer totals" {
+    for name in ["mp3","flac","m4a","aac","wav","aiff","aif","mp4"] {
+        let .Ready { ext,total } = resource_reply(resource_test_ready(name,"10584044"),41) else { assert false; return }
+        assert ext == name && total == 10584044
+    }
+    assert resource_reply(resource_test_ready("wav","9223372036854775807"),41) is .Ready { .. }
+    for invalid in ["0","-1","1.0","1e2","null","true","\"1\"","9223372036854775808","18446744073709551616"] {
+        assert resource_reply(resource_test_ready("wav",invalid),41) is .Invalid
+    }
+    for invalid in ["","WAV","ogg","../wav","wav?x"] {
+        assert resource_reply(resource_test_ready(invalid,"1"),41) is .Invalid
+    }
+}
+
+test "resource reply requires one successful matching envelope" {
+    let line = resource_test_ready("wav","1")
+    assert resource_reply(line,42) is .Invalid
+    assert resource_reply(r#"{"id":0,"ok":true,"data":{"stream":"ready","ext":"wav","total":1}}"#,0) is .Invalid
+    assert resource_reply(r#"{"id":41,"ok":false,"data":{"stream":"ready","ext":"wav","total":1}}"#,41) is .Invalid
+    assert resource_reply(r#"{"id":41,"ok":1,"data":{"stream":"ready","ext":"wav","total":1}}"#,41) is .Invalid
+    assert resource_reply(r#"{"id":41,"ok":true,"data":{"stream":"other","ext":"wav","total":1}}"#,41) is .Invalid
+    assert resource_reply(r#"{"id":41,"ok":true,"data":{"stream":"ready","ext":"wav","total":0,"total":1}}"#,41) is .Invalid
+    assert resource_reply(r#"{"id":41,"ok":true,"data":{"stream":"bytes","seq":1,"length":1,"bytes":"AA=="}}"#,41) is .Invalid
+    assert resource_reply("$line\n$line",41) is .Invalid
+    assert resource_reply("{",41) is .Invalid
+}
+
+test "resource frame cap includes JSON whitespace" {
+    let line = resource_test_ready("wav","1")
+    let padding = std.text.repeat(" ",192 * 1024 - line.len())
+    assert resource_reply("$line$padding",41) is .Ready { .. }
+    assert resource_reply("$line$padding ",41) is .Invalid
+}
+
+test "resource bytes preserve binary data and accept a maximum chunk" {
+    let .Bytes { seq,offset,data } = resource_test_bytes("7","9007199254740993","3","+/8A") else { assert false; return }
+    assert seq == 7 && offset == 9007199254740993
+    let raw = data.view_of()
+    assert raw.len == 3 && raw[0] == 251 && raw[1] == 255 && raw[2] == 0
+    let prefix = std.text.repeat("AAAA",43690)
+    let .Bytes { data:block,.. } = resource_test_bytes("1","0","131072","${prefix}AQI=") else { assert false; return }
+    assert block.len() == 131072 && block.view_of()[131071] == 2
+    assert resource_test_bytes("1","0","131073","${prefix}AQID") is .Invalid
+}
+
+test "resource bytes reject malformed base64 and inconsistent lengths" {
+    assert resource_test_bytes("1","0","1","AA==") is .Bytes { .. }
+    for payload in ["","AA","AA=","AA=A","AB==","_w==","A ==","AAA=","AAAA","AA==AA=="] {
+        assert resource_test_bytes("1","0","1",payload) is .Invalid
+    }
+    assert resource_test_bytes("1","0","2","AA==") is .Invalid
+    assert resource_test_bytes("1","0","0","") is .Invalid
+    assert resource_test_bytes("0","0","1","AA==") is .Invalid
+    assert resource_test_bytes("1","-1","1","AA==") is .Invalid
+    assert resource_test_bytes("1","18446744073709551615","1","AA==") is .Invalid
+    assert resource_test_bytes("1","9223372036854775806","2","AAA=") is .Invalid
+}
