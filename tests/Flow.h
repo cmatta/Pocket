@@ -69,7 +69,7 @@ static void BeginFlow(NSWindow *window) {
                 fprintf(stderr,"Native flow passed: silent Keychain refusal, explicit approval, reused session.\n");
                 exit(0);
             case 0: b = findButton(window.contentView,@"Sign in to Plex"); break;
-            case 1: case 3: b = findButton(modal.contentView,@"Continue"); break;
+            case 1: b = findButton(modal.contentView,@"Continue"); break;
             case 2: {
                 NSSecureTextField *field = (NSSecureTextField *)modal.initialFirstResponder;
                 if (![field isKindOfClass:NSSecureTextField.class]) return;
@@ -77,6 +77,13 @@ static void BeginFlow(NSWindow *window) {
                 b = findButton(modal.contentView,@"Continue");
                 break;
             }
+            case 3:
+                // performClick: can run a nested timer before the PIN panel
+                // closes. Both alerts have Continue; only this one has the
+                // expected mock music library selected in a pop-up.
+                if (![findButton(modal.contentView,@"Music — NAS") isKindOfClass:NSPopUpButton.class]) return;
+                b = findButton(modal.contentView,@"Continue");
+                break;
             case 4: b = findButton(window.contentView,@"Record"); break;
             case 5: b = findButton(window.contentView,@"Include Test on iPod"); break;
             case 6:
