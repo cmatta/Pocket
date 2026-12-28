@@ -108,6 +108,8 @@ test "a genuine streaming stall cancels once and requests one local copy" {
 
 test "desktop streams silent bytes paused, seeks, repeats and resumes locally after fallback" {
     provide { std.sys.Host,DeckAudio,DeckTestLoop,AssetLoader } {
+        DeckAudio.volume(25,0)
+        defer DeckAudio.volume(100,0)
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         defer DeckAudio.stop()

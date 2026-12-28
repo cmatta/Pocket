@@ -1,4 +1,5 @@
 #import <AVKit/AVKit.h>
+#import <os/log.h>
 
 AVPlayer *PocketPlayer(void);
 
@@ -9,6 +10,14 @@ AVPlayer *PocketPlayer(void);
 @end
 
 @implementation PocketTitleBar
+- (void)viewWillStartLiveResize {
+    [super viewWillStartLiveResize];
+    os_log(OS_LOG_DEFAULT, "Pocket live resize began");
+}
+- (void)viewDidEndLiveResize {
+    [super viewDidEndLiveResize];
+    os_log(OS_LOG_DEFAULT, "Pocket live resize ended");
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
 - (void)mouseDown:(NSEvent *)event {

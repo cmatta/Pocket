@@ -6,6 +6,8 @@ test "stream stall deadline resets on progress, pause and replacement" {
     assert !w.stalled(1,0,true,30000)
     assert w.stalled(1,0,true,30001)
     assert !w.stalled(1,200,true,30002)
+    assert !w.stalled(1,200,true,38001)
+    assert w.stalled(1,200,true,38002)
     assert !w.stalled(1,200,false,80000)
     assert !w.stalled(1,200,true,180000)
     assert !w.stalled(2,200,true,240000)

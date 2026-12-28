@@ -1,6 +1,7 @@
 namespace pocket
 
 extern service DeckAudio {
+    fn event(kind:u64,request:u64) = "pocket_player_event";
     fn open(path: [u8]) -> i32 = "pocket_player_open";
     fn stop() = "pocket_player_stop";
     fn play() = "pocket_player_play";

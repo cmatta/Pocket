@@ -1,4 +1,5 @@
 #import <AVFoundation/AVFoundation.h>
+#import <os/log.h>
 #include <sys/stat.h>
 
 // Main-thread adapter. The route picker keeps its binding across item changes.
@@ -8,6 +9,15 @@ static uint64_t loadID, timelineID;
 static BOOL seeking, ended, failed;
 static float gain = 1.0f;
 static BOOL muted;
+static BOOL awaitingMix, playAfterMix;
+
+// Only fixed event labels and session-local request numbers go to Console.
+void pocket_player_event(uint64_t event, uint64_t request) {
+    static const char *const labels[] = {"UI selection", "remote selection", "item ended",
+        "playback interrupted", "playback failed", "stream stalled"};
+    if (event < sizeof labels / sizeof labels[0])
+        os_log(OS_LOG_DEFAULT, "Pocket playback: %{public}s request=%{public}llu", labels[event], request);
+}
 
 static BOOL playerFailed(void) {
 #ifdef POCKET_PLAYER_TEST
@@ -27,11 +37,42 @@ AVPlayer *PocketPlayer(void) {
     return player;
 }
 
+// Some AirPlay routes honor mute but bypass AVPlayer's output gain. Scale
+// the item's audio before routing, exactly once for local and remote outputs.
+static void applyGain(void) {
+    AVPlayerItem *item = player.currentItem;
+    awaitingMix = item && gain < 1 && item.status == AVPlayerItemStatusUnknown;
+    if (muted || awaitingMix) player.muted = YES;
+    if (gain < 1 && item.status == AVPlayerItemStatusReadyToPlay) {
+        NSMutableArray *inputs = [NSMutableArray array];
+        for (AVPlayerItemTrack *track in item.tracks) {
+            AVAssetTrack *audio = track.assetTrack;
+            if (![audio.mediaType isEqual:AVMediaTypeAudio]) continue;
+            AVMutableAudioMixInputParameters *input =
+                [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:audio];
+            [input setVolume:gain atTime:kCMTimeZero];
+            [inputs addObject:input];
+        }
+        if (inputs.count) {
+            AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
+            mix.inputParameters = inputs;
+            item.audioMix = mix;
+        }
+    } else if (item.audioMix) {
+        item.audioMix = nil;
+    }
+    player.volume = item.audioMix ? 1.0f : gain;
+    player.muted = muted || awaitingMix;
+    if (playAfterMix && !awaitingMix) {
+        playAfterMix = NO;
+        [player play];
+    }
+}
+
 void pocket_player_volume(uint64_t percent, int32_t mute) {
     gain = MIN(percent, 100) / 100.0f;
     muted = mute != 0;
-    player.volume = gain;
-    player.muted = muted;
+    applyGain();
 }
 
 static uint64_t milliseconds(CMTime time) {
@@ -52,6 +93,7 @@ int32_t pocket_player_state(void) {
     AVPlayerItem *item = player.currentItem;
     if (!item) return 0;
     if (failed || item.status == AVPlayerItemStatusFailed || playerFailed()) return 5;
+    if (awaitingMix && item.status == AVPlayerItemStatusReadyToPlay) applyGain();
     if (seeking || item.status == AVPlayerItemStatusUnknown) return 1;
     if (ended) return 4;
     switch (player.timeControlStatus) {
@@ -87,6 +129,7 @@ static void resetTimeline(AVPlayerItem *item) {
 }
 
 void PocketPlayerLoad(AVPlayerItem *item) {
+    playAfterMix = NO;
     uint64_t load = ++loadID;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     if (failureObserver) [center removeObserver:failureObserver];
@@ -114,6 +157,7 @@ void PocketPlayerLoad(AVPlayerItem *item) {
         player.automaticallyWaitsToMinimizeStalling = YES;
     }
     [player replaceCurrentItemWithPlayerItem:item];
+    applyGain();
 }
 
 void pocket_player_stop(void) {
@@ -133,10 +177,13 @@ int32_t pocket_player_open(const uint8_t *path, size_t length) {
 }
 
 void pocket_player_play(void) {
-    if (player.currentItem) [player play];
+    // Don't lose the first samples while the new track IDs become available.
+    if (awaitingMix) playAfterMix = YES;
+    else if (player.currentItem) [player play];
 }
 
 void pocket_player_pause(void) {
+    playAfterMix = NO;
     [player pause];
 }
 

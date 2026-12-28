@@ -254,6 +254,7 @@ fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio,Asset
     match tick {
         .Steady => return false,
         .Ended => {
+            DeckAudio.event(2,d.playback.media.request)
             if d.deck.looping && d.deck.attached {
                 // A preceding interruption cleared both the deck and queue
                 // intent. Restore both only after a confirmed end.
@@ -264,10 +265,12 @@ fn playback_tick(mut d: Desktop, tick: DeckTick) -> bool needs { DeckAudio,Asset
             } else { playback_action(mut d,"ended","") }
         },
         .Interrupted => {
+            DeckAudio.event(3,d.playback.media.request)
             d.playback.media.playing = 0
             d.status = "Playback interrupted."
         },
         .Failed => {
+            DeckAudio.event(4,d.playback.media.request)
             let elapsed = d.deck.elapsed
             close_deck(mut d.deck)
             if elapsed > 0 && d.playback.seek.is_none() { d.playback.seek = .Some(elapsed) }
@@ -403,6 +406,7 @@ fn plex_playback_step(mut d:Desktop,mut watch:ResourceWatch,now:u64) -> bool
     let changed = playback_step(mut d)
     let active = d.playback.media.loading != 0 || d.playback.media.playing != 0
     if watch.stalled(d.playback.resource.job,d.deck.elapsed,active,now) {
+        DeckAudio.event(5,d.playback.media.request)
         return playback_tick(mut d,.Failed)
     }
     changed

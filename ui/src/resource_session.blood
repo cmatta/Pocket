@@ -25,7 +25,9 @@ fn ResourceWatch.stalled(mut w:ResourceWatch,job:u64,elapsed:u64,running:bool,no
         w = ResourceWatch { job,elapsed,since:now,armed:running && job != 0 }
         return false
     }
-    now-w.since >= 30000
+    // Give initial pairing a longer grace period. Once audio has advanced,
+    // recover a frozen timeline promptly without skipping the queue entry.
+    now-w.since >= (if elapsed == 0 { 30000u64 } else { 8000u64 })
 }
 
 fn ResourceSession.begin(mut s:ResourceSession,job:u64) {

@@ -13,18 +13,31 @@ extern service ResizeCallback {
 }
 
 @c_fn("pocket_live_resize")
-pub fn pocket_live_resize(target:u64, event:ui.engine.HostEvent, id:u64) -> u64 needs { ui.WindowHost } {
+pub fn pocket_live_resize(target:u64, event:ui.engine.HostEvent, id:u64) -> u64 needs { ui.WindowHost, DeckAudio } {
     if id == 0 || target == 0 || event.kind != ui.engine.EV_RESIZE { return 0 }
     let frame = std.hot.box_take<ResizeFrame>(id)
     let handled = 0u64
     if frame.host.host_handle() == target &&
        frame.host.route_event_with(event,mut frame.scene,mut frame.desktop,desktop_draw,route_desktop) {
+        // AppKit suspends the regular playback loop during its modal drag.
+        // Sample only the presentation clock; leave transport transitions,
+        // seeks and the stall watchdog to the next regular desktop step.
+        let elapsed = frame.desktop.deck.elapsed
+        if frame.desktop.deck.running && frame.desktop.playback.seek.is_none() {
+            frame.desktop.deck.elapsed = resize_elapsed(elapsed,DeckAudio.elapsed(),frame.desktop.deck.total)
+        }
         let kind = frame.scene.step_host_with(frame.desktop,mut frame.host,desktop_draw)
+        frame.desktop.deck.elapsed = elapsed
         let _ = frame.host.present(mut frame.scene,kind,false)
         handled = 1
     }
     std.hot.box_put<ResizeFrame>(id,move frame)
     handled
+}
+
+fn resize_elapsed(previous:u64,current:u64,total:u64) -> u64 {
+    if current <= previous { return previous }
+    if total == 0 { current } else { std.num.min(current,total) }
 }
 
 fn poll_desktop(move frame:ResizeFrame, wait:u64, mut events:[ui.engine.HostEvent]) -> (ResizeFrame,bool)

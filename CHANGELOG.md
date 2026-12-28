@@ -1,5 +1,11 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.13
+
+- Apply Pocket’s volume adjustment to the audio mix before routing it to AirPlay.
+- Refresh the player clock as you resize the window.
+- Start recovery after eight seconds without progress on an established Plex stream. Initial buffering still allows 30 seconds.
+
 ## 0.5.0-beta.12
 
 - Adjust Pocket’s volume in the player. Click the speaker to mute or restore the previous level.

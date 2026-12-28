@@ -28,6 +28,49 @@ static void waitForState(int32_t expected) {
               expected, pocket_player_state(), pocket_player_elapsed());
 }
 
+static void checkGain(AVPlayer *player, float expected) {
+    AVPlayerItem *item = player.currentItem;
+    AVAudioMixInputParameters *input = item.audioMix.inputParameters.firstObject;
+    assert(input && input.trackID == item.tracks.firstObject.assetTrack.trackID);
+    float value = 0;
+    assert([input getVolumeRampForTime:kCMTimeZero startVolume:&value endVolume:NULL timeRange:NULL]);
+    assert(value == expected && player.volume == 1);
+}
+
+// Measure the actual mix independently of the output device. This fixture
+// is only read offline; never attach it to a playing transport.
+static void measureMix(NSURL *url) {
+    uint8_t pcm[44 + 32000] =
+        "RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0"
+        "\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x7d\0\0";
+    for (size_t i = 45; i < sizeof pcm; i += 2) pcm[i] = 32;
+    assert([[NSData dataWithBytes:pcm length:sizeof pcm] writeToURL:url atomically:YES]);
+    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+    pocket_player_volume(25, 1);
+    PocketPlayerLoad(item);
+    waitForState(3);
+    for (int percent = 25; percent <= 100; percent += 25) {
+        pocket_player_volume(percent, 1);
+        AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:item.asset error:nil];
+        NSDictionary *format = @{AVFormatIDKey:@(kAudioFormatLinearPCM), AVLinearPCMBitDepthKey:@16,
+            AVLinearPCMIsFloatKey:@NO, AVLinearPCMIsBigEndianKey:@NO};
+        AVAssetReaderAudioMixOutput *output = [[AVAssetReaderAudioMixOutput alloc]
+            initWithAudioTracks:@[item.tracks.firstObject.assetTrack] audioSettings:format];
+        output.audioMix = item.audioMix;
+        [reader addOutput:output];
+        assert([reader startReading]);
+        CMSampleBufferRef buffer = [output copyNextSampleBuffer];
+        assert(buffer);
+        int16_t sample = 0;
+        CMBlockBufferRef data = CMSampleBufferGetDataBuffer(buffer);
+        assert(CMBlockBufferCopyDataBytes(data, 128, sizeof sample, &sample) == 0);
+        assert(abs(sample - 8192 * percent / 100) <= 2);
+        CFRelease(buffer);
+        [reader cancelReading];
+    }
+    pocket_player_stop();
+}
+
 static void exercise(NSURL *url) {
     // Two seconds of silent mono PCM, 8000 samples/s, 16 bits/sample.
     static const uint8_t wav[44 + 32000] =
@@ -48,7 +91,10 @@ static void exercise(NSURL *url) {
     assert(pocket_player_state() == 0);
 
     assert(pocket_player_open(path, length));
+    pocket_player_play();
+    pocket_player_pause();
     waitForState(3);
+    checkGain(player, 0.37f);
     assert(pocket_player_duration() == 2000);
     AVPlayerItem *first = player.currentItem;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -62,7 +108,12 @@ static void exercise(NSURL *url) {
     pocket_player_play();
     waitForState(2);
     pocket_player_volume(37, 0);
-    assert(player.volume == 0.37f && !player.muted);
+    checkGain(player, 0.37f);
+    assert(!player.muted);
+    pocket_player_volume(10, 0);
+    checkGain(player, 0.10f);
+    pocket_player_volume(100, 0);
+    assert(!player.currentItem.audioMix && player.volume == 1 && !player.muted);
     pocket_player_volume(61, 1);
     [player pause]; // Unexpected stop cannot advance the queue.
     waitForState(3);
@@ -71,10 +122,11 @@ static void exercise(NSURL *url) {
     [center postNotificationName:AVPlayerItemFailedToPlayToEndTimeNotification object:first];
     PocketPlayerLoad([AVPlayerItem playerItemWithURL:url]);
     assert(PocketPlayer() == player && player.currentItem != first);
-    assert(player.volume == 0.61f && player.muted);
+    assert(player.muted);
     [center postNotificationName:AVPlayerItemDidPlayToEndTimeNotification object:first];
     pocket_player_seek(250); // Seek before asynchronous preparation finishes.
     waitForState(3);
+    checkGain(player, 0.61f);
     assert(pocket_player_elapsed() == 250);
     pocket_player_seek(1500);
     pocket_player_play();
@@ -114,11 +166,12 @@ static void exercise(NSURL *url) {
         PocketPlayerLoad([AVPlayerItem playerItemWithURL:url]);
         assert(PocketPlayer() != player && !player.currentItem);
         player = PocketPlayer();
-        assert(player.volume == 0.61f && player.muted);
+        assert(player.muted);
         assert(player.actionAtItemEnd == AVPlayerActionAtItemEndPause);
         assert(player.automaticallyWaitsToMinimizeStalling);
         [center postNotificationName:AVPlayerItemFailedToPlayToEndTimeNotification object:oldItem];
         waitForState(3);
+        checkGain(player, 0.61f);
         assert(PocketPlayer() == player && pocket_player_duration() == 2000);
     }
     PocketTestFailedPlayer = nil;
@@ -134,6 +187,7 @@ int main(void) {
             [NSUUID.UUID.UUIDString stringByAppendingString:@" silence.wav"]]];
         @try {
             exercise(url);
+            measureMix(url);
         } @finally {
             pocket_player_stop();
             [NSFileManager.defaultManager removeItemAtURL:url error:nil];

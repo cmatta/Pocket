@@ -1,5 +1,12 @@
 namespace pocket
 
+test "live resize follows media time without treating a reset as a rewind or end" {
+    assert resize_elapsed(1000,3500,5000) == 3500
+    assert resize_elapsed(1000,0,5000) == 1000
+    assert resize_elapsed(1000,6000,5000) == 5000
+    assert resize_elapsed(1000,3500,0) == 3500
+}
+
 test "live resize presents the grid and song list during polling before the next desktop step" {
     provide { ui.WindowHost, ResizeCallback } {
         let frame = ResizeFrame {
