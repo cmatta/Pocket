@@ -164,7 +164,14 @@ static void waitUntil(BOOL (^done)(void), uint64_t generation) {
         } else if (pocket_resource_kind() == 1) {
             uint64_t offset = pocket_resource_offset(), length = pocket_resource_length();
             uint64_t seq = takeRead(generation);
-            assert(pocket_resource_supply(generation, seq, offset, wav + offset, length) == 1);
+            // AVFoundation can mark a pending read cancelled during a seek
+            // before its delegate callback reaches the main queue.
+            int32_t result = pocket_resource_supply(generation, seq, offset, wav + offset, length);
+            if (result != 1) {
+                assert(result == 0 && pocket_resource_kind() == 2);
+                assert(pocket_resource_generation() == generation && pocket_resource_seq() == seq);
+                pocket_resource_pop();
+            }
             assert(!pocket_resource_supply(generation, seq, offset, wav + offset, length));
         }
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
