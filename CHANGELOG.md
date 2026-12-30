@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.18
+
+- See the current song’s waveform in Plex and local playlists, Songs, Collection and search results. It appears over the artwork or beside the title in narrow windows.
+
 ## 0.5.0-beta.17
 
 - A seven-bar waveform replaces the current song’s number in album view. It pauses with playback and stays still when Reduce Motion is on.

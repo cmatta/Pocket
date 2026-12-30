@@ -117,11 +117,13 @@ fn canvas_check(mut v: ui.View<UiMsg>, row:Row, action:str) {
 
 // A transparent button above the artwork/metadata makes the entire region
 // actionable, with the unabridged title as its accessible name.
-fn canvas_target(mut v: ui.View<UiMsg>, row:Row, action:str,scroll:ListScroll = ListScroll {}) {
+fn canvas_target(mut v: ui.View<UiMsg>, row:Row, action:str,scroll:ListScroll = ListScroll {},current:bool=false) {
     let style = v.style(ui.Style { color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),
         hover_bg:.Some(ui.Color.from_rgb(0x141419,0.05)),pressed_bg:.Some(ui.Color.from_rgb(0x141419,0.13)),
         radius:8.0 })
-    v.button_box("target",row.title,.Fill,.Fill,style,.Action(action.clone(),"${row.index}"))
+    if current {
+        v.button_box("target","Now Playing: ${row.title}",.Fill,.Fill,style,.Action(action.clone(),"${row.index}"))
+    } else { v.button_box("target",row.title,.Fill,.Fill,style,.Action(action.clone(),"${row.index}")) }
     if action == "select" {
         let i = row.index
         let width = v.width()
@@ -303,21 +305,43 @@ priv fn song_columns_width(width:f32,local:bool) -> f32 {
     width-286.0 + if local { 28.0 } else { 0.0 }
 }
 
-fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str, covers:Covers,scroll:ListScroll,local:bool = false) {
+fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str, covers:Covers,scroll:ListScroll,indicator:SongIndicator,layout:SongLayout=SongLayout {}) {
     let ix = "${row.index}"
     let active = selected == ix
+    let album = layout.number != 0
+    let current = indicator.row == row.index
+    let paper = if layout.ink == 0xffffff { 0xeeeeeeu32 } else { 0x303030u32 }
+    let text = if album && active { album_ink(canvas_rgb(paper)) } else { layout.ink }
     let stripe = if line%2 == 0 { 0xf6f6f8u32 } else { 0xffffffu32 }
-    let background = canvas_rgb(if active { 0xdcdcdc } else { stripe })
+    let background = if album {
+        if active { canvas_rgb(paper) } else { ui.Color.from_rgb(0x000000,if line%2 == 0 { 0.055 } else { 0.0 }) }
+    } else { canvas_rgb(if active { 0xdcdcdc } else { stripe }) }
     let style = v.style(ui.Style { radius:6.0,bg:.Some(background) })
-    v.row_ix(line,ui.Box { h:ui.Sizing.fixed(50.0),pad:ui.Insets.xy(24.0,0.0) }) { mut v =>
+    v.row_ix(line,ui.Box { h:.Fixed(if album { 38.0 } else { 50.0 }),pad:ui.Insets.xy(24.0,0.0) }) { mut v =>
         v.row("track",ui.Box { h:.Fill,align:.Center,pad:ui.Insets.xy(10.0,0.0),gap:10.0,style }) { mut v =>
-            if !local { canvas_check(mut v,row,"track") }
+            if !layout.local { canvas_check(mut v,row,"track") }
             v.stack("song",ui.Box { h:.Fill }) { mut v =>
-                v.row("metadata",ui.Box { h:.Fill,align:.Center,gap:13.0 }) { mut v =>
-                    let tiny = width < 360.0
-                    if !tiny { draw_sleeve(mut v,row,36.0,false,covers) }
-                    let area = if tiny { width-159.0 } else { song_columns_width(width,local) }
-                    if width >= 760.0 {
+                v.row("metadata",ui.Box { h:.Fill,align:.Center,gap:if album { 10.0 } else { 13.0 } }) { mut v =>
+                    let tiny = !album && width < 360.0
+                    if album {
+                        if current { song_waveform(mut v,indicator,text) }
+                        else { canvas_label(mut v,"number","${layout.number}",30.0,22.0,13.0,ui.FACE_REGULAR,text,.Center) }
+                    } else if !tiny {
+                        v.stack("artwork",ui.Box { w:.Fixed(36.0),h:.Fixed(36.0) }) { mut v =>
+                            draw_sleeve(mut v,row,36.0,false,covers)
+                            if current {
+                                let shade = v.style(ui.Style { radius:3.25,bg:.Some(ui.Color.from_rgb(0x000000,0.62)) })
+                                v.row("overlay",ui.Box { h:.Fill,align:.Center,justify:.Center,style:shade }) { mut v =>
+                                    song_waveform(mut v,indicator,0xffffff)
+                                }
+                            }
+                        }
+                    } else if current { song_waveform(mut v,indicator,0xc51e3e) }
+                    let area = if tiny { width-159.0-if current { 43.0f32 } else { 0.0f32 } } else { song_columns_width(width,layout.local) }
+                    if album {
+                        canvas_label(mut v,"title",row.title,(width-236.0).max(1.0),22.0,14.0,ui.FACE_MEDIUM,text)
+                        if row.time != "0:00" { canvas_label(mut v,"time",row.time,50.0,22.0,13.0,ui.FACE_REGULAR,text,.Right) }
+                    } else if width >= 760.0 {
                         canvas_label(mut v,"title",row.title,area*0.4-13.0,22.0,14.0,ui.FACE_MEDIUM,0x202024)
                         canvas_label(mut v,"artist",row.artist,area*0.3-13.0,22.0,14.0,ui.FACE_REGULAR,0x48484d)
                         canvas_label(mut v,"album",row.album,area*0.3-13.0,22.0,14.0,ui.FACE_REGULAR,0x48484d)
@@ -327,12 +351,12 @@ fn canvas_song(mut v:ui.View<UiMsg>, row:Row, width:f32, line:u64, selected:str,
                             canvas_label(mut v,"by",row.subtitle,area-13.0,18.0,12.0,ui.FACE_REGULAR,0x68686f)
                         }
                     }
-                    if !tiny { canvas_label(mut v,"time",row.time,52.0,22.0,13.0,ui.FACE_REGULAR,0x68686f,.Right) }
+                    if !album && !tiny { canvas_label(mut v,"time",row.time,52.0,22.0,13.0,ui.FACE_REGULAR,0x68686f,.Right) }
                 }
-                canvas_target(mut v,row,"select",scroll)
+                canvas_target(mut v,row,"select",scroll,current)
             }
-            song_button(mut v,"play","Play",row.index,active)
-            song_button(mut v,"more","More",row.index,active)
+            if !album { song_button(mut v,"play","Play",row.index,active) }
+            song_button(mut v,"more","More",row.index,active,if album { text } else { 0xdf2146 })
         }
     }
 }
@@ -341,7 +365,7 @@ priv fn draw_library(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, w
     draw_with_covers(s,mut v,offset,selected,width,height,Covers {})
 }
 
-fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false,lift:Option<u64> = .None,indicator:AlbumIndicator = AlbumIndicator {}) {
+fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false,lift:Option<u64> = .None,indicator:SongIndicator = SongIndicator {}) {
     if width <= 0.0 || height <= 0.0 { return }
     let g = library_geometry(s,width)
     let limit = library_scroll_limit(s,width,height,notes)
@@ -391,8 +415,14 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
         }
         for line in visible.first..visible.end {
             if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers,scroll,0,g.count) }
-            else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll,indicator) }
-            else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll,s.detail && s.section == "On My Mac") }
+            else {
+                let layout = SongLayout { local:s.detail && s.section == "On My Mac" }
+                if album_detail(s) {
+                    layout.number = if s.rows[line].number != 0 { s.rows[line].number } else { s.page*browse_limit(false)+line+1 }
+                    layout.ink = ink
+                }
+                canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll,indicator,layout)
+            }
         }
         if show_footer { album_footer(mut v,s,g.width,ink,notes) }
     }

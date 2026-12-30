@@ -114,8 +114,9 @@ fn draw_search(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
             v.col(b.section,ui.Box { h:.Fixed(shelf.height),pad:ui.Insets { bottom:16.0 } }) { mut v =>
                 search_heading(mut v,b,shelf.count,d.find.header)
                 if b.section == "Songs" {
+                    let indicator = song_indicator(d)
                     for i in 0..shelf.count {
-                        canvas_song(mut v,b.rows[i],width,i,d.selected,d.covers,scroll)
+                        canvas_song(mut v,b.rows[i],width,i,d.selected,d.covers,scroll,indicator)
                     }
                 } else { search_cards(mut v,b,shelf.count,layout.side,d.covers) }
             }

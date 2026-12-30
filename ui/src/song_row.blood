@@ -1,0 +1,49 @@
+namespace pocket
+
+@derive(Copy)
+struct SongIndicator { row:u64=std.u64.MAX, elapsed:u64=0, reduced:bool=false }
+
+// Resolve only the displayed page (or search shelf). Prefer the original
+// queue slot when a playlist contains multiple copies of the same song.
+fn song_indicator(d:Desktop) -> SongIndicator {
+    let searching = showing_results(d.find)
+    if (!searching && d.model.grid) || d.playback.reset { return SongIndicator {} }
+    let .Some(track) = d.deck.track else { return SongIndicator {} }
+    if track.id.is_empty() { return SongIndicator {} }
+    let indicator = SongIndicator { elapsed:d.deck.elapsed,reduced:d.reduce_motion }
+    let slot = d.playback.slots.get(d.core.position) ?? d.core.position
+    let count = if searching { std.num.min(6u64,d.find.songs.len()) } else { d.model.rows.len() }
+    for line in 0..count {
+        let row = if searching { line } else { d.model.rows[line].index }
+        let i = if searching { d.find.songs[line] } else { d.core.results.get(row) ?? continue }
+        if i >= d.core.lib.tracks.len() || d.core.lib.tracks[i].id != track.id { continue }
+        if indicator.row == std.u64.MAX { indicator.row = row }
+        let position = if !searching && d.core.results.len() < d.model.total && d.core.queue.len() == d.model.total {
+            d.model.page*browse_limit(false)+row
+        } else { row }
+        if position == slot { indicator.row = row; break }
+    }
+    indicator
+}
+
+fn waveform_height(bar:u64,indicator:SongIndicator) -> f32 {
+    let heights = [5.4f32,11.2,17.4,9.5,14.6,8.0,4.6]
+    if indicator.reduced { return heights[bar] }
+    let period = 900u64+(bar*173)%500
+    let phase = ((indicator.elapsed%period+bar*253)%period).to_f32()/period.to_f32()
+    let t = (phase-0.5).abs()*2.0
+    let pulse = t*t*(3.0-2.0*t)
+    3.0+(heights[bar]-3.0)*(0.22+0.78*pulse)
+}
+
+fn song_waveform(mut v:ui.View<UiMsg>,indicator:SongIndicator,ink:u32) {
+    v.stack("waveform",ui.Box { w:.Fixed(30.0),h:.Fixed(22.0) }) { mut v =>
+        for bar in 0..7 {
+            let h = waveform_height(bar,indicator)
+            sleeve_shape(mut v,1.0,3.5+bar.to_f32()*3.5,11.0-h*0.5,2.0,h,1.0,canvas_rgb(ink))
+        }
+    }
+}
+
+@derive(Copy)
+struct SongLayout { number:u64=0, ink:u32=0x202024, local:bool=false }
