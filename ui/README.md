@@ -134,7 +134,9 @@ Apple’s storage driver. Unknown models stay read-only. If
 macOS prompts for removable volume access, grant it to Pocket to read
 the iPod. See the [device guide](../device/README.md) for backup and recovery.
 
-Album pages show numbered titles and times. The footer shows the release
+Album pages show numbered titles and times. The current track’s number
+becomes a seven-bar waveform that moves with the playback clock. It freezes
+when paused and stays still with macOS Reduce Motion. The footer shows the release
 date or year, song count, runtime and copyright when available. For paged
 albums, Pocket uses Plex's album duration if supplied and omits the runtime
 when only a partial track list is available.

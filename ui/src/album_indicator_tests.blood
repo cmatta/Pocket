@@ -1,0 +1,57 @@
+namespace pocket
+
+test "album waveform follows identity across duplicate titles, selection, pause and track changes" {
+    let d = preview_state()
+    preview_action(mut d,"open","0")
+    let first = d.core.results[0]
+    let second = d.core.results[1]
+    d.core.lib.tracks[first].title = "Same"
+    d.core.lib.tracks[second].title = "Same"
+    d.model = screen(d.core)
+    d.selected = "0"
+    d.deck.loading(d.core.lib.tracks[second],true)
+    let _ = d.deck.observe(.Playing,1100,10000)
+    assert album_indicator(d).row == 1
+    let w = ui.Scene.open<UiMsg>(4096,1120.0,740.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d,mut sh,ui.OutlineText {},desktop_draw)
+    // The indicator preserves the same song selection target as the number.
+    w.input_with(mut d,.Down { x:280.0,y:362.0 },desktop_draw,route_desktop)
+    w.input_with(mut d,.Up { x:280.0,y:362.0 },desktop_draw,route_desktop)
+    assert d.selected == "1" && album_indicator(d).row == 1
+    let before = waveform_height(2,album_indicator(d))
+    let _ = d.deck.observe(.Playing,1300,10000)
+    let playing = waveform_height(2,album_indicator(d))
+    assert before != playing
+    let _ = d.deck.observe(.Paused,1300,10000)
+    assert album_indicator(d).row == 1 && waveform_height(2,album_indicator(d)) == playing
+    d.deck.loading(d.core.lib.tracks[first],true)
+    assert album_indicator(d).row == 0
+    d.playback.reset = true
+    assert album_indicator(d).row == std.u64.MAX
+    d.playback.reset = false
+    d.deck = Deck {}
+    assert album_indicator(d).row == std.u64.MAX
+}
+
+test "album waveform stays within its number cell and respects Reduce Motion" {
+    let d = preview_state()
+    preview_action(mut d,"open","0")
+    d.deck.loading(d.core.lib.tracks[d.core.results[0]],true)
+    d.reduce_motion = true
+    let still = album_indicator(d)
+    assert still.reduced && still.row == 0
+    for bar in 0..7 {
+        for tick in 0..40 {
+            d.deck.elapsed = tick*100
+            assert waveform_height(bar,album_indicator(d)) == waveform_height(bar,still)
+            let h = waveform_height(bar,AlbumIndicator { elapsed:tick*100 })
+            assert h >= 3.0 && h <= 18.0
+        }
+    }
+    preview_action(mut d,"back","")
+    assert album_indicator(d).row == std.u64.MAX
+    preview_action(mut d,"open","1")
+    assert album_indicator(d).row == std.u64.MAX
+}

@@ -1,5 +1,9 @@
 # What’s new in Pocket
 
+## 0.5.0-beta.17
+
+- A seven-bar waveform replaces the current song’s number in album view. It pauses with playback and stays still when Reduce Motion is on.
+
 ## 0.5.0-beta.16
 
 - Open Playlists to see Plex and On My Mac in separate sections. Expand the sidebar arrow to browse either source on its own.

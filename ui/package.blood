@@ -7,6 +7,7 @@ Package {
             "CGImageSourceCreateWithURL","CGImageSourceCreateImageAtIndex",
             "CGImageGetWidth","CGImageGetHeight","CGColorSpaceCreateDeviceRGB",
             "CGBitmapContextCreate","CGContextDrawImage",
+            "NSWorkspace","sharedWorkspace","accessibilityDisplayShouldReduceMotion",
             "NSRunLoop","mainRunLoop","NSDate","dateWithTimeIntervalSinceNow:","runUntilDate:"]
         macos: Link {
             c_sources: ["src/Keychain.m","src/About.m","src/PlaylistInput.m","src/Player.m","src/AirPlay.m","src/ResourceLoader.m","src/NowPlaying.m"]

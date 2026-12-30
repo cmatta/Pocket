@@ -341,7 +341,7 @@ priv fn draw_library(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, w
     draw_with_covers(s,mut v,offset,selected,width,height,Covers {})
 }
 
-fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false,lift:Option<u64> = .None) {
+fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, width:f32, height:f32, covers:Covers,notes:AlbumNotes = .Inline,duplicate:bool = false,draggable:bool = false,lift:Option<u64> = .None,indicator:AlbumIndicator = AlbumIndicator {}) {
     if width <= 0.0 || height <= 0.0 { return }
     let g = library_geometry(s,width)
     let limit = library_scroll_limit(s,width,height,notes)
@@ -391,7 +391,7 @@ fn draw_with_covers(s:Screen, mut v:ui.View<UiMsg>, offset:f32, selected:str, wi
         }
         for line in visible.first..visible.end {
             if s.grid { canvas_grid_line(mut v,s,g,line,slots,covers,scroll,0,g.count) }
-            else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll) }
+            else if album_detail(s) { album_song(mut v,s,s.rows[line],g,line,selected,ink,scroll,indicator) }
             else { canvas_song(mut v,s.rows[line],g.width,line,selected,covers,scroll,s.detail && s.section == "On My Mac") }
         }
         if show_footer { album_footer(mut v,s,g.width,ink,notes) }

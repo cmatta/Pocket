@@ -6,6 +6,7 @@ struct Location {
 }
 
 struct Desktop {
+    reduce_motion:bool = false,
     playlists_expanded:bool = false,
     album_menu:AlbumMenu = AlbumMenu {},
     song_origins:Vec<SongOrigin> = [],
@@ -331,7 +332,7 @@ fn draw_browser(d:Desktop,mut v:ui.View<UiMsg>,width:f32,height:f32) {
                 else if d.menu is .Some(row) { "$row" } else { d.selected.clone() }
             draw_with_covers(d.model,mut v,d.place.y,highlight,width,height,d.covers,notes,
                 playlist_duplicate_offered(d),d.session.live && !d.pod.active,
-                if d.picker.reorder_title.is_empty() { .None } else { .Some(d.picker.source) })
+                if d.picker.reorder_title.is_empty() { .None } else { .Some(d.picker.source) },album_indicator(d))
             draw_scrollbar(mut v,d.model,d.place.y,width,height,notes)
             if d.menu is .Some(i) {
                 if i < d.core.results.len() && !d.model.grid { song_options(d,mut v,i,width,height) }
@@ -486,6 +487,9 @@ fn prepare_desktop(broker:bool) -> Launch needs { std.sys.Env, std.sys.Fs, std.s
 
 extern service AppMenu {
     fn install_about() = "pocket_install_about";
+    @objc_class("NSWorkspace") fn workspace_class() -> std.ffi.Ptr<()>;
+    @objc("sharedWorkspace") fn workspace(cls:std.ffi.Ptr<()>) -> std.ffi.Ptr<()>;
+    @objc("accessibilityDisplayShouldReduceMotion") fn reduce_motion(workspace:std.ffi.Ptr<()>) -> u8;
 }
 
 extern service AirPlay {
@@ -561,6 +565,7 @@ fn desktop_loop(config:Launch,plans:std.sync.Channel<AudioPlan>,notices:std.sync
     let task:Option<std.sys.IoChild> = .None
     let decoder:Option<std.sys.IoChild> = .None
     let clock = std.time.Timer.start()
+    let motion_check = 0u64
     let stream_watch = ResourceWatch {}
     let audio_driver = AudioDriver {}
     let published = NowSnapshot {}
@@ -602,6 +607,11 @@ fn desktop_loop(config:Launch,plans:std.sync.Channel<AudioPlan>,notices:std.sync
             scene.invalidate()
         }
         if audio_sync(mut audio_driver,mut d,plans,notices) { scene.invalidate() }
+        if album_detail(d.model) && d.deck.track.is_some() && clock.elapsed_ms() >= motion_check {
+            motion_check = clock.elapsed_ms()+500
+            let reduced = AppMenu.reduce_motion(AppMenu.workspace(AppMenu.workspace_class())) != 0
+            if reduced != d.reduce_motion { d.reduce_motion = reduced; scene.invalidate() }
+        }
         let sliding = queue_slide(mut d.drawer,clock.elapsed_ms())
         if playlist_drag_tick(mut d,scene.slab.v.vw,scene.slab.v.vh,clock.elapsed_ms()) || sliding { scene.invalidate() }
         // Both the iPod and Plex branches return here after servicing playback.

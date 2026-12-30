@@ -13,7 +13,37 @@ fn album_ink(bg:ui.Color) -> u32 {
     if bg.r*0.2126+bg.g*0.7152+bg.b*0.0722 < 0.179 { 0xffffff } else { 0x000000 }
 }
 
-fn album_song(mut v:ui.View<UiMsg>,s:Screen,row:Row,g:LibraryGeometry,line:u64,selected:str,ink:u32,scroll:ListScroll) {
+@derive(Copy)
+struct AlbumIndicator { row:u64=std.u64.MAX, elapsed:u64=0, reduced:bool=false }
+
+// Rows are page-relative in Plex and absolute on the iPod. Resolve the
+// displayed track by library identity, independently of selection and order.
+fn album_indicator(d:Desktop) -> AlbumIndicator {
+    if !album_detail(d.model) || d.playback.reset { return AlbumIndicator {} }
+    let .Some(track) = d.deck.track else { return AlbumIndicator {} }
+    if track.id.is_empty() { return AlbumIndicator {} }
+    for row in d.model.rows {
+        let i = d.core.results.get(row.index) ?? continue
+        if i < d.core.lib.tracks.len() && d.core.lib.tracks[i].id == track.id {
+            return AlbumIndicator { row:row.index,elapsed:d.deck.elapsed,reduced:d.reduce_motion }
+        }
+    }
+    AlbumIndicator {}
+}
+
+// Pocket's seven-bar icon, sampled on the existing playback clock. Offset
+// the pulses so the peaks move across the row and stop when playback stops.
+fn waveform_height(bar:u64,indicator:AlbumIndicator) -> f32 {
+    let heights = [5.4f32,11.2,17.4,9.5,14.6,8.0,4.6]
+    if indicator.reduced { return heights[bar] }
+    let period = 900u64+(bar*173)%500
+    let phase = ((indicator.elapsed%period+bar*253)%period).to_f32()/period.to_f32()
+    let t = (phase-0.5).abs()*2.0
+    let pulse = t*t*(3.0-2.0*t)
+    3.0+(heights[bar]-3.0)*(0.22+0.78*pulse)
+}
+
+fn album_song(mut v:ui.View<UiMsg>,s:Screen,row:Row,g:LibraryGeometry,line:u64,selected:str,ink:u32,scroll:ListScroll,indicator:AlbumIndicator) {
     let active = selected == "${row.index}"
     let paper = if ink == 0xffffff { 0xeeeeeeu32 } else { 0x303030u32 }
     let text = if active { album_ink(canvas_rgb(paper)) } else { ink }
@@ -25,13 +55,26 @@ fn album_song(mut v:ui.View<UiMsg>,s:Screen,row:Row,g:LibraryGeometry,line:u64,s
             canvas_check(mut v,row,"track")
             v.stack("song",ui.Box { h:.Fill }) { mut v =>
                 v.row("metadata",ui.Box { h:.Fill,align:.Center,gap:10.0 }) { mut v =>
-                    canvas_label(mut v,"number","$number",30.0,22.0,13.0,ui.FACE_REGULAR,text,.Center)
+                    if indicator.row == row.index {
+                        v.stack("waveform",ui.Box { w:.Fixed(30.0),h:.Fixed(22.0) }) { mut v =>
+                            for bar in 0..7 {
+                                let h = waveform_height(bar,indicator)
+                                sleeve_shape(mut v,1.0,3.5+bar.to_f32()*3.5,11.0-h*0.5,2.0,h,1.0,canvas_rgb(text))
+                            }
+                        }
+                    } else {
+                        canvas_label(mut v,"number","$number",30.0,22.0,13.0,ui.FACE_REGULAR,text,.Center)
+                    }
                     canvas_label(mut v,"title",row.title,(g.width-236.0).max(1.0),22.0,14.0,ui.FACE_MEDIUM,text)
                     if row.time != "0:00" {
                         canvas_label(mut v,"time",row.time,50.0,22.0,13.0,ui.FACE_REGULAR,text,.Right)
                     }
                 }
-                canvas_target(mut v,row,"select",scroll)
+                if indicator.row == row.index {
+                    let target = row.clone()
+                    target.title = "Now Playing: ${row.title}"
+                    canvas_target(mut v,target,"select",scroll)
+                } else { canvas_target(mut v,row,"select",scroll) }
             }
             song_button(mut v,"more","More",row.index,active,text)
         }
